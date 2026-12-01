@@ -1,10 +1,24 @@
 import { NextResponse } from 'next/server';
 import webpush from 'web-push';
 import { createClient } from '@supabase/supabase-js';
+import { isAdminEmail } from '@/lib/admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseKey);
+
+async function resolveCaller(request: Request): Promise<{ userId: string | null; isAdmin: boolean }> {
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  if (!token) return { userId: null, isAdmin: false };
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return { userId: null, isAdmin: false };
+    return { userId: data.user.id, isAdmin: isAdminEmail(data.user.email) };
+  } catch (e) {
+    return { userId: null, isAdmin: false };
+  }
+}
 
 export async function POST(request: Request) {
   try {
@@ -26,6 +40,9 @@ export async function POST(request: Request) {
 
     webpush.setVapidDetails(subject, publicKey, privateKey);
 
+    // BEZPIECZEŃSTWO: ustalamy, kto wysyła powiadomienie (na podstawie tokenu logowania)
+    const caller = await resolveCaller(request);
+
     const bodyData = await request.json();
     const {
       clientIds,
@@ -46,6 +63,20 @@ export async function POST(request: Request) {
       sendToAll,
       targetRole
     } = bodyData;
+
+    // BEZPIECZEŃSTWO – zasady wysyłki:
+    // • administrator: może wszystko (w tym wysyłkę do wszystkich klubowiczów),
+    // • zalogowany klubowicz/trener: do administratorów i do wskazanych osób (np. czat),
+    // • niezalogowany (np. formularz rejestracji): wyłącznie do administratorów (sendToAdmins).
+    const wantsAll = !!sendToAll || targetRole === 'all';
+    if (wantsAll && !caller.isAdmin) {
+      return NextResponse.json({ success: false, error: 'Brak uprawnień' }, { status: 403 });
+    }
+
+    const toAdmins = !!sendToAdmins || targetRole === 'admin';
+    const safeIds = caller.userId ? (clientIds || participantIds || userIds) : undefined;
+    const safeSubscriptions = caller.userId ? subscriptions : undefined;
+    const safeTargetEmail = caller.userId ? (targetEmail || email || '') : '';
 
     const tytulPowiadomienia = payload?.title || title || 'FORMA MARZEŃ';
     const trescPowiadomienia = payload?.body || body || message || payload?.message || '';
@@ -90,7 +121,7 @@ export async function POST(request: Request) {
     };
 
     // 1. Wysyłka do Administratorów (zakupy karnetów, nowe zamówienia, ważne alerty)
-    if (sendToAdmins || targetRole === 'admin') {
+    if (toAdmins) {
       // A. Wyszukiwanie w push_subscriptions po roli admin lub Twoim mailu
       const { data: adminSubs } = await supabase
         .from('push_subscriptions')
@@ -103,39 +134,13 @@ export async function POST(request: Request) {
         }
       }
 
-      // B. Wyszukiwanie w tabeli klienci – bezpośrednio sprawdzamy Twój e-mail i imię
-      const { data: adminClients } = await supabase
-        .from('klienci')
-        .select('id, push_subscription, "Imię", "Nazwisko", "E-mail", rola')
-        .or('rola.eq.admin,"E-mail".ilike.%admin%,"Imię".eq.Maciej,"E-mail".ilike.%maciejklaput%');
-
-      if (adminClients && adminClients.length > 0) {
-        for (const c of adminClients) {
-          const adminName = `${c.Imię || 'Admin'} ${c.Nazwisko || ''}`.trim();
-          if (c.push_subscription) {
-            try {
-              const parsed = typeof c.push_subscription === 'string' ? JSON.parse(c.push_subscription) : c.push_subscription;
-              addTargetDevice(parsed, adminName, c.id, c.id);
-            } catch (e) {}
-          }
-
-          // Sprawdzenie czy w push_subscriptions są zapisane inne urządzenia pod ID tego admina
-          const { data: extraAdminSubs } = await supabase
-            .from('push_subscriptions')
-            .select('*')
-            .eq('user_id', String(c.id));
-
-          if (extraAdminSubs && extraAdminSubs.length > 0) {
-            for (const row of extraAdminSubs) {
-              addTargetDevice(row.subscription || row, adminName, c.id, c.id);
-            }
-          }
-        }
-      }
+      // B. (Usunięte) Wyszukiwanie administratorów w tabeli klienci.
+      // Zapytanie odwoływało się do nieistniejącej kolumny `rola`, więc nigdy nie zwracało wyników –
+      // usunięcie nie zmienia działania. Administratorzy dostają powiadomienia przez push_subscriptions (pkt A).
     }
 
     // 2. Wysyłka do Wszystkich Klubowiczów
-    if (sendToAll || targetRole === 'all') {
+    if (wantsAll) {
       const { data: allClients } = await supabase
         .from('klienci')
         .select('id, push_subscription, "Imię", "Nazwisko", "E-mail"')
@@ -161,7 +166,7 @@ export async function POST(request: Request) {
     }
 
     // 3. Wyszukiwanie subskrypcji po identyfikatorach ID w tabeli klienci
-    const rawIds = clientIds || participantIds || userIds;
+    const rawIds = safeIds;
     if (rawIds && (Array.isArray(rawIds) ? rawIds.length > 0 : true)) {
       const idList = Array.isArray(rawIds) ? rawIds : [rawIds];
       const validNumericIds = idList
@@ -237,8 +242,8 @@ export async function POST(request: Request) {
     }
 
     // 4. Bezpośrednie subskrypcje przekazane w parametrze
-    if (subscriptions && Array.isArray(subscriptions) && subscriptions.length > 0) {
-      for (const rawSub of subscriptions) {
+    if (safeSubscriptions && Array.isArray(safeSubscriptions) && safeSubscriptions.length > 0) {
+      for (const rawSub of safeSubscriptions) {
         let subObj = rawSub;
         if (typeof subObj === 'string') {
           try { subObj = JSON.parse(subObj); } catch (e) { continue; }
@@ -254,7 +259,7 @@ export async function POST(request: Request) {
     }
 
     // 5. Fallback po adresie E-mail
-    const recipientEmail = (targetEmail || email || '').toLowerCase().trim();
+    const recipientEmail = safeTargetEmail.toLowerCase().trim();
     if (targetsToSend.length === 0 && recipientEmail) {
       const { data: clientFound } = await supabase
         .from('klienci')

@@ -14,6 +14,95 @@ function extractXmlTag(xml: string, tag: string): string {
   return match ? match[1].trim() : '';
 }
 
+// TRYB WERYFIKACJI PŁATNOŚCI AUTOPAY
+// false = tryb obserwacji: wynik sprawdzenia podpisu i kwoty jest tylko ZAPISYWANY (gateway_response.itn_weryfikacja),
+//         płatności są przetwarzane jak dotąd – zero ryzyka dla klientów.
+// true  = tryb blokady: komunikaty bez poprawnego podpisu lub z niezgodną kwotą są odrzucane.
+// Przełączamy na true, gdy prawdziwe płatności pokażą podpis_ok = true i kwota_ok = true.
+const AUTOPAY_ITN_ENFORCE = false;
+
+function parseLegacyBody(rawBody: string): { orderID: string; paymentStatus: string; amount: string } {
+  try {
+    if (rawBody.trim().startsWith('{')) {
+      const j = JSON.parse(rawBody);
+      return {
+        orderID: String(j.OrderID || j.orderID || j.order_id || ''),
+        paymentStatus: String(j.PaymentStatus || j.paymentStatus || j.status || ''),
+        amount: String(j.Amount || j.amount || '')
+      };
+    }
+  } catch (e) {}
+  const params = new URLSearchParams(rawBody);
+  return {
+    orderID: params.get('OrderID') || params.get('orderID') || '',
+    paymentStatus: params.get('PaymentStatus') || params.get('paymentStatus') || '',
+    amount: params.get('Amount') || params.get('amount') || ''
+  };
+}
+
+// Wyciąga XML komunikatu ITN: z pola `transactions` (base64) albo z surowego XML. Inne formaty → null.
+function extractItnXml(rawBody: string): string | null {
+  const trimmed = rawBody.trim();
+  if (trimmed.startsWith('<')) return trimmed;
+  const base64Transactions = new URLSearchParams(rawBody).get('transactions');
+  if (!base64Transactions) return null;
+  const xml = Buffer.from(base64Transactions, 'base64').toString('utf8').trim();
+  return xml.startsWith('<') ? xml : null;
+}
+
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+}
+
+// Podpis ITN wg specyfikacji Autopay: SHA-256 z wartości wszystkich pól (w kolejności występowania,
+// z pominięciem pustych i samego `hash`), połączonych separatorem, z kluczem współdzielonym na końcu.
+function verifyItnHash(xml: string, hashKey: string, separator: string): boolean {
+  const receivedHash = extractXmlTag(xml, 'hash').toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(receivedHash)) return false;
+
+  const values: string[] = [];
+  const leafRegex = /<([A-Za-z0-9_]+)(?:\s[^>]*)?>([^<]*)<\/\1>/g;
+  let match: RegExpExecArray | null;
+  while ((match = leafRegex.exec(xml)) !== null) {
+    if (match[1].toLowerCase() === 'hash') continue;
+    const value = decodeXmlEntities(match[2].trim());
+    if (value !== '') values.push(value);
+  }
+  values.push(hashKey);
+
+  const computed = crypto.createHash('sha256').update(values.join(separator), 'utf8').digest('hex');
+  return crypto.timingSafeEqual(Buffer.from(computed), Buffer.from(receivedHash));
+}
+
+// Zapisuje odrzucony komunikat przy transakcji, żeby administrator mógł go sprawdzić (i w razie potrzeby rozliczyć ręcznie).
+async function recordRejectedItn(orderID: string, powod: string, rawBody: string) {
+  try {
+    const { data: tx } = await supabase
+      .from('autopay_transakcje')
+      .select('gateway_response')
+      .eq('order_id', orderID)
+      .maybeSingle();
+    if (!tx) return;
+    const odrzucone = Array.isArray(tx.gateway_response?.itn_odrzucone) ? tx.gateway_response.itn_odrzucone : [];
+    await supabase
+      .from('autopay_transakcje')
+      .update({
+        gateway_response: {
+          ...(tx.gateway_response || {}),
+          itn_odrzucone: [...odrzucone.slice(-4), { powod, at: new Date().toISOString(), body: rawBody.slice(0, 4000) }]
+        }
+      })
+      .eq('order_id', orderID);
+  } catch (e) {
+    console.error('[Autopay Webhook] Nie udało się zapisać odrzuconego ITN:', e);
+  }
+}
+
 function isContractPass(k: any): boolean {
   if (!k) return false;
   if (k.isContract12M === true || k.isContract12M === 'true') return true;
@@ -335,37 +424,60 @@ export async function POST(req: Request) {
     const rawBody = await req.text();
     console.log('[Autopay Webhook Received Body]:', rawBody);
 
+    // BEZPIECZEŃSTWO: komunikaty ITN od Autopay przychodzą jako XML (pole `transactions` w base64 albo surowy XML).
+    const xmlContent = extractItnXml(rawBody);
+
     let orderID = '';
     let paymentStatus = '';
     let amount = '';
+    let itnServiceId = '';
 
-    if (rawBody.includes('transactions=') || rawBody.includes('<transactions>') || rawBody.startsWith('<?xml')) {
-      let xmlContent = rawBody;
-      if (rawBody.includes('transactions=')) {
-        const params = new URLSearchParams(rawBody);
-        const base64Transactions = params.get('transactions') || '';
-        if (base64Transactions) {
-          xmlContent = Buffer.from(base64Transactions, 'base64').toString('utf8');
-        }
-      }
+    if (xmlContent) {
       orderID = extractXmlTag(xmlContent, 'orderID');
       paymentStatus = extractXmlTag(xmlContent, 'paymentStatus');
       amount = extractXmlTag(xmlContent, 'amount');
-    } else if (rawBody.startsWith('{')) {
-      const jsonData = JSON.parse(rawBody);
-      orderID = jsonData.OrderID || jsonData.orderID || jsonData.order_id || '';
-      paymentStatus = jsonData.PaymentStatus || jsonData.paymentStatus || jsonData.status || '';
-      amount = jsonData.Amount || jsonData.amount || '';
+      itnServiceId = extractXmlTag(xmlContent, 'serviceID');
+    } else if (!AUTOPAY_ITN_ENFORCE) {
+      // Tryb obserwacji: dawne formaty (JSON / formularz) nadal obsługiwane, ale oznaczane jako podejrzane
+      const legacy = parseLegacyBody(rawBody);
+      orderID = legacy.orderID;
+      paymentStatus = legacy.paymentStatus;
+      amount = legacy.amount;
     } else {
-      const params = new URLSearchParams(rawBody);
-      orderID = params.get('OrderID') || params.get('orderID') || '';
-      paymentStatus = params.get('PaymentStatus') || params.get('paymentStatus') || '';
-      amount = params.get('Amount') || params.get('amount') || '';
+      console.error('[Autopay Webhook] Odrzucono: nieobsługiwany format komunikatu');
+      return new NextResponse('Nieprawidłowy komunikat', { status: 400 });
     }
 
     if (!orderID) {
       console.error('[Autopay Webhook] Brak OrderID');
       return new NextResponse('Brak OrderID', { status: 400 });
+    }
+
+    // BEZPIECZEŃSTWO: weryfikacja podpisu (hash) – tylko Autopay zna wspólny klucz,
+    // więc tylko on może wygenerować poprawny podpis.
+    const hashKey = (process.env.AUTOPAY_HASH_KEY || '').trim();
+    const separator = (process.env.AUTOPAY_HASH_SEPARATOR || '|').trim();
+    const expectedServiceId = (process.env.AUTOPAY_SERVICE_ID || '220522').trim();
+
+    const signatureValid = !!xmlContent && hashKey !== '' && verifyItnHash(xmlContent, hashKey, separator);
+    const serviceValid = !!xmlContent && itnServiceId === expectedServiceId;
+
+    const itnCheck: Record<string, any> = {
+      tryb: AUTOPAY_ITN_ENFORCE ? 'blokada' : 'obserwacja',
+      format_xml: !!xmlContent,
+      podpis_ok: signatureValid,
+      serviceID_ok: serviceValid,
+      sprawdzono: new Date().toISOString()
+    };
+
+    if (!signatureValid || !serviceValid) {
+      if (AUTOPAY_ITN_ENFORCE) {
+        console.error(`[Autopay Webhook] ODRZUCONO komunikat dla ${orderID}: podpis=${signatureValid}, serviceID=${serviceValid}`);
+        await recordRejectedItn(orderID, signatureValid ? 'zly_serviceID' : 'zly_podpis', rawBody);
+        return new NextResponse('Nieprawidłowy podpis', { status: 400 });
+      }
+      console.warn(`[Autopay Webhook] UWAGA (tryb obserwacji) ${orderID}: podpis=${signatureValid}, serviceID=${serviceValid}`);
+      itnCheck.surowy_komunikat = rawBody.slice(0, 4000);
     }
 
     // 1. Pobranie rekordu transakcji Autopay
@@ -407,6 +519,23 @@ export async function POST(req: Request) {
 
     const isSuccess = paymentStatus.toUpperCase() === 'SUCCESS' || paymentStatus.toUpperCase() === 'SUCCESSFUL';
     const isFailure = paymentStatus.toUpperCase() === 'FAILURE' || paymentStatus.toUpperCase() === 'FAILED';
+
+    // BEZPIECZEŃSTWO: kwota faktycznie zapłacona w Autopay musi zgadzać się z kwotą zapisaną przy starcie płatności
+    if (isSuccess) {
+      const paidAmount = Number(amount);
+      const expectedAmount = Number(transakcja.amount);
+      const amountValid = Number.isFinite(paidAmount) && Number.isFinite(expectedAmount) && Math.abs(paidAmount - expectedAmount) <= 0.005;
+      itnCheck.kwota_ok = amountValid;
+      if (!amountValid) {
+        if (AUTOPAY_ITN_ENFORCE) {
+          console.error(`[Autopay Webhook] ODRZUCONO ${orderID}: kwota z Autopay ${amount} ≠ oczekiwana ${transakcja.amount}`);
+          await recordRejectedItn(orderID, 'niezgodna_kwota', rawBody);
+          return new NextResponse('Niezgodna kwota', { status: 400 });
+        }
+        console.warn(`[Autopay Webhook] UWAGA (tryb obserwacji) ${orderID}: kwota ${amount} ≠ ${transakcja.amount}`);
+        itnCheck.surowy_komunikat = rawBody.slice(0, 4000);
+      }
+    }
 
     if (isSuccess) {
       const rawNum = Number(transakcja.amount) || Number(amount) || 0;
@@ -1093,7 +1222,8 @@ export async function POST(req: Request) {
           gateway_response: {
             ...transakcja.gateway_response,
             webhook_processed_at: new Date().toISOString(),
-            raw_status: paymentStatus
+            raw_status: paymentStatus,
+            itn_weryfikacja: itnCheck
           }
         })
         .eq('order_id', orderID);
@@ -1106,7 +1236,8 @@ export async function POST(req: Request) {
           gateway_response: {
             ...transakcja.gateway_response,
             webhook_processed_at: new Date().toISOString(),
-            raw_status: paymentStatus
+            raw_status: paymentStatus,
+            itn_weryfikacja: itnCheck
           }
         })
         .eq('order_id', orderID);

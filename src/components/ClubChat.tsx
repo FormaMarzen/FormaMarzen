@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
+import { authFetch } from '@/lib/authFetch';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
@@ -888,7 +889,7 @@ export default function ClubChat() {
       const previewText = messageText.length > 80 ? `${messageText.slice(0, 77)}...` : messageText;
       const targetUrl = customUrl || (senderId ? `/?chat_user=${senderId}` : "/");
 
-      await fetch("/api/push/send", {
+      await authFetch("/api/push/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -987,7 +988,7 @@ export default function ClubChat() {
       const previewText = messageText.length > 80 ? `${messageText.slice(0, 77)}...` : messageText;
       const targetUrl = `/?chat_group=${groupId}`;
 
-      await fetch("/api/push/send", {
+      await authFetch("/api/push/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

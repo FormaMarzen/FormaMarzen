@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { supabase } from '../raporty/klienci/supabase';
+import { authFetch } from '@/lib/authFetch';
 
 interface RegulationItem {
   id: string;
@@ -340,10 +341,11 @@ function RegistrationPassContent() {
         .filter(Boolean);
 
       if (subscriptions.length > 0) {
-        fetch('/api/push/send', {
+        authFetch('/api/push/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            sendToAdmins: true,
             subscriptions,
             payload: { title, body, url }
           })

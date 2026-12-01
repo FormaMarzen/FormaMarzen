@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
+import { authFetch } from '@/lib/authFetch';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -280,7 +281,7 @@ const checkAndSendTrainerReminders = async (
 
             if (trainerClientObj?.id) {
               try {
-                await fetch('/api/push/send', {
+                await authFetch('/api/push/send', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({
@@ -353,7 +354,7 @@ const checkAndSendTrainerReminders = async (
 
           if (trainerClientObj?.id) {
             try {
-              await fetch('/api/push/send', {
+              await authFetch('/api/push/send', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -453,7 +454,7 @@ export default function DashboardPage() {
 
       if (validIds.length === 0) return;
 
-      const res = await fetch('/api/push/send', {
+      const res = await authFetch('/api/push/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
