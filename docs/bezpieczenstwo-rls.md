@@ -126,3 +126,23 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 | `zapisy_zajec` | /raporty/aktywnosc (admin)<br>/raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/karnety (admin)<br>/api/calendar/route.ts (serwer)<br>/ (wspólna)<br>/grafik-publiczny (wspólna)<br>/karnet (wspólna)<br>/moje-zapisy (wspólna)<br>/rejestracja (wspólna)<br>/wyzwania (wspólna) | /raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/ustawienia/karnety (admin)<br>/ (wspólna)<br>/karnet (wspólna)<br>/moje-zapisy (wspólna)<br>/rejestracja (wspólna) |
 
 <!-- tabel: 63 -->
+
+## Stan prac (01.12.2026, koniec dnia)
+
+**Zrobione:**
+- RLS etap A (produkcja): `ogloszenia`, `grafik_zajec`, `zajecia_jednorazowe`, `rodzaje_zajec`, `wydarzenia_kilkudniowe`, `club_booking_rules` – zapis tylko administrator.
+- Automaty grafiku na serwerze – etap 1 (obserwacja): `/api/automaty` co 5 min (pg_cron `automaty-grafiku`), decyzje w `automaty_decyzje`.
+- Weryfikacja podpisu Autopay w trybie obserwacji (`AUTOPAY_ITN_ENFORCE = false`, wynik w `autopay_transakcje.gateway_response.itn_weryfikacja`).
+- Naprawione błędy w tle: bonus (`bonus_verified_tiers`), Portfel, Regulamin, Wyzwania, kalendarz ICS (`ustawienia_kalendarza`), usuwanie wygasłych powiadomień.
+
+**Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
+
+**Następne kroki:**
+1. RLS dla tabel zmienianych tylko przez administratora: `karnety`, `katalog_karnetow`, `trenerzy`, `ambassador_settings`, `ambassador_tiers`, `odziez_kampanie`, `klub_redukcja_edycje`, `klub_redukcja_nagrody` (każdą najpierw sprawdzić w spisie i kodzie).
+2. Tabele z RLS „wszyscy mogą wszystko” (np. `czat_wiadomosci`, `products`, `wydarzenia`) – właściwe zasady.
+3. Automaty etap 2 (serwer wykonuje, automaty w przeglądarkach wyłączone) – po porównaniu 03.12.
+4. Rejestracja i zwroty wejść przez serwer.
+5. RLS: `klienci`, `zapisy_zajec`, `transakcje`, `autopay_transakcje`, dane zdrowotne.
+6. Po kilku prawdziwych płatnościach: `AUTOPAY_ITN_ENFORCE = true`.
+
+**Środowisko testowe:** projekt Supabase `FormaMarzen - TEST`; uruchomienie: `tests/robot/start.sh --build`, robot: `node tests/robot/robot.js` (zmienne TEST_URL, TEST_ANON, PASS_* – hasła kont testowych można ustawić ponownie przez SQL w projekcie TEST).
