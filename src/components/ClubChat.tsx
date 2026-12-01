@@ -1124,8 +1124,10 @@ export default function ClubChat() {
       const adminLogged = ADMIN_EMAILS.includes(userEmail);
       setIsAdmin(adminLogged);
 
+      // PRYWATNOŚĆ: do listy rozmówców potrzebne są tylko imię, nazwisko, e-mail, zdjęcie i „ostatnio online”
+      // (wcześniej pobierane były pełne profile wszystkich klientów: telefony, portfele, karnety…)
       const { data: klienciData } = await (supabase.from("klienci") as any)
-        .select('*')
+        .select('id, "Imię", "Nazwisko", "E-mail", "avatarUrl", last_seen')
         .order("id", { ascending: false })
         .limit(5000);
 

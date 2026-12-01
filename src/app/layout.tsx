@@ -602,22 +602,17 @@ export default function RootLayout({
         const { data: { user } } = await supabase.auth.getUser();
         const email = (user?.email || profileEmail || '').toLowerCase().trim();
         
-        const { data: clients } = await supabase
-          .from('klienci')
-          .select('*');
+        // PRYWATNOŚĆ: tylko własny profil (wcześniej cała baza klientów)
+        const { data: ownRows } = email
+          ? await supabase.from('klienci').select('*').ilike('E-mail', exactEmailPattern(email)).order('id', { ascending: true }).limit(1)
+          : { data: [] as any[] };
+        let matched: any = ownRows && ownRows.length > 0 ? ownRows[0] : null;
+        if (!matched && isAdminEmail(email)) {
+          const { data: ownerRows } = await supabase.from('klienci').select('*').ilike('Nazwisko', '%kłaput%').order('id', { ascending: true }).limit(1);
+          matched = ownerRows && ownerRows.length > 0 ? ownerRows[0] : null;
+        }
 
-        if (clients && clients.length > 0) {
-          let matched = null;
-          if (email) {
-            matched = clients.find((c: any) => {
-              const cEmail = (c['E-mail'] || c.email || '').toLowerCase().trim();
-              return cEmail === email;
-            });
-          }
-
-          if (!matched) {
-            matched = clients.find((c: any) => c.Nazwisko && c.Nazwisko.toLowerCase().includes('kłaput'));
-          }
+        {
 
           if (matched) {
             setCurrentClientId(matched.id);
