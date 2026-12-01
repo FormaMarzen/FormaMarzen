@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
+import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -234,21 +235,26 @@ export default function OdziezPage() {
     try {
       setIsLoading(true);
 
-      const [sessionRes, klienciRes, campaignsRes] = await Promise.all([
-        supabase.auth.getSession(),
-        supabase.from('klienci').select('*'),
-        supabase.from('odziez_kampanie').select('*').order('created_at', { ascending: false })
-      ]);
-
+      const sessionRes = await supabase.auth.getSession();
       const userEmail = sessionRes.data.session?.user?.email;
       if (!userEmail) {
         setIsLoading(false);
         return;
       }
-
       const cleanEmail = userEmail.toLowerCase().trim();
+
+      // PRYWATNOŚĆ: wszystkich klientów pobiera tylko administrator (okno „dodaj zamówienie ręcznie”),
+      // klubowicz – wyłącznie swój profil.
+      const adminAccount = isAdminEmail(cleanEmail);
+      const [klienciRes, campaignsRes] = await Promise.all([
+        adminAccount
+          ? supabase.from('klienci').select('*')
+          : supabase.from('klienci').select('*').ilike('E-mail', exactEmailPattern(cleanEmail)).order('id', { ascending: true }).limit(1),
+        supabase.from('odziez_kampanie').select('*').order('created_at', { ascending: false })
+      ]);
+
       const allClients = klienciRes.data || [];
-      setClientsDatabase(allClients);
+      if (adminAccount) setClientsDatabase(allClients);
 
       let klientData = allClients.find((c: any) => 
         (c['E-mail'] || '').toLowerCase().trim() === cleanEmail || 
@@ -256,7 +262,7 @@ export default function OdziezPage() {
       );
 
       if (!klientData) {
-        if (cleanEmail === 'maciejklaput@gmail.com' || cleanEmail === 'maciejklaput@icloud.com') {
+        if (adminAccount) {
           klientData = allClients.find((c: any) => c.Nazwisko && c.Nazwisko.toLowerCase().includes('kłaput'));
         }
       }

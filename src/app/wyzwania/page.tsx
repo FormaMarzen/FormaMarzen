@@ -953,7 +953,8 @@ export default function WyzwaniaPage() {
       try {
         const [sessionRes, klienciData] = await Promise.all([
           supabase.auth.getSession(),
-          fetchAllFromSupabase('klienci', '*', 'id', true, 20)
+          // PRYWATNOŚĆ: do wyboru przeciwnika potrzebne są tylko imię, nazwisko, e-mail i zdjęcie
+          fetchAllFromSupabase('klienci', 'id, "Imię", "Nazwisko", "E-mail", "avatarUrl"', 'id', true, 20)
         ]);
 
         let userEmail = (sessionRes.data.session?.user?.email || "").toLowerCase().trim();

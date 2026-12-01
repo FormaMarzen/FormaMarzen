@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "../raporty/klienci/supabase";
+import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 
 export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
@@ -437,15 +438,20 @@ export default function WydarzeniaPage() {
     setIsLoading(true);
 
     try {
-      const [sessionRes, wydarzeniaRes, klienciRes, progiRes] = await Promise.all([
-        supabase.auth.getSession(),
-        supabase.from("wydarzenia").select("*").order("data_od", { ascending: true }),
-        supabase.from("klienci").select('id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration'),
-        supabase.from("wydarzenia_progi_cenowe").select("*").order("data_do", { ascending: true }).order("kolejnosc", { ascending: true })
-      ]);
-
+      const sessionRes = await supabase.auth.getSession();
       const email = sessionRes.data.session?.user?.email || "";
       const cleanEmail = email.toLowerCase().trim();
+
+      // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
+      // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
+      const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
+      const [wydarzeniaRes, klienciRes, progiRes] = await Promise.all([
+        supabase.from("wydarzenia").select("*").order("data_od", { ascending: true }),
+        isAdminEmail(cleanEmail)
+          ? supabase.from("klienci").select(KLIENCI_COLS)
+          : supabase.from("klienci").select(KLIENCI_COLS).ilike("E-mail", exactEmailPattern(cleanEmail)).order("id", { ascending: true }).limit(1),
+        supabase.from("wydarzenia_progi_cenowe").select("*").order("data_do", { ascending: true }).order("kolejnosc", { ascending: true })
+      ]);
       setCurrentUserEmail(cleanEmail);
       
       const adminRole = cleanEmail === "maciejklaput@gmail.com" || cleanEmail === "maciejklaput@icloud.com";
