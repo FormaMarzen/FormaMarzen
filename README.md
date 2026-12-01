@@ -1,36 +1,47 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Forma Marzeń – aplikacja klubu
 
-## Getting Started
+Aplikacja internetowa klubu Forma Marzeń. Klienci zapisują się w niej na zajęcia, kupują karnety i płacą online. Obsługa klubu zarządza w niej grafikiem, klientami i raportami.
 
-First, run the development server:
+## Z czego się składa
+
+| Element | Do czego służy |
+|---|---|
+| **Next.js 16** (React 19, Tailwind 4) | sama aplikacja – strony i logika |
+| **Supabase** | baza danych (klienci, karnety, zapisy, płatności) i logowanie |
+| **Autopay** | płatności online |
+| **Web Push** | powiadomienia na telefon |
+| **Vercel** | publikowanie aplikacji w internecie (automatycznie po zmianie w gałęzi `main`) |
+
+## Najważniejsze części
+
+- **Dla klientów:** grafik i zapisy (`grafik`, `moje-zapisy`), karnety (`karnet`, `oferta-karnetow`, `rejestracja-karnet`), portfel, wydarzenia, wyzwania, program ambasadorski, sklep.
+- **Dla obsługi klubu:** raporty (`raporty/*`), ustawienia klubu (`ustawienia/*`), komunikacja i ogłoszenia (`komunikacja/*`).
+- **Serwer (API):** webhook i start płatności Autopay (`api/autopay/*`), wysyłka powiadomień (`api/push/send`), kalendarz (`api/calendar`).
+
+Kod stron jest w `src/app/`, wspólne elementy w `src/components/`.
+
+## Zmienne środowiskowe
+
+Ustawione w Vercelu (Settings → Environment Variables). Lokalnie wpisuje się je do pliku `.env.local`, którego **nie wolno** dodawać do repozytorium.
+
+| Zmienna | Opis |
+|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | adres projektu Supabase |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | publiczny klucz Supabase |
+| `SUPABASE_SERVICE_ROLE_KEY` | tajny klucz Supabase z pełnym dostępem (tylko serwer) |
+| `AUTOPAY_URL`, `AUTOPAY_SERVICE_ID`, `AUTOPAY_HASH_KEY`, `AUTOPAY_HASH_SEPARATOR` | konfiguracja płatności Autopay |
+| `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | klucze powiadomień push |
+
+## Uruchomienie na komputerze
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run dev      # aplikacja pod http://localhost:3000
+npm run build    # sprawdzenie, czy wszystko się buduje
+npm run lint     # sprawdzenie jakości kodu
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Zasady pracy
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Zmiany powstają na osobnej gałęzi, a do `main` trafiają dopiero po sprawdzeniu na wersji podglądowej.
+- Zmiany w płatnościach, rabatach i karnetach testujemy szczególnie dokładnie (Autopay w trybie testowym).
