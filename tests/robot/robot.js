@@ -347,7 +347,7 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const inserted = await rest('zapisy_zajec', 'post', { class_key: `${pick.c.id}_${dd}/${mm}`, klient_id: kid, status: 'zapisany', obecny: false });
   const zapisId = Array.isArray(inserted) && inserted[0] ? inserted[0].id : null;
 
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
   const page = await ctx.newPage();
   page.on('dialog', d => d.accept().catch(() => {}));
   let clicked = false;
@@ -438,7 +438,7 @@ async function securityProbes() {
 }
 
 async function guestPages(browser, shotsDir) {
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
   const page = await ctx.newPage();
   for (const p of ['/login', '/grafik-publiczny', '/rejestracja-ogolna', '/rejestracja', '/rejestracja-karnet']) {
     const sink = []; attachCollectors(page, sink);
@@ -454,7 +454,7 @@ async function guestPages(browser, shotsDir) {
 
 async function flowRegistration(browser, shotsDir) {
   const email = `robot.${Date.now()}@example.com`;
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
   const page = await ctx.newPage();
   page.on('dialog', d => d.accept().catch(() => {}));
   let signupError = null;
@@ -486,7 +486,7 @@ async function flowRegistration(browser, shotsDir) {
   fs.mkdirSync(shotsDir, { recursive: true });
   const browser = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
   for (const role of Object.keys(ACCOUNTS)) {
-    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
     const page = await ctx.newPage();
     try {
       await login(page, role);
