@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Image from 'next/image';
 import { supabase } from '../raporty/klienci/supabase';
+import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { 
   Search, 
   ShoppingBag, 
@@ -334,21 +335,19 @@ export default function ShopPage() {
 
       if (!authEmail) return;
 
-      const { data: clients } = await supabase.from('klienci').select('*');
+      // PRYWATNOŚĆ: pobieramy wyłącznie profil zalogowanej osoby (wcześniej cała baza klientów)
+      const { data: ownRows } = await supabase.from('klienci').select('*')
+        .ilike('E-mail', exactEmailPattern(authEmail)).order('id', { ascending: true }).limit(1);
+      let matched: any = ownRows && ownRows.length > 0 ? ownRows[0] : null;
 
-      if (clients && clients.length > 0) {
-        let matched = clients.find((c: any) => {
-          const cEmail = (c['E-mail'] || c.email || '').toLowerCase().trim();
-          return authEmail && cEmail === authEmail;
-        });
+      // Tylko dla Twoich kont administratora pozwalamy na fallback
+      if (!matched && isAdminEmail(authEmail)) {
+        const { data: ownerRows } = await supabase.from('klienci').select('*')
+          .ilike('Nazwisko', '%kłaput%').order('id', { ascending: true }).limit(1);
+        matched = ownerRows && ownerRows.length > 0 ? ownerRows[0] : null;
+      }
 
-        // Tylko dla Twoich kont administratora pozwalamy na fallback
-        if (!matched && (authEmail === 'maciejklaput@gmail.com' || authEmail === 'maciejklaput@icloud.com')) {
-          matched = clients.find((c: any) => {
-            const nazwisko = (c.Nazwisko || c.nazwisko || '').toLowerCase().trim();
-            return nazwisko.includes('kłaput');
-          });
-        }
+      {
 
         if (matched) {
           setCurrentClientRecord(matched);
@@ -432,19 +431,7 @@ export default function ShopPage() {
           return;
         }
 
-        const { data: clients } = await supabase.from('klienci').select('*');
-        if (clients && clients.length > 0) {
-          const currentClient = clients.find((c: any) => {
-            const cEmail = (c['E-mail'] || c.email || '').toLowerCase().trim();
-            return cEmail === email;
-          });
-
-          if (currentClient && String(currentClient.rola || '').toLowerCase() === 'admin') {
-            setIsAdmin(true);
-            localStorage.setItem('fm_user_role', 'admin');
-            return;
-          }
-        }
+        // (Usunięte) sprawdzanie kolumny `rola` – nie istnieje w bazie, a wymagało pobrania całej bazy klientów.
 
         // Zwykły klubowicz: blokada i czyszczenie roli
         setIsAdmin(false);
