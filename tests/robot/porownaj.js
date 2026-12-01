@@ -4,7 +4,7 @@ const fs = require('fs');
 
 const [before, after] = process.argv.slice(2).map(f => JSON.parse(fs.readFileSync(f, 'utf8')));
 const key = r => `${r.role}|${r.area}|${r.name}`;
-const norm = e => e.replace(/eq\.[0-9a-f-]{8,}/g, 'eq.<id>').replace(/\d{6,}/g, '<n>').replace(/\s+/g, ' ').trim();
+const norm = e => e.replace(/http:\/\/localhost:\d+/g, '').replace(/eq\.[0-9a-f-]{8,}/g, 'eq.<id>').replace(/\d{6,}/g, '<n>').replace(/\s+/g, ' ').trim();
 const errSet = r => new Set((r.errors || []).map(norm));
 
 const bMap = new Map(before.map(r => [key(r), r]));
