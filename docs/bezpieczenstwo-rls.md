@@ -16,6 +16,11 @@ na poziomie bazy danych (Row Level Security w Supabase). Decyzje w sekcji „Zas
 
 - **Trener** widzi **uczestników swoich zajęć**: imię, nazwisko, zdjęcie – żeby sprawdzać obecność.
   Trener **nie** widzi analiz formy, badań krwi, karnetów ani płatności klubowiczów.
+  - **„Swoje zajęcia”** = zajęcia, przy których w grafiku jest wpisany ten trener, **z uwzględnieniem ręcznych zmian
+    administratora** (np. zastępstwo na konkretny dzień w `nadpisania_zajec` albo zmiana trenera na stałe w `grafik_zajec`).
+    Po takiej zmianie nowy trener od razu widzi uczestników i może sprawdzać obecność.
+  - Trener łączony jest z zajęciami po imieniu i nazwisku z `trenerzy.imie_nazwisko` (tak jak dziś działają przypomnienia
+    „5 minut przed treningiem”). Stan obecny (przed RLS): każdy trener może zaznaczać obecność na wszystkich zajęciach.
 - **Klubowicz** widzi **listę uczestników zajęć** (imię, nazwisko, zdjęcie) – jak dotychczas.
   Poza tym widzi wyłącznie **swoje** dane: profil, karnety, portfel, płatności, zapisy, wyniki, pomiary, badania.
 - **Czat i ranking**: imię, nazwisko, zdjęcie innych klubowiczów są widoczne (potrzebne do działania).
