@@ -49,11 +49,12 @@ const ADMIN_ONLY_PROBES = ['/raporty/klienci', '/ustawienia/karnety', '/komunika
 const results = [];
 function record(role, area, name, ok, details = {}) {
   results.push({ role, area, name, ok, ...details });
-  console.log(`${ok ? '✅' : '❌'} [${role}] ${area}: ${name}${details.note ? ' — ' + details.note : ''}`);
+  const icon = details.skipped ? '⏭️' : ok ? '✅' : '❌';
+  console.log(`${icon} [${role}] ${area}: ${name}${details.note ? ' — ' + details.note : ''}`);
 }
 
 let api = null;
-async function rest(pathAndQuery, method = 'get') {
+async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
     api = await request.newContext({
@@ -61,8 +62,26 @@ async function rest(pathAndQuery, method = 'get') {
       extraHTTPHeaders: { apikey: TEST_ANON, Authorization: `Bearer ${TEST_ANON}` },
     });
   }
-  const res = await api[method](`${TEST_URL}/rest/v1/${pathAndQuery}`);
-  return method === 'get' ? res.json() : res.status();
+  const headers = token ? { Authorization: `Bearer ${token}` } : {};
+  if (method === 'post') headers.Prefer = 'return=representation';
+  const res = await api[method](`${TEST_URL}/rest/v1/${pathAndQuery}`, { headers, ...(body !== undefined ? { data: body } : {}) });
+  if (method === 'get' || method === 'post') return res.json().catch(() => null);
+  return res.status();
+}
+
+const tokenCache = {};
+async function tokenFor(role) {
+  if (tokenCache[role]) return tokenCache[role];
+  await rest('karnety?select=id&limit=1');
+  const res = await api.post(`${TEST_URL}/auth/v1/token?grant_type=password`, { data: { email: ACCOUNTS[role].email, password: ACCOUNTS[role].pass } });
+  const j = await res.json();
+  tokenCache[role] = j.access_token;
+  return j.access_token;
+}
+
+async function ownClientId() {
+  const [k] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.klubowicz.email}`);
+  return k.id;
 }
 
 function attachCollectors(page, sink) {
@@ -260,6 +279,208 @@ async function flowTrainerSchedule(page) {
   record('trener', 'czynność', 'grafik trenera pokazuje zajęcia', tiles, { note: tiles ? '' : 'brak zajęć w grafiku' });
 }
 
+
+// ---------- Kolejne czynności ----------
+const stamp = () => `ROBOT-${Date.now()}`;
+
+async function flowChat(page, shotsDir) {
+  const text = `${stamp()} wiadomość testowa`;
+  await page.goto(BASE_URL + '/');
+  await waitForApp(page);
+  await page.locator('button:has-text("💬")').last().click().catch(() => {});
+  const sys = page.locator('text=Forma Marzeń (System)').first();
+  await sys.waitFor({ timeout: 15000 }).catch(() => {});
+  await sys.click().catch(() => {});
+  const input = page.locator('input[placeholder^="Napisz"]').first();
+  await input.waitFor({ timeout: 10000 }).catch(() => {});
+  await input.fill(text).catch(() => {});
+  await input.press('Enter').catch(() => {});
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: path.join(shotsDir, 'klubowicz_czat.png') }).catch(() => {});
+  const rows = await rest(`czat_wiadomosci?select=id,nadawca_id&tresc=eq.${encodeURIComponent(text)}`);
+  const kid = await ownClientId();
+  const ok = Array.isArray(rows) && rows.length === 1 && String(rows[0].nadawca_id) === String(kid);
+  record('klubowicz', 'czynność', 'wiadomość na czacie do administracji', ok, { note: ok ? 'zapisana w bazie' : `w bazie: ${Array.isArray(rows) ? rows.length : 'błąd'}` });
+  if (Array.isArray(rows)) for (const r of rows) await rest(`czat_wiadomosci?id=eq.${r.id}`, 'delete');
+}
+
+async function flowChallenge(page, shotsDir) {
+  const opis = `${stamp()} wyzwanie testowe`;
+  await page.goto(BASE_URL + '/wyzwania');
+  await waitForApp(page);
+  await page.locator('button:has-text("NOWE WYZWANIE")').first().click({ timeout: 15000 }).catch(() => {});
+  const search = page.locator('input[placeholder="Szukaj przeciwnika..."]');
+  await search.waitFor({ timeout: 10000 }).catch(() => {});
+  await search.fill('Anna').catch(() => {});
+  await page.waitForTimeout(1000);
+  await page.locator('text=/Anna Przykładowa/').first().click({ timeout: 5000 }).catch(() => {});
+  await page.locator('textarea[placeholder^="Dodatkowy opis"]').fill(opis).catch(() => {});
+  await page.locator('button:has-text("Wyślij")').first().click().catch(() => {});
+  await page.waitForTimeout(4000);
+  await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wyzwanie.png') }).catch(() => {});
+  const rows = await rest(`klub_wyzwania?select=id,tworca_id,przeciwnik_id&opis=eq.${encodeURIComponent(opis)}`);
+  const kid = await ownClientId();
+  const ok = Array.isArray(rows) && rows.length === 1 && String(rows[0].tworca_id) === String(kid);
+  record('klubowicz', 'czynność', 'rzucenie wyzwania innemu klubowiczowi', ok, { note: ok ? 'zapisane w bazie' : `w bazie: ${Array.isArray(rows) ? rows.length : 'błąd'}` });
+  if (Array.isArray(rows) && rows.length) {
+    const t = await tokenFor('admin');
+    for (const r of rows) await rest(`klub_wyzwania?id=eq.${r.id}`, 'delete', undefined, t);
+  }
+}
+
+async function flowTrainerAttendance(browser, shotsDir) {
+  // Przygotowanie: zapis klienta testowego na zajęcia prowadzone przez trenera testowego (w bieżącym tygodniu)
+  const classes = await rest(`grafik_zajec?select=id,title,days,trainer&trainer=eq.Trener%20Testowy`);
+  const now = new Date();
+  const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  const keys = ['pon', 'wt', 'sr', 'czw', 'pt'];
+  let pick = null;
+  for (let i = 0; i < 5 && !pick; i++) {
+    const d = new Date(monday); d.setDate(monday.getDate() + i);
+    const c = (classes || []).find(c => c.days && c.days[keys[i]]);
+    if (c) pick = { c, d };
+  }
+  if (!pick) { record('trener', 'czynność', 'zaznaczenie obecności', false, { skipped: true, note: 'brak zajęć trenera testowego w tym tygodniu' }); return; }
+  const dd = String(pick.d.getDate()).padStart(2, '0'), mm = String(pick.d.getMonth() + 1).padStart(2, '0');
+  const kid = await ownClientId();
+  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
+  const inserted = await rest('zapisy_zajec', 'post', { class_key: `${pick.c.id}_${dd}/${mm}`, klient_id: kid, status: 'zapisany', obecny: false });
+  const zapisId = Array.isArray(inserted) && inserted[0] ? inserted[0].id : null;
+
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('dialog', d => d.accept().catch(() => {}));
+  let clicked = false;
+  try {
+    await login(page, 'trener');
+    const tiles = page.locator(`h3[title="${pick.c.title}"]`);
+    await tiles.first().waitFor({ timeout: 30000 }).catch(() => {});
+    const n = await tiles.count();
+    for (let i = 0; i < n && !clicked; i++) {
+      await tiles.nth(i).scrollIntoViewIfNeeded().catch(() => {});
+      await tiles.nth(i).click({ timeout: 3000 }).catch(() => {});
+      await page.waitForTimeout(1200);
+      const right = await page.locator(`text=${dd}.${mm}.${pick.d.getFullYear()}`).first().isVisible().catch(() => false);
+      const person = page.locator('label:has-text("OBECNY")').first();
+      if (right && await person.isVisible().catch(() => false)) {
+        await person.click();
+        await page.waitForTimeout(3000);
+        clicked = true;
+      } else {
+        const close = page.locator('button:has-text("Zamknij")').last();
+        if (await close.isVisible().catch(() => false)) await close.click().catch(() => {});
+        await page.waitForTimeout(300);
+      }
+    }
+    await page.screenshot({ path: path.join(shotsDir, 'trener_obecnosc.png') }).catch(() => {});
+  } catch (e) {}
+  await ctx.close();
+  const after = zapisId ? await rest(`zapisy_zajec?select=obecny&id=eq.${zapisId}`) : [];
+  const ok = clicked && Array.isArray(after) && after[0] && after[0].obecny === true;
+  record('trener', 'czynność', 'zaznaczenie obecności uczestnika', ok, { note: ok ? 'obecność zapisana w bazie' : clicked ? 'kliknięto, ale baza bez zmian' : 'nie znaleziono uczestnika w oknie zajęć' });
+  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
+  // Sprzątanie: odznaka „Pierwszy krok” przyznawana automatycznie przy pierwszej obecności
+  await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, await tokenFor('admin'));
+}
+
+async function flowAdminAnnouncement(page, shotsDir) {
+  const text = `${stamp()} ogłoszenie testowe`;
+  await page.goto(BASE_URL + '/komunikacja/ogloszenia');
+  await waitForApp(page);
+  await page.locator('button:has-text("DODAJ OGŁOSZENIE")').first().click({ timeout: 15000 }).catch(() => {});
+  await page.locator('textarea[placeholder^="Wpisz treść ogłoszenia"]').fill(text).catch(() => {});
+  const today = new Date().toISOString().slice(0, 10);
+  const dates = page.locator('input[type=date]:visible');
+  for (let i = 0; i < await dates.count(); i++) if (!(await dates.nth(i).inputValue())) await dates.nth(i).fill(today).catch(() => {});
+  await page.locator('button:has-text("Zapisz ogłoszenie")').first().click().catch(() => {});
+  await page.waitForTimeout(3000);
+  await page.screenshot({ path: path.join(shotsDir, 'admin_ogloszenie.png') }).catch(() => {});
+  const rows = await rest(`ogloszenia?select=id&content=eq.${encodeURIComponent(text)}`);
+  const ok = Array.isArray(rows) && rows.length === 1;
+  record('admin', 'czynność', 'dodanie ogłoszenia', ok, { note: ok ? 'zapisane w bazie' : 'brak w bazie' });
+  if (Array.isArray(rows)) for (const r of rows) await rest(`ogloszenia?id=eq.${r.id}`, 'delete');
+}
+
+// Zabezpieczenia bazy: czy klubowicz i osoba niezalogowana mogą zmieniać tabele, które powinien zmieniać tylko administrator.
+// „OK” = zmiana zablokowana. Próby są nieszkodliwe (wstawiane wiersze są od razu usuwane, aktualizacje niczego nie zmieniają).
+const ADMIN_ONLY_TABLES = [
+  { table: 'ogloszenia', row: () => ({ content: `${stamp()} próba`, is_visible: false }) },
+  { table: 'grafik_zajec', row: () => ({ title: `${stamp()} próba`, days: {} }) },
+  { table: 'zajecia_jednorazowe', row: () => ({ title: `${stamp()} próba` }) },
+  { table: 'rodzaje_zajec', row: () => ({ nazwa: `${stamp()} próba` }) },
+  { table: 'wydarzenia_kilkudniowe', row: () => ({ title: `${stamp()} próba` }) },
+  { table: 'club_booking_rules', row: null },
+];
+
+async function securityProbes() {
+  const tokens = { klubowicz: await tokenFor('klubowicz'), 'gość': undefined };
+  for (const [who, token] of Object.entries(tokens)) {
+    for (const { table, row } of ADMIN_ONLY_TABLES) {
+      let blocked;
+      if (row) {
+        const inserted = await rest(table, 'post', row(), token);
+        const ok = Array.isArray(inserted) && inserted.length > 0;
+        if (ok) await rest(`${table}?id=eq.${inserted[0].id}`, 'delete', undefined, await tokenFor('admin'));
+        blocked = !ok;
+      } else {
+        // aktualizacja „na pusto”: ustawiamy tę samą wartość – sprawdzamy tylko, czy baza na to pozwala
+        const [cur] = await rest(`${table}?select=id,booking_window_days&limit=1`, 'get', undefined, await tokenFor('admin'));
+        const res = await api.patch(`${TEST_URL}/rest/v1/${table}?id=eq.${cur.id}`, {
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Prefer: 'return=representation' },
+          data: { booking_window_days: cur.booking_window_days },
+        });
+        const body = await res.json().catch(() => null);
+        blocked = !(Array.isArray(body) && body.length > 0);
+      }
+      record(who, 'zabezpieczenie', `${table}: zmiana zablokowana`, blocked, { note: blocked ? '' : 'BAZA POZWOLIŁA NA ZMIANĘ' });
+    }
+  }
+}
+
+async function guestPages(browser, shotsDir) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  for (const p of ['/login', '/grafik-publiczny', '/rejestracja-ogolna', '/rejestracja', '/rejestracja-karnet']) {
+    const sink = []; attachCollectors(page, sink);
+    await page.goto(BASE_URL + p).catch(e => sink.push(e.message));
+    await waitForApp(page);
+    const bodyLen = (await page.innerText('body').catch(() => '')).trim().length;
+    page.removeAllListeners('pageerror'); page.removeAllListeners('console'); page.removeAllListeners('response'); page.removeAllListeners('dialog');
+    await page.screenshot({ path: path.join(shotsDir, `gosc${p.replace(/\//g, '_')}.png`) }).catch(() => {});
+    record('gość', 'strona', p, sink.length === 0 && bodyLen > 50, { note: sink.slice(0, 3).join(' | '), errors: sink });
+  }
+  await ctx.close();
+}
+
+async function flowRegistration(browser, shotsDir) {
+  const email = `robot.${Date.now()}@example.com`;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  page.on('dialog', d => d.accept().catch(() => {}));
+  let signupError = null;
+  page.on('response', async r => { if (r.url().includes('/auth/v1/signup') && r.status() >= 400) signupError = (await r.json().catch(() => ({}))).error_code || r.status(); });
+  await page.goto(BASE_URL + '/rejestracja-ogolna');
+  await waitForApp(page);
+  await page.fill('input[placeholder="Imię *"]', 'Robot');
+  await page.fill('input[placeholder="Nazwisko *"]', 'Rejestracja');
+  await page.fill('input[placeholder="Adres e-mail *"]', email);
+  await page.fill('input[placeholder="Numer telefonu *"]', '500000099');
+  await page.fill('input[type=password]', 'RobotTest123!');
+  await page.locator('input[type=checkbox]').first().check({ force: true }).catch(() => {});
+  await page.locator('button:has-text("ZAREJESTRUJ")').click().catch(() => {});
+  await page.waitForTimeout(8000);
+  await page.screenshot({ path: path.join(shotsDir, 'gosc_rejestracja.png') }).catch(() => {});
+  await ctx.close();
+  if (signupError === 'over_email_send_rate_limit' || signupError === 'email_address_invalid' || signupError === 429) {
+    record('gość', 'czynność', 'rejestracja nowego klubowicza', false, { skipped: true, note: `pominięte – ustawienia e-maili testowej bazy (${signupError})` });
+    return;
+  }
+  const rows = await rest(`klienci?select=id&"E-mail"=ilike.${encodeURIComponent(email)}`);
+  const ok = Array.isArray(rows) && rows.length === 1;
+  record('gość', 'czynność', 'rejestracja nowego klubowicza', ok, { note: ok ? 'profil utworzony w bazie' : `brak profilu w bazie${signupError ? ' (' + signupError + ')' : ''}` });
+  if (Array.isArray(rows)) for (const r of rows) await rest(`klienci?id=eq.${r.id}`, 'delete');
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
@@ -280,11 +501,20 @@ async function flowTrainerSchedule(page) {
     if (role === 'klubowicz') {
       await flowBooking(page, shotsDir);
       await flowWalletTopup(page, shotsDir);
+      await flowChat(page, shotsDir);
+      await flowChallenge(page, shotsDir);
     }
-    if (role === 'admin') await flowAdminClients(page);
+    if (role === 'admin') {
+      await flowAdminClients(page);
+      await flowAdminAnnouncement(page, shotsDir);
+    }
     if (role === 'trener') await flowTrainerSchedule(page);
     await ctx.close();
   }
+  await flowTrainerAttendance(browser, shotsDir);
+  if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
+  await flowRegistration(browser, shotsDir);
+  await securityProbes();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
