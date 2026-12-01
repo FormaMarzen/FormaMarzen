@@ -69,10 +69,13 @@ async function rest(pathAndQuery, method = 'get', body = undefined, token = unde
   return res.status();
 }
 
+const tokenCache = {};
 async function tokenFor(role) {
+  if (tokenCache[role]) return tokenCache[role];
   await rest('karnety?select=id&limit=1');
   const res = await api.post(`${TEST_URL}/auth/v1/token?grant_type=password`, { data: { email: ACCOUNTS[role].email, password: ACCOUNTS[role].pass } });
   const j = await res.json();
+  tokenCache[role] = j.access_token;
   return j.access_token;
 }
 
@@ -398,6 +401,57 @@ async function flowAdminAnnouncement(page, shotsDir) {
   if (Array.isArray(rows)) for (const r of rows) await rest(`ogloszenia?id=eq.${r.id}`, 'delete');
 }
 
+// Zabezpieczenia bazy: czy klubowicz i osoba niezalogowana mogą zmieniać tabele, które powinien zmieniać tylko administrator.
+// „OK” = zmiana zablokowana. Próby są nieszkodliwe (wstawiane wiersze są od razu usuwane, aktualizacje niczego nie zmieniają).
+const ADMIN_ONLY_TABLES = [
+  { table: 'ogloszenia', row: () => ({ content: `${stamp()} próba`, is_visible: false }) },
+  { table: 'grafik_zajec', row: () => ({ title: `${stamp()} próba`, days: {} }) },
+  { table: 'zajecia_jednorazowe', row: () => ({ title: `${stamp()} próba` }) },
+  { table: 'rodzaje_zajec', row: () => ({ nazwa: `${stamp()} próba` }) },
+  { table: 'wydarzenia_kilkudniowe', row: () => ({ title: `${stamp()} próba` }) },
+  { table: 'club_booking_rules', row: null },
+];
+
+async function securityProbes() {
+  const tokens = { klubowicz: await tokenFor('klubowicz'), 'gość': undefined };
+  for (const [who, token] of Object.entries(tokens)) {
+    for (const { table, row } of ADMIN_ONLY_TABLES) {
+      let blocked;
+      if (row) {
+        const inserted = await rest(table, 'post', row(), token);
+        const ok = Array.isArray(inserted) && inserted.length > 0;
+        if (ok) await rest(`${table}?id=eq.${inserted[0].id}`, 'delete', undefined, await tokenFor('admin'));
+        blocked = !ok;
+      } else {
+        // aktualizacja „na pusto”: ustawiamy tę samą wartość – sprawdzamy tylko, czy baza na to pozwala
+        const [cur] = await rest(`${table}?select=id,booking_window_days&limit=1`, 'get', undefined, await tokenFor('admin'));
+        const res = await api.patch(`${TEST_URL}/rest/v1/${table}?id=eq.${cur.id}`, {
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Prefer: 'return=representation' },
+          data: { booking_window_days: cur.booking_window_days },
+        });
+        const body = await res.json().catch(() => null);
+        blocked = !(Array.isArray(body) && body.length > 0);
+      }
+      record(who, 'zabezpieczenie', `${table}: zmiana zablokowana`, blocked, { note: blocked ? '' : 'BAZA POZWOLIŁA NA ZMIANĘ' });
+    }
+  }
+}
+
+async function guestPages(browser, shotsDir) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await ctx.newPage();
+  for (const p of ['/login', '/grafik-publiczny', '/rejestracja-ogolna', '/rejestracja', '/rejestracja-karnet']) {
+    const sink = []; attachCollectors(page, sink);
+    await page.goto(BASE_URL + p).catch(e => sink.push(e.message));
+    await waitForApp(page);
+    const bodyLen = (await page.innerText('body').catch(() => '')).trim().length;
+    page.removeAllListeners('pageerror'); page.removeAllListeners('console'); page.removeAllListeners('response'); page.removeAllListeners('dialog');
+    await page.screenshot({ path: path.join(shotsDir, `gosc${p.replace(/\//g, '_')}.png`) }).catch(() => {});
+    record('gość', 'strona', p, sink.length === 0 && bodyLen > 50, { note: sink.slice(0, 3).join(' | '), errors: sink });
+  }
+  await ctx.close();
+}
+
 async function flowRegistration(browser, shotsDir) {
   const email = `robot.${Date.now()}@example.com`;
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -458,7 +512,9 @@ async function flowRegistration(browser, shotsDir) {
     await ctx.close();
   }
   await flowTrainerAttendance(browser, shotsDir);
+  if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
   await flowRegistration(browser, shotsDir);
+  await securityProbes();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
