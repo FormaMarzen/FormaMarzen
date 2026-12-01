@@ -755,13 +755,37 @@ export default function WyzwaniaPage() {
       const regDate = new Date(regDateRaw);
       const tenureDays = Math.max(0, Math.floor((now.getTime() - regDate.getTime()) / (1000 * 60 * 60 * 24)));
 
-      const { data: reductionWinsRaw } = await supabase
+      // Wygrane edycje wyzwania redukcji: 1. miejsce w ZAKOŃCZONEJ edycji – tak jak podium w „Analizie formy”
+      // (najwięcej punktów wśród osób z pomiarem startowym i końcowym, bez braku pomiaru końcowego).
+      // Wcześniej zapytanie używało nieistniejących kolumn `miejsce` / `status_koncowy` i zawsze kończyło się błędem.
+      let reductionWinsCount = 0;
+      const { data: myReductionParts } = await supabase
         .from("klub_redukcja_uczestnicy")
-        .select("id, status_koncowy, miejsce")
-        .eq("klient_id", userId)
-        .or("miejsce.eq.1,status_koncowy.ilike.%zwycięzca%,status_koncowy.ilike.%wygrana%");
-      
-      const reductionWinsCount = (reductionWinsRaw || []).length;
+        .select("edycja_id")
+        .eq("klient_id", userId);
+      const myEditionIds = Array.from(new Set((myReductionParts || []).map((p: any) => p.edycja_id).filter(Boolean)));
+      if (myEditionIds.length > 0) {
+        const { data: finishedEditions } = await supabase
+          .from("klub_redukcja_edycje")
+          .select("id")
+          .in("id", myEditionIds)
+          .eq("status", "zakonczone");
+        const finishedIds = (finishedEditions || []).map((e: any) => e.id);
+        if (finishedIds.length > 0) {
+          const [{ data: allParts }, { data: allMeasures }] = await Promise.all([
+            supabase.from("klub_redukcja_uczestnicy").select("edycja_id, klient_id, punkty_calkowite, brak_pomiaru_koncowego").in("edycja_id", finishedIds),
+            supabase.from("klub_redukcja_pomiary").select("edycja_id, klient_id, etap").in("edycja_id", finishedIds),
+          ]);
+          for (const edId of finishedIds) {
+            const hasStage = (klientId: any, etap: string) =>
+              (allMeasures || []).some((m: any) => m.edycja_id === edId && String(m.klient_id) === String(klientId) && m.etap === etap);
+            const ranking = (allParts || [])
+              .filter((p: any) => p.edycja_id === edId && !p.brak_pomiaru_koncowego && hasStage(p.klient_id, 'start') && hasStage(p.klient_id, 'koniec'))
+              .sort((a: any, b: any) => (Number(b.punkty_calkowite) || 0) - (Number(a.punkty_calkowite) || 0));
+            if (ranking.length > 0 && String(ranking[0].klient_id) === String(userId)) reductionWinsCount++;
+          }
+        }
+      }
 
       const metricValues: Record<string, number> = {};
 
