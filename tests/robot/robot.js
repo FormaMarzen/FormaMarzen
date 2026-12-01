@@ -35,7 +35,7 @@ const PAGES = {
     '/baza-wiedzy', '/twoj-bonus', '/sklep', '/promocje', '/odziez', '/raporty/centrum', '/raporty/transakcje',
     '/raporty/zajecia-i-zapisy', '/raporty/automatyczne-zapisy', '/raporty/trenerzy', '/raporty/kalendarz',
     '/komunikacja/ogloszenia', '/komunikacja/historia-powiadomien', '/ustawienia/zajecia', '/ustawienia/zasady-zapisow',
-    '/ustawienia/rodzaje-zajec', '/ustawienia/karnety', '/oferta-karnetow', '/ustawienia/magazyn', '/ustawienia/kody-rabatowe',
+    '/ustawienia/rodzaje-zajec', '/ustawienia/karnety', '/oferta-karnetow', '/ustawienia/kody-rabatowe',
     '/ustawienia/program-ambasador', '/ustawienia/zespol', '/regulamin'],
   trener: ['/', '/moje-zapisy', '/moje-wyniki', '/analiza-formy', '/wydarzenia', '/wyzwania', '/baza-wiedzy', '/odziez', '/sklep',
     '/oferta-karnetow', '/portfel', '/ambasador', '/promocje', '/regulamin'],
@@ -101,6 +101,15 @@ async function visitPages(page, role, shotsDir) {
   for (const p of PAGES[role]) {
     const errors = [];
     const sink = [];
+    // PRYWATNOŚĆ: jakie adresy e-mail klientów trafiły do przeglądarki na tej stronie
+    const seenEmails = new Set();
+    page.on('response', async r => {
+      if (!r.url().includes('/rest/v1/klienci')) return;
+      try {
+        const body = await r.json();
+        (Array.isArray(body) ? body : [body]).forEach(row => { if (row && row['E-mail']) seenEmails.add(String(row['E-mail']).toLowerCase()); });
+      } catch (e) {}
+    });
     const handlerPage = e => sink.push(e);
     attachCollectors(page, sink);
     let finalPath = '';
@@ -121,6 +130,13 @@ async function visitPages(page, role, shotsDir) {
     const file = `${role}${p.replace(/[/?=&]/g, '_')}.png`;
     await page.screenshot({ path: path.join(shotsDir, file) }).catch(() => {});
     const redirected = finalPath && finalPath !== p.split('?')[0];
+    if (role !== 'admin') {
+      const own = ACCOUNTS[role].email;
+      const foreign = [...seenEmails].filter(e => e !== own);
+      record(role, 'prywatność', `${p} – brak danych innych klientów`, foreign.length === 0, {
+        note: foreign.length ? `pobrano dane ${foreign.length} innych osób` : '',
+      });
+    }
     record(role, 'strona', p, all.length === 0 && bodyLen > 50 && !redirected, {
       note: [redirected ? `przekierowano na ${finalPath}` : '', bodyLen <= 50 ? 'pusta strona' : '', ...all.slice(0, 5)].filter(Boolean).join(' | '),
       errors: all, finalPath, screenshot: file,

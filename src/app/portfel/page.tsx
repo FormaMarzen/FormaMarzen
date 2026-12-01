@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { exactEmailPattern } from '@/lib/admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -66,26 +67,20 @@ export default function PortfelPage() {
       if (userEmail) {
         const normalizedEmail = userEmail.toLowerCase().trim();
         
-        let { data: directClient } = await supabase
+        // PRYWATNOŚĆ: pobieramy wyłącznie profil zalogowanej osoby (wcześniej – po nieudanym zapytaniu – całą bazę klientów).
+        const { data: ownRows, error: ownErr } = await supabase
           .from('klienci')
           .select('*')
-          .or(`E-mail.ilike.${normalizedEmail},email.ilike.${normalizedEmail}`)
-          .maybeSingle();
+          .ilike('E-mail', exactEmailPattern(normalizedEmail))
+          .order('id', { ascending: true })
+          .limit(1);
 
-        let klientData = directClient;
-
-        if (!klientData) {
-          const { data: klienciList } = await supabase
-            .from('klienci')
-            .select('*')
-            .order('id', { ascending: false })
-            .limit(5000);
-            
-          klientData = klienciList ? klienciList.find((c: any) => 
-            (c['E-mail'] || '').toLowerCase().trim() === normalizedEmail || 
-            (c.email || '').toLowerCase().trim() === normalizedEmail
-          ) : null;
+        if (ownErr) {
+          console.error('Nie udało się pobrać profilu klienta:', ownErr);
+          return;
         }
+
+        let klientData: any = ownRows && ownRows.length > 0 ? ownRows[0] : null;
 
         if (!klientData) {
           if (globalCreatingLock) return;

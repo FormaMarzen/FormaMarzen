@@ -7,6 +7,7 @@ import "./globals.css";
 
 import AuthGuard from "../components/AuthGuard";
 import { supabase } from "./raporty/klienci/supabase";
+import { isAdminEmail, exactEmailPattern } from "@/lib/admin";
 import ClubChat from "../components/ClubChat";
 
 function urlBase64ToUint8Array(base64String: string) {
@@ -438,6 +439,12 @@ export default function RootLayout({
       return;
     }
 
+    // Weryfikację bonusów klubowiczów prowadzi wyłącznie administrator – trener nie dostaje tej kropki
+    if (role !== 'admin') {
+      setHasUnreadBonus(false);
+      return;
+    }
+
     try {
       const [rulesRes, catalogRes, clientsRes] = await Promise.all([
         supabase.from('club_booking_rules').select('id, bonus_program_active, bonus_verified_tiers').limit(1).maybeSingle(),
@@ -770,22 +777,25 @@ export default function RootLayout({
         const cleanEmail = userEmail.toLowerCase().trim();
         setProfileEmail(cleanEmail);
         
-        const { data: clients } = await supabase
+        // PRYWATNOŚĆ: pobieramy wyłącznie profil zalogowanej osoby (wcześniej cała baza klientów).
+        const { data: ownRows } = await supabase
           .from('klienci')
-          .select('*');
+          .select('*')
+          .ilike('E-mail', exactEmailPattern(cleanEmail))
+          .order('id', { ascending: true })
+          .limit(1);
 
-        let klientData = null;
-        if (clients && clients.length > 0) {
-          klientData = clients.find((c: any) => {
-            const cEmail = (c['E-mail'] || c.email || '').toLowerCase().trim();
-            return cEmail === cleanEmail;
-          });
+        let klientData: any = ownRows && ownRows.length > 0 ? ownRows[0] : null;
 
-          if (!klientData) {
-            if (cleanEmail === 'maciejklaput@gmail.com' || cleanEmail === 'maciejklaput@icloud.com') {
-              klientData = clients.find((c: any) => c.Nazwisko && c.Nazwisko.toLowerCase().includes('kłaput'));
-            }
-          }
+        // Konto właściciela: połączenie z jego profilem klubowicza (jak dotychczas – po nazwisku)
+        if (!klientData && isAdminEmail(cleanEmail)) {
+          const { data: ownerRows } = await supabase
+            .from('klienci')
+            .select('*')
+            .ilike('Nazwisko', '%kłaput%')
+            .order('id', { ascending: true })
+            .limit(1);
+          klientData = ownerRows && ownerRows.length > 0 ? ownerRows[0] : null;
         }
 
         let computedRole: 'admin' | 'trener' | 'klubowicz' = 'klubowicz';
@@ -968,7 +978,6 @@ export default function RootLayout({
         { href: '/ustawienia/rodzaje-zajec', label: 'Rodzaje zajęć', icon: '🏷️' },
         { href: '/ustawienia/karnety', label: 'Karnety', icon: '🎟️' },
         { href: '/oferta-karnetow', label: 'Oferta karnetów', icon: '🎫' },
-        { href: '/ustawienia/magazyn', label: 'Magazyn', icon: '🏬' },
         { href: '/ustawienia/kody-rabatowe', label: 'Kody rabatowe', icon: '🏷️' },
         { href: '/ustawienia/program-ambasador', label: 'Program ambasador', icon: '⭐' },
         { href: '/ustawienia/zespol', label: 'Zespół', icon: '👨‍👧‍👦' },
