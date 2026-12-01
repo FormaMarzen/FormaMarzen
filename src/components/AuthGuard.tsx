@@ -2,7 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { supabase } from '../app/raporty/klienci/supabase'; 
+import { supabase } from '../app/raporty/klienci/supabase';
+import { isAdminEmail, isAdminPath } from '@/lib/admin';
 
 type Regulation = {
   id: string;
@@ -66,17 +67,17 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       let isAdmin = false;
       const email = session.user.email?.toLowerCase();
       
-      if (email === 'maciejklaput@gmail.com') {
-        isAdmin = true;
-      } else {
-        const { data: clientData } = await supabase
-          .from('klienci')
-          .select('rola, role')
-          .ilike('E-mail', (email || '').trim())
-          .maybeSingle();
-          
-        const role = clientData?.rola || clientData?.role || session.user.user_metadata?.role;
-        isAdmin = (role === 'admin' || role === 'administrator');
+      // BEZPIECZEŃSTWO: rola administratora wynika wyłącznie z listy w src/lib/admin.ts.
+      // (Wcześniej brana była też z user_metadata, które każdy użytkownik może sam sobie ustawić.)
+      isAdmin = isAdminEmail(email);
+
+      // Panele administracyjne (raporty, ustawienia, komunikacja) tylko dla administratora
+      if (!isAdmin && isAdminPath(pathname)) {
+        if (isMounted) {
+          setIsChecking(false);
+          router.replace('/');
+        }
+        return;
       }
 
       if (!isAdmin) {

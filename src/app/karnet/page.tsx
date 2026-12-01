@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../raporty/klienci/supabase';
+import { authFetch } from '@/lib/authFetch';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -525,7 +526,7 @@ export default function KarnetyPage() {
   // POMOCNIK: WYSYŁANIE POWIADOMIENIA PUSH DO ADMINÓW
   const triggerPushNotificationToAdmin = async (title: string, message: string) => {
     try {
-      await fetch('/api/push/send', {
+      await authFetch('/api/push/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '../raporty/klienci/supabase';
+import { authFetch } from '@/lib/authFetch';
 
 interface RegulationItem {
   id: string;
@@ -110,7 +111,7 @@ export default function GeneralRegistrationPage() {
         .filter(Boolean);
 
       if (subscriptions.length > 0) {
-        fetch('/api/push/send', {
+        authFetch('/api/push/send', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

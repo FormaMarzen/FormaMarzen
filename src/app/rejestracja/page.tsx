@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { supabase } from '../raporty/klienci/supabase';
+import { authFetch } from '@/lib/authFetch';
 
 interface ClassItem {
   id?: string | number;
@@ -478,7 +479,7 @@ function FreeRegistrationContent() {
         const pushBody = `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się na bezpłatne zajęcia: ${selectedClass?.title || 'Zajęcia'} (${selectedClass?.date || todayIsoStr} ${selectedClass?.time || ''})${referrer ? ` [Ambasador: ${referrer.name}]` : ''}.`;
 
         if (subscriptions.length > 0) {
-          fetch('/api/push/send', {
+          authFetch('/api/push/send', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

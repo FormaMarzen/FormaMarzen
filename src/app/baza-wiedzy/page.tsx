@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { supabase } from "../raporty/klienci/supabase";
+import { authFetch } from '@/lib/authFetch';
 
 interface Suplement {
   id: number;
@@ -624,7 +625,7 @@ export default function BazaWiedzyPage() {
         },
       };
 
-      await fetch("/api/push/send", {
+      await authFetch("/api/push/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(pushPayload),
@@ -684,7 +685,7 @@ export default function BazaWiedzyPage() {
         },
       };
 
-      await fetch("/api/push/send", {
+      await authFetch("/api/push/send", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(pushPayload),
