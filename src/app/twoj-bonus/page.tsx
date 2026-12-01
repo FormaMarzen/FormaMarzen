@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { PRIMARY_ADMIN_EMAIL, exactEmailPattern } from '@/lib/admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -369,22 +370,33 @@ export default function TwojBonusPage() {
       const { data: { session } } = await supabase.auth.getSession();
       const userEmail = session?.user?.email;
 
+      // PRYWATNOŚĆ: administrator pobiera wszystkich klubowiczów (lista do weryfikacji),
+      // klubowicz i trener – wyłącznie swój profil i swoje transakcje.
+      const isAdminView = userEmail === PRIMARY_ADMIN_EMAIL;
+
       const [
         trenerzyResponse,
         rulesResponse,
         katalogResponse,
-        klienciResponse,
-        transakcjeResponse
+        klienciResponse
       ] = await Promise.all([
         supabase.from('trenerzy').select('*'),
         supabase.from('club_booking_rules').select('*').limit(1).maybeSingle(),
         supabase.from('katalog_karnetow').select('*').order('kolejnosc', { ascending: true }).order('id', { ascending: true }),
-        supabase.from('klienci').select('*').order('id', { ascending: false }).range(0, 4999),
-        supabase.from('transakcje').select('id, klient_id, typ_operacji, opis, created_at').order('id', { ascending: false }).range(0, 4999)
+        isAdminView
+          ? supabase.from('klienci').select('*').order('id', { ascending: false }).range(0, 4999)
+          : supabase.from('klienci').select('*').ilike('E-mail', exactEmailPattern(userEmail || '')).order('id', { ascending: true }).limit(1)
       ]);
 
+      const ownClientId = !isAdminView ? klienciResponse.data?.[0]?.id : null;
+      const transakcjeResponse = isAdminView
+        ? await supabase.from('transakcje').select('id, klient_id, typ_operacji, opis, created_at').order('id', { ascending: false }).range(0, 4999)
+        : ownClientId
+          ? await supabase.from('transakcje').select('id, klient_id, typ_operacji, opis, created_at').eq('klient_id', ownClientId).order('id', { ascending: false }).range(0, 4999)
+          : { data: [] as any[] };
+
       const trenerzyData = trenerzyResponse.data;
-      if (userEmail === 'maciejklaput@gmail.com') {
+      if (isAdminView) {
         setAppRole('admin');
       } else {
         const trenerObj = trenerzyData?.find((t: any) => t.email === userEmail);
@@ -413,6 +425,15 @@ export default function TwojBonusPage() {
 
         const mergedVerified = Array.from(new Set([...dbVerified, ...localVerified]));
         setVerifiedMemberTiers(mergedVerified);
+
+        // Zatwierdzenia zapamiętane dotąd tylko na tym urządzeniu przenosimy do bazy, żeby były widoczne wszędzie
+        if (isAdminView && mergedVerified.length > dbVerified.length) {
+          const { error: syncErr } = await supabase
+            .from('club_booking_rules')
+            .update({ bonus_verified_tiers: mergedVerified })
+            .eq('id', rulesData.id);
+          if (syncErr) console.error('Nie udało się zapisać zatwierdzeń bonusu w bazie:', syncErr);
+        }
 
         if (rulesData.bonus_qualification_rules) {
           try {
@@ -926,19 +947,26 @@ export default function TwojBonusPage() {
     } catch(e) {}
 
     try {
+      let saveError: any = null;
       if (rulesRecordId) {
-        await supabase
+        const { error } = await supabase
           .from('club_booking_rules')
-          .update({ bonus_verified_tiers: JSON.stringify(nextVerified) })
+          .update({ bonus_verified_tiers: nextVerified })
           .eq('id', rulesRecordId);
+        saveError = error;
       } else {
         const { data: existingRule } = await supabase.from('club_booking_rules').select('id').limit(1).maybeSingle();
         if (existingRule) {
-          await supabase
+          const { error } = await supabase
             .from('club_booking_rules')
-            .update({ bonus_verified_tiers: JSON.stringify(nextVerified) })
+            .update({ bonus_verified_tiers: nextVerified })
             .eq('id', existingRule.id);
+          saveError = error;
         }
+      }
+      if (saveError) {
+        console.error("Błąd trwałego zapisu weryfikacji progu:", saveError);
+        alert('Zatwierdzenie zapisano tylko na tym urządzeniu – nie udało się zapisać go w bazie. Spróbuj ponownie później.');
       }
     } catch (err) {
       console.error("Błąd trwałego zapisu weryfikacji progu:", err);

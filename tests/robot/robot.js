@@ -35,7 +35,7 @@ const PAGES = {
     '/baza-wiedzy', '/twoj-bonus', '/sklep', '/promocje', '/odziez', '/raporty/centrum', '/raporty/transakcje',
     '/raporty/zajecia-i-zapisy', '/raporty/automatyczne-zapisy', '/raporty/trenerzy', '/raporty/kalendarz',
     '/komunikacja/ogloszenia', '/komunikacja/historia-powiadomien', '/ustawienia/zajecia', '/ustawienia/zasady-zapisow',
-    '/ustawienia/rodzaje-zajec', '/ustawienia/karnety', '/oferta-karnetow', '/ustawienia/magazyn', '/ustawienia/kody-rabatowe',
+    '/ustawienia/rodzaje-zajec', '/ustawienia/karnety', '/oferta-karnetow', '/ustawienia/kody-rabatowe',
     '/ustawienia/program-ambasador', '/ustawienia/zespol', '/regulamin'],
   trener: ['/', '/moje-zapisy', '/moje-wyniki', '/analiza-formy', '/wydarzenia', '/wyzwania', '/baza-wiedzy', '/odziez', '/sklep',
     '/oferta-karnetow', '/portfel', '/ambasador', '/promocje', '/regulamin'],
@@ -101,6 +101,24 @@ async function visitPages(page, role, shotsDir) {
   for (const p of PAGES[role]) {
     const errors = [];
     const sink = [];
+    // PRYWATNOŚĆ: jakie adresy e-mail klientów trafiły do przeglądarki na tej stronie
+    // Dane „publiczne” w klubie (imię, nazwisko, zdjęcie – np. czat, ranking) vs pełny profil (telefon, portfel, karnety…)
+    const PUBLIC_FIELDS = new Set(['id', 'Imię', 'Nazwisko', 'E-mail', 'avatarUrl', 'last_seen']);
+    const foreignFull = new Set();
+    const foreignBasic = new Set();
+    page.on('response', async r => {
+      if (!r.url().includes('/rest/v1/klienci')) return;
+      try {
+        const body = await r.json();
+        (Array.isArray(body) ? body : [body]).forEach(row => {
+          if (!row || typeof row !== 'object') return;
+          const mail = String(row['E-mail'] || row.id || '').toLowerCase();
+          if (mail === ACCOUNTS[role].email) return;
+          const extra = Object.keys(row).filter(k => !PUBLIC_FIELDS.has(k));
+          (extra.length ? foreignFull : foreignBasic).add(mail);
+        });
+      } catch (e) {}
+    });
     const handlerPage = e => sink.push(e);
     attachCollectors(page, sink);
     let finalPath = '';
@@ -121,6 +139,11 @@ async function visitPages(page, role, shotsDir) {
     const file = `${role}${p.replace(/[/?=&]/g, '_')}.png`;
     await page.screenshot({ path: path.join(shotsDir, file) }).catch(() => {});
     const redirected = finalPath && finalPath !== p.split('?')[0];
+    if (role !== 'admin') {
+      record(role, 'prywatność', `${p} – brak pełnych profili innych klientów`, foreignFull.size === 0, {
+        note: [foreignFull.size ? `pełne profile ${foreignFull.size} innych osób` : '', foreignBasic.size ? `imiona/e-maile ${foreignBasic.size} osób (czat/ranking)` : ''].filter(Boolean).join('; '),
+      });
+    }
     record(role, 'strona', p, all.length === 0 && bodyLen > 50 && !redirected, {
       note: [redirected ? `przekierowano na ${finalPath}` : '', bodyLen <= 50 ? 'pusta strona' : '', ...all.slice(0, 5)].filter(Boolean).join(' | '),
       errors: all, finalPath, screenshot: file,

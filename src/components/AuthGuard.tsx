@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { supabase } from '../app/raporty/klienci/supabase';
-import { isAdminEmail, isAdminPath } from '@/lib/admin';
+import { isAdminEmail, isAdminPath, PRIMARY_ADMIN_EMAIL } from '@/lib/admin';
 
 type Regulation = {
   id: string;
@@ -69,10 +69,11 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       
       // BEZPIECZEŃSTWO: rola administratora wynika wyłącznie z listy w src/lib/admin.ts.
       // (Wcześniej brana była też z user_metadata, które każdy użytkownik może sam sobie ustawić.)
-      isAdmin = isAdminEmail(email);
+      // Panele administracyjne (raporty, ustawienia, komunikacja): oba konta właściciela
+      // Pomijanie wymuszonej akceptacji regulaminu: jak dotąd tylko konto główne
+      isAdmin = (email || '') === PRIMARY_ADMIN_EMAIL;
 
-      // Panele administracyjne (raporty, ustawienia, komunikacja) tylko dla administratora
-      if (!isAdmin && isAdminPath(pathname)) {
+      if (!isAdminEmail(email) && isAdminPath(pathname)) {
         if (isMounted) {
           setIsChecking(false);
           router.replace('/');

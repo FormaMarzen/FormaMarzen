@@ -223,7 +223,7 @@ export default function BazaWiedzyPage() {
       ] = await Promise.all([
         supabase
           .from("klienci")
-          .select("*")
+          .select('id, "Imię", "Nazwisko", "E-mail"') // PRYWATNOŚĆ: tylko imiona do podpisów autorów
           .order("id", { ascending: false })
           .limit(3000),
         supabase

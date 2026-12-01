@@ -85,7 +85,7 @@ export default function MojeWynikiPage() {
       const [sessionRes, cwiczeniaRes, klienciRes, wynikiRes] = await Promise.all([
         supabase.auth.getSession(),
         supabase.from('cwiczenia_slownik').select('*').order('id', { ascending: true }),
-        supabase.from('klienci').select('*'),
+        supabase.from('klienci').select('id, "Imię", "Nazwisko", "E-mail", "avatarUrl"'), // PRYWATNOŚĆ: tylko dane do rankingu
         supabase.from('wyniki_klubowiczow').select('*')
       ]);
 

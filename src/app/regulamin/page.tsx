@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { supabase } from '../raporty/klienci/supabase';
+import { PRIMARY_ADMIN_EMAIL } from '@/lib/admin';
 
 type Regulation = {
   id: string;
@@ -69,19 +70,9 @@ export default function RegulaminPage() {
       setUserId(user.id);
       setUserEmail(user.email || null);
       
-      let adminCheck = false;
-      if (user.email === 'maciejklaput@gmail.com') {
-        adminCheck = true;
-      } else {
-        const { data: clientData } = await supabase
-          .from('klienci')
-          .select('rola, role')
-          .eq('id', user.id)
-          .single();
-
-        const role = clientData?.rola || clientData?.role || user.user_metadata?.role;
-        adminCheck = (role === 'admin' || role === 'administrator');
-      }
+      // BEZPIECZEŃSTWO: widok administratora (historia akceptacji wszystkich klubowiczów) tylko dla konta głównego.
+      // Wcześniej sprawdzano też nieistniejącą kolumnę `rola` i ustawienie konta, które każdy może sobie zmienić.
+      const adminCheck = (user.email || '').toLowerCase() === PRIMARY_ADMIN_EMAIL;
       setIsAdmin(adminCheck);
 
       if (adminCheck) {
