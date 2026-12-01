@@ -189,6 +189,14 @@ async function flowBooking(page, shotsDir) {
   await page.goto(BASE_URL + '/');
   await waitForApp(page);
   const sink = []; attachCollectors(page, sink);
+  // Zapisujemy się na zajęcia w PRZYSZŁYM tygodniu – wtedy wypis jest zawsze dozwolony (niezależnie od pory testu)
+  await page.locator('h3[title]').first().waitFor({ timeout: 15000 }).catch(() => {});
+  await page.locator('button.bg-rose-500.rounded-full').last().click({ timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(3000);
+  // rozwinięcie zwiniętych dni („POKAŻ ZAJĘCIA”)
+  const expanders = page.locator('button:has-text("POKAŻ ZAJĘCIA")');
+  for (let i = await expanders.count() - 1; i >= 0; i--) await expanders.nth(i).click({ timeout: 2000 }).catch(() => {});
+  await page.waitForTimeout(1000);
   const titles = page.locator('h3[title]');
   await titles.first().waitFor({ timeout: 15000 }).catch(() => {});
   const n = await titles.count();
@@ -282,6 +290,39 @@ async function flowTrainerSchedule(page) {
 
 // ---------- Kolejne czynności ----------
 const stamp = () => `ROBOT-${Date.now()}`;
+
+
+async function flowCalendarSync(page, shotsDir) {
+  // Profil → „Kalendarz ICS” → włączenie synchronizacji → odświeżenie → czy nadal włączona
+  const openSettings = async () => {
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.locator('button:has-text("KT")').first().click({ timeout: 10000 }).catch(() => {});
+    await page.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 }).catch(() => {});
+    await page.locator('button:has-text("Kalendarz ICS")').first().click({ timeout: 10000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    return page.locator('text=Synchronizacja kalendarza').first().isVisible().catch(() => false);
+  };
+  const row = () => page.locator('div.bg-slate-50:has-text("Auto-synchronizacja")').last();
+  const toggle = () => row().locator('input[type=checkbox]').first();
+  const clickToggle = () => row().locator('label').first().click({ timeout: 5000 }).catch(() => {});
+  let ok = false, note = '';
+  if (await openSettings()) {
+    const cb = toggle();
+    if (!(await cb.isChecked().catch(() => false))) await clickToggle();
+    await page.waitForTimeout(2500);
+    if (await openSettings()) {
+      ok = await toggle().isChecked().catch(() => false);
+      note = ok ? 'ustawienie zapamiętane po odświeżeniu' : 'po odświeżeniu przełącznik znów wyłączony';
+      // sprzątanie: wyłączamy z powrotem
+      if (ok) { await clickToggle(); await page.waitForTimeout(1500); }
+    } else note = 'nie udało się ponownie otworzyć ustawień';
+  } else note = 'nie znaleziono ustawień kalendarza w profilu';
+  await page.screenshot({ path: path.join(shotsDir, 'klubowicz_kalendarz.png') }).catch(() => {});
+  record('klubowicz', 'czynność', 'synchronizacja kalendarza zapamiętana', ok, { note });
+  // sprzątanie: przywrócenie ustawienia „nie ustawiono” u klienta testowego
+  await api.patch(`${TEST_URL}/rest/v1/klienci?id=eq.${await ownClientId()}`, { data: { ustawienia_kalendarza: null } }).catch(() => {});
+}
 
 async function flowChat(page, shotsDir) {
   const text = `${stamp()} wiadomość testowa`;
@@ -503,6 +544,7 @@ async function flowRegistration(browser, shotsDir) {
       await flowWalletTopup(page, shotsDir);
       await flowChat(page, shotsDir);
       await flowChallenge(page, shotsDir);
+      await flowCalendarSync(page, shotsDir);
     }
     if (role === 'admin') {
       await flowAdminClients(page);
