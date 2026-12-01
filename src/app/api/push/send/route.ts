@@ -337,7 +337,8 @@ export async function POST(request: Request) {
 
           if (isExpired && target.clientRowId) {
             await supabase.from('klienci').update({ push_subscription: null }).eq('id', target.clientRowId);
-            await supabase.from('push_subscriptions').delete().eq('endpoint', target.endpoint);
+            // adres urządzenia jest zapisany wewnątrz pola `subscription` (kolumny `endpoint` w tabeli nie ma)
+            await supabase.from('push_subscriptions').delete().eq('subscription->>endpoint', target.endpoint);
           }
 
           logEntries.push({
