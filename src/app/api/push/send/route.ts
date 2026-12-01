@@ -11,9 +11,13 @@ async function resolveCaller(request: Request): Promise<{ userId: string | null;
   const authHeader = request.headers.get('authorization') || '';
   const token = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return { userId: null, isAdmin: false };
-  const { data, error } = await supabase.auth.getUser(token);
-  if (error || !data?.user) return { userId: null, isAdmin: false };
-  return { userId: data.user.id, isAdmin: isAdminEmail(data.user.email) };
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) return { userId: null, isAdmin: false };
+    return { userId: data.user.id, isAdmin: isAdminEmail(data.user.email) };
+  } catch (e) {
+    return { userId: null, isAdmin: false };
+  }
 }
 
 export async function POST(request: Request) {
@@ -63,18 +67,13 @@ export async function POST(request: Request) {
     // BEZPIECZEŃSTWO – zasady wysyłki:
     // • administrator: może wszystko (w tym wysyłkę do wszystkich klubowiczów),
     // • zalogowany klubowicz/trener: do administratorów i do wskazanych osób (np. czat),
-    // • niezalogowany (np. formularz rejestracji): wyłącznie do administratorów.
+    // • niezalogowany (np. formularz rejestracji): wyłącznie do administratorów (sendToAdmins).
     const wantsAll = !!sendToAll || targetRole === 'all';
     if (wantsAll && !caller.isAdmin) {
       return NextResponse.json({ success: false, error: 'Brak uprawnień' }, { status: 403 });
     }
 
-    const anonymousTargetsGiven = !caller.userId && (
-      (Array.isArray(subscriptions) && subscriptions.length > 0) ||
-      !!(clientIds || participantIds || userIds) ||
-      !!(targetEmail || email)
-    );
-    const toAdmins = !!sendToAdmins || targetRole === 'admin' || anonymousTargetsGiven;
+    const toAdmins = !!sendToAdmins || targetRole === 'admin';
     const safeIds = caller.userId ? (clientIds || participantIds || userIds) : undefined;
     const safeSubscriptions = caller.userId ? subscriptions : undefined;
     const safeTargetEmail = caller.userId ? (targetEmail || email || '') : '';
@@ -135,35 +134,9 @@ export async function POST(request: Request) {
         }
       }
 
-      // B. Wyszukiwanie w tabeli klienci – bezpośrednio sprawdzamy Twój e-mail i imię
-      const { data: adminClients } = await supabase
-        .from('klienci')
-        .select('id, push_subscription, "Imię", "Nazwisko", "E-mail", rola')
-        .or('"E-mail".ilike.maciejklaput@gmail.com,"E-mail".ilike.maciejklaput@icloud.com');
-
-      if (adminClients && adminClients.length > 0) {
-        for (const c of adminClients) {
-          const adminName = `${c.Imię || 'Admin'} ${c.Nazwisko || ''}`.trim();
-          if (c.push_subscription) {
-            try {
-              const parsed = typeof c.push_subscription === 'string' ? JSON.parse(c.push_subscription) : c.push_subscription;
-              addTargetDevice(parsed, adminName, c.id, c.id);
-            } catch (e) {}
-          }
-
-          // Sprawdzenie czy w push_subscriptions są zapisane inne urządzenia pod ID tego admina
-          const { data: extraAdminSubs } = await supabase
-            .from('push_subscriptions')
-            .select('*')
-            .eq('user_id', String(c.id));
-
-          if (extraAdminSubs && extraAdminSubs.length > 0) {
-            for (const row of extraAdminSubs) {
-              addTargetDevice(row.subscription || row, adminName, c.id, c.id);
-            }
-          }
-        }
-      }
+      // B. (Usunięte) Wyszukiwanie administratorów w tabeli klienci.
+      // Zapytanie odwoływało się do nieistniejącej kolumny `rola`, więc nigdy nie zwracało wyników –
+      // usunięcie nie zmienia działania. Administratorzy dostają powiadomienia przez push_subscriptions (pkt A).
     }
 
     // 2. Wysyłka do Wszystkich Klubowiczów
