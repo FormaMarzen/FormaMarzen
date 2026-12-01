@@ -1,0 +1,123 @@
+# Zabezpieczenie bazy danych (RLS) – zasady i plan
+
+Ten dokument opisuje, **kto w aplikacji może widzieć i zmieniać jakie dane**, oraz plan włączania zabezpieczeń
+na poziomie bazy danych (Row Level Security w Supabase). Decyzje w sekcji „Zasady” podjął właściciel klubu.
+
+## Role
+
+| Rola | Jak rozpoznawana |
+|---|---|
+| **Administrator** | Konto `maciejklaput@gmail.com` (konto główne) oraz `maciejklaput@icloud.com` (profil klubowicza właściciela, połączony z kontem głównym). Lista w `src/lib/admin.ts`. |
+| **Trener** | Adres e-mail konta jest w tabeli `trenerzy` (kolumna `email`). |
+| **Klubowicz** | Każde inne zalogowane konto; jego profil to wiersz w `klienci`, gdzie `"E-mail"` = e-mail konta. |
+| **Gość (bez logowania)** | Strony: `/login`, `/rejestracja*`, `/grafik-publiczny`, `/update-password`. |
+
+## Zasady (decyzje właściciela, 01.12.2026)
+
+- **Trener** widzi **uczestników swoich zajęć**: imię, nazwisko, zdjęcie – żeby sprawdzać obecność.
+  Trener **nie** widzi analiz formy, badań krwi, karnetów ani płatności klubowiczów.
+- **Klubowicz** widzi **listę uczestników zajęć** (imię, nazwisko, zdjęcie) – jak dotychczas.
+  Poza tym widzi wyłącznie **swoje** dane: profil, karnety, portfel, płatności, zapisy, wyniki, pomiary, badania.
+- **Czat i ranking**: imię, nazwisko, zdjęcie innych klubowiczów są widoczne (potrzebne do działania).
+- **Administrator** widzi i zmienia wszystko.
+- **Pieniądze** (`transakcje`, `autopay_transakcje`, portfel): klubowicz tylko **czyta swoje**; zapisuje wyłącznie serwer.
+- **Konto właściciela**: zachowujemy obecne działanie – konto główne = administrator połączony z profilem klubowicza.
+
+## Zasady wdrażania (każdy krok)
+
+1. Zmiana najpierw na **testowej kopii** bazy (`FormaMarzen - TEST`) i w kodzie na osobnej gałęzi.
+2. **Robot** (`tests/robot/`) sprawdza wszystkie trzy role – wersja obecna kontra po zmianie. Wymagane: 0 punktów „gorzej”.
+3. Właściciel zatwierdza Pull Request; zmiana w bazie produkcyjnej w spokojnej porze.
+4. Dla każdej zmiany w bazie gotowe polecenie cofnięcia (np. `alter table … disable row level security;`).
+
+## Plan
+
+1. **Przygotowanie** – spis dostępu do tabel (poniżej), rozbudowa robota o kolejne czynności każdej roli.
+2. **Operacje na cudzych danych przenieść na serwer** (API z kluczem serwisowym), m.in.:
+   - przesunięcie osoby z listy rezerwowej po wypisie innego klubowicza,
+   - rejestracja nowego klubowicza (strony `/rejestracja*` zapisują dziś do `klienci`, `transakcje`, `referrals` bez logowania),
+   - obecności zaznaczane przez trenera.
+   Wymaga zmiennej `SUPABASE_SERVICE_ROLE_KEY` w Vercelu.
+3. **RLS tabela po tabeli**, od najmniej ryzykownych:
+   1. ustawienia klubu (karnety, rodzaje zajęć, grafik, zasady zapisów) – odczyt dla wszystkich, zapis tylko administrator,
+   2. dane zdrowotne (`klub_badania_krwi`, `analiza_formy`, `klub_wlasne_badania`),
+   3. pieniądze (`transakcje`, `autopay_transakcje`, `kody_rabatowe_uzycia`),
+   4. `klienci`, `zapisy_zajec` i pozostałe.
+
+## Spis: kto czyta i zapisuje którą tabelę
+
+Wygenerowane automatycznie (`python3 tests/robot/spis-tabel.py`). „admin” = strony administratora,
+„serwer” = API aplikacji, „wspólna” = strony dostępne dla klubowiczów/trenerów (część także dla gości).
+
+Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassador_tiers`, `club_booking_rules`,
+`czat_wiadomosci`, `grafik_zajec`, `historia_powiadomien`, `karnety`, `katalog_karnetow`, `klienci`, `nadpisania_zajec`,
+`push_subscriptions`, `referrals`, `regulation_acceptances`, `regulations`, `rodzaje_zajec`, `transakcje`,
+`wydarzenia_kilkudniowe`, `zajecia_jednorazowe`, `zapisy_zajec`.
+
+| Tabela | Odczyt | Zapis (insert/update/upsert/delete) |
+|---|---|---|
+| `aktualne_promocje` | /promocje (wspólna) | /promocje (wspólna) |
+| `ambassador_settings` | /ustawienia/program-ambasador (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/ambasador (wspólna)<br>/karnet (wspólna)<br>/rejestracja-karnet (wspólna) | /ustawienia/program-ambasador (admin) |
+| `ambassador_tiers` | /ustawienia/program-ambasador (admin)<br>/ambasador (wspólna)<br>/karnet (wspólna)<br>/rejestracja-karnet (wspólna) | /ustawienia/program-ambasador (admin) |
+| `analiza_formy` | /analiza-formy (wspólna) | /analiza-formy (wspólna) |
+| `automatyczne_zapisy` | — | /raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin) |
+| `autopay_transakcje` | /api/autopay/webhook/route.ts (serwer)<br>/portfel (wspólna) | /api/autopay/init/route.ts (serwer)<br>/api/autopay/webhook/route.ts (serwer) |
+| `avatars` | /wyzwania (wspólna) | — |
+| `badania` | /analiza-formy (wspólna) | — |
+| `baza_odzywianie` | /baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) | — |
+| `baza_przepisow` | /baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) | /baza-wiedzy (wspólna) |
+| `baza_sport` | /baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) | — |
+| `booking_logs` | /ustawienia/zasady-zapisow (admin)<br>/ (wspólna) | /raporty/klienci (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/ (wspólna)<br>/moje-zapisy (wspólna)<br>/portfel (wspólna) |
+| `club_booking_rules` | /raporty/automatyczne-zapisy (admin)<br>/ustawienia/karnety (admin)<br>/ustawienia/rodzaje-zajec (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/ (wspólna)<br>/grafik-publiczny (wspólna)<br>/karnet (wspólna)<br>/layout.tsx (wspólna)<br>/moje-zapisy (wspólna)<br>/twoj-bonus (wspólna) | /ustawienia/karnety (admin)<br>/ustawienia/rodzaje-zajec (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/karnet (wspólna)<br>/twoj-bonus (wspólna) |
+| `cwiczenia_slownik` | /moje-wyniki (wspólna) | /moje-wyniki (wspólna) |
+| `czat` | — | /analiza-formy (wspólna)<br>/layout.tsx (wspólna) |
+| `czat_grupy` | /components/ClubChat.tsx (wspólna) | components/ClubChat.tsx (wspólna) |
+| `czat_wiadomosci` | /wydarzenia (wspólna)<br>/components/ClubChat.tsx (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/ (wspólna)<br>/analiza-formy (wspólna)<br>/baza-wiedzy (wspólna)<br>/karnet (wspólna)<br>/layout.tsx (wspólna)<br>/odziez (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/wydarzenia (wspólna)<br>/wyzwania (wspólna)<br>components/ClubChat.tsx (wspólna) |
+| `grafik_zajec` | /raporty/kalendarz (admin)<br>/raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/zajecia (admin)<br>/api/calendar/route.ts (serwer)<br>/grafik-publiczny (wspólna)<br>/rejestracja (wspólna) | /ustawienia/zajecia (admin) |
+| `historia_powiadomien` | /komunikacja/historia-powiadomien (admin) | /api/autopay/webhook/route.ts (serwer)<br>/api/push/send/route.ts (serwer)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna) |
+| `indywidualne_limity_zapisow` | /ustawienia/zasady-zapisow (admin) | /ustawienia/zasady-zapisow (admin) |
+| `karnety` | /komunikacja/ogloszenia (admin)<br>/ustawienia/karnety (admin)<br>/ustawienia/kody-rabatowe (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/layout.tsx (wspólna)<br>/rejestracja-karnet (wspólna)<br>/twoj-bonus (wspólna) | /ustawienia/karnety (admin)<br>/karnet (wspólna)<br>/twoj-bonus (wspólna) |
+| `katalog_karnetow` | /grafik-publiczny (wspólna)<br>/layout.tsx (wspólna)<br>/oferta-karnetow (wspólna)<br>/twoj-bonus (wspólna) | /oferta-karnetow (wspólna)<br>/twoj-bonus (wspólna) |
+| `klienci` | /komunikacja/ogloszenia (admin)<br>/raporty/aktywnosc (admin)<br>/raporty/centrum (admin)<br>/raporty/klienci (admin)<br>/raporty/transakcje (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/karnety (admin)<br>/ustawienia/platnosci-online (admin)<br>/ustawienia/program-ambasador (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/ustawienia/zespol (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/api/calendar/route.ts (serwer)<br>/api/push/send/route.ts (serwer)<br>/ (wspólna)<br>/ambasador (wspólna)<br>/analiza-formy (wspólna)<br>/baza-wiedzy (wspólna)<br>/karnet (wspólna)<br>/layout.tsx (wspólna)<br>/moje-wyniki (wspólna)<br>/moje-zapisy (wspólna)<br>/odziez (wspólna)<br>/portfel (wspólna)<br>/regulamin (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/sklep (wspólna)<br>/twoj-bonus (wspólna)<br>/wydarzenia (wspólna)<br>/wyzwania (wspólna)<br>/components/ClubChat.tsx (wspólna) | /raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/ustawienia/karnety (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/api/push/send/route.ts (serwer)<br>/ (wspólna)<br>/analiza-formy (wspólna)<br>/karnet (wspólna)<br>/layout.tsx (wspólna)<br>/moje-zapisy (wspólna)<br>/odziez (wspólna)<br>/portfel (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/sklep (wspólna)<br>components/ClubChat.tsx (wspólna) |
+| `klub_badania_krwi` | /analiza-formy (wspólna)<br>/layout.tsx (wspólna) | /analiza-formy (wspólna) |
+| `klub_dyscypliny` | — | /wyzwania (wspólna) |
+| `klub_odznaki_definicje` | — | /wyzwania (wspólna) |
+| `klub_odznaki_klubowicze` | /wyzwania (wspólna) | /wyzwania (wspólna) |
+| `klub_redukcja_edycje` | /analiza-formy (wspólna)<br>/layout.tsx (wspólna) | /analiza-formy (wspólna) |
+| `klub_redukcja_nagrody` | /analiza-formy (wspólna) | /analiza-formy (wspólna) |
+| `klub_redukcja_pomiary` | /analiza-formy (wspólna) | /analiza-formy (wspólna) |
+| `klub_redukcja_uczestnicy` | /analiza-formy (wspólna)<br>/layout.tsx (wspólna)<br>/wyzwania (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/analiza-formy (wspólna) |
+| `klub_wlasne_badania` | /analiza-formy (wspólna) | /analiza-formy (wspólna) |
+| `klub_wyzwania` | /layout.tsx (wspólna)<br>/wyzwania (wspólna) | /wyzwania (wspólna) |
+| `klubowicze` | /ustawienia/zasady-zapisow (admin) | — |
+| `kody_rabatowe` | /ustawienia/kody-rabatowe (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/karnet (wspólna) | /ustawienia/kody-rabatowe (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/karnet (wspólna) |
+| `kody_rabatowe_uzycia` | /karnet (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/karnet (wspólna) |
+| `nadpisania_zajec` | /raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/api/calendar/route.ts (serwer)<br>/grafik-publiczny (wspólna) | / (wspólna) |
+| `oceny_przepisow` | /baza-wiedzy (wspólna) | /baza-wiedzy (wspólna) |
+| `odliczanie_wydarzen` | / (wspólna) | / (wspólna) |
+| `odziez_kampanie` | /api/autopay/webhook/route.ts (serwer)<br>/layout.tsx (wspólna)<br>/odziez (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/odziez (wspólna) |
+| `odziez_wyswietlenia` | /layout.tsx (wspólna)<br>/odziez (wspólna) | /odziez (wspólna) |
+| `odziez_zamowienia` | /api/autopay/webhook/route.ts (serwer)<br>/layout.tsx (wspólna)<br>/odziez (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/odziez (wspólna) |
+| `ogloszenia` | /komunikacja/ogloszenia (admin) | /komunikacja/ogloszenia (admin) |
+| `order_items` | /api/autopay/webhook/route.ts (serwer) | /sklep (wspólna) |
+| `orders` | /api/autopay/webhook/route.ts (serwer)<br>/layout.tsx (wspólna)<br>/sklep (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/layout.tsx (wspólna)<br>/sklep (wspólna) |
+| `powiadomienia` | — | /analiza-formy (wspólna)<br>/baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) |
+| `products` | /api/autopay/webhook/route.ts (serwer)<br>/sklep (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/sklep (wspólna) |
+| `push_subscriptions` | /komunikacja/historia-powiadomien (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/api/push/send/route.ts (serwer)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/components/ClubChat.tsx (wspólna) | /komunikacja/historia-powiadomien (admin)<br>/api/push/send/route.ts (serwer) |
+| `referrals` | /ustawienia/program-ambasador (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/ambasador (wspólna)<br>/karnet (wspólna)<br>/rejestracja-karnet (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/karnet (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna) |
+| `regulation_acceptances` | /regulamin (wspólna)<br>/components/AuthGuard.tsx (wspólna) | /regulamin (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>components/AuthGuard.tsx (wspólna) |
+| `regulations` | /regulamin (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/components/AuthGuard.tsx (wspólna) | /regulamin (wspólna) |
+| `rodzaje_zajec` | /ustawienia/karnety (admin)<br>/ustawienia/zajecia (admin)<br>/ustawienia/zasady-zapisow (admin)<br>/grafik-publiczny (wspólna) | /ustawienia/rodzaje-zajec (admin) |
+| `rpc:fn_przelicz_wynik_redukcji` | src/app/analiza-formy/page.tsx (wspólna) | — |
+| `sugestie_suplementow` | /baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) | /baza-wiedzy (wspólna) |
+| `suplementy` | /baza-wiedzy (wspólna)<br>/layout.tsx (wspólna) | — |
+| `transakcje` | /raporty/automatyczne-zapisy (admin)<br>/raporty/centrum (admin)<br>/raporty/klienci (admin)<br>/raporty/transakcje (admin)<br>/raporty/zajecia-i-zapisy (admin)<br>/ustawienia/platnosci-online (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/ (wspólna)<br>/karnet (wspólna)<br>/portfel (wspólna)<br>/twoj-bonus (wspólna) | /raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/ustawienia/karnety (admin)<br>/ustawienia/platnosci-online (admin)<br>/api/autopay/webhook/route.ts (serwer)<br>/ (wspólna)<br>/karnet (wspólna)<br>/layout.tsx (wspólna)<br>/moje-zapisy (wspólna)<br>/odziez (wspólna)<br>/portfel (wspólna)<br>/rejestracja (wspólna)<br>/rejestracja-karnet (wspólna)<br>/rejestracja-ogolna (wspólna)<br>/sklep (wspólna) |
+| `trenerzy` | /raporty/kalendarz (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/karnety (admin)<br>/ustawienia/zajecia (admin)<br>/ustawienia/zespol (admin)<br>/analiza-formy (wspólna)<br>/layout.tsx (wspólna)<br>/twoj-bonus (wspólna) | /raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/zespol (admin)<br>/layout.tsx (wspólna) |
+| `wydarzenia` | /api/autopay/webhook/route.ts (serwer)<br>/layout.tsx (wspólna)<br>/wydarzenia (wspólna) | /api/autopay/webhook/route.ts (serwer)<br>/wydarzenia (wspólna) |
+| `wydarzenia_kilkudniowe` | /grafik-publiczny (wspólna) | / (wspólna) |
+| `wydarzenia_progi_cenowe` | /wydarzenia (wspólna) | /wydarzenia (wspólna) |
+| `wyniki_klubowiczow` | /moje-wyniki (wspólna) | /moje-wyniki (wspólna) |
+| `zajecia_jednorazowe` | /raporty/kalendarz (admin)<br>/raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/zajecia (admin)<br>/api/calendar/route.ts (serwer)<br>/grafik-publiczny (wspólna)<br>/rejestracja (wspólna) | /ustawienia/zajecia (admin)<br>/ (wspólna) |
+| `zapisy_zajec` | /raporty/aktywnosc (admin)<br>/raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/raporty/trenerzy (admin)<br>/ustawienia/karnety (admin)<br>/api/calendar/route.ts (serwer)<br>/ (wspólna)<br>/grafik-publiczny (wspólna)<br>/karnet (wspólna)<br>/moje-zapisy (wspólna)<br>/rejestracja (wspólna)<br>/wyzwania (wspólna) | /raporty/automatyczne-zapisy (admin)<br>/raporty/klienci (admin)<br>/ustawienia/karnety (admin)<br>/ (wspólna)<br>/karnet (wspólna)<br>/moje-zapisy (wspólna)<br>/rejestracja (wspólna) |
+
+<!-- tabel: 63 -->
