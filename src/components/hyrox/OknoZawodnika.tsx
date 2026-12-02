@@ -18,6 +18,7 @@ import PanelGarmin from './PanelGarmin';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
+import EksportTygodnia from './EksportTygodnia';
 
 type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
 type Plan = { id: number; rodzaj: string | null; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
@@ -344,6 +345,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
           </div>
         )}
       </section>
+
+      {/* PLIK Z TYGODNIA (EXCEL / PDF) */}
+      <EksportTygodnia supabase={supabase} klientId={zawodnik.id} zawodnik={`${zawodnik.imie} ${zawodnik.nazwisko}`.trim()} />
 
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
