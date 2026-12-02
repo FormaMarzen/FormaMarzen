@@ -23,7 +23,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     db.from('hyrox_aktywnosci').select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, dane')
       .eq('klient_id', klientId).gte('start_at', `${dodajDni(dzis, -14)}T00:00:00Z`).order('start_at', { ascending: false }),
     db.from('hyrox_profil').select('dane, pobrano_at').eq('klient_id', klientId).maybeSingle(),
-    db.from('hyrox_plany').select('nazwa, opis, created_at').eq('klient_id', klientId).order('created_at', { ascending: false }),
+    db.from('hyrox_plany').select('rodzaj, nazwa, opis, created_at').eq('klient_id', klientId).order('created_at', { ascending: false }),
     db.from('hyrox_pliki').select('data, nazwa').eq('klient_id', klientId).gte('data', dodajDni(dzis, -14)).order('data', { ascending: false }),
     db.from('hyrox_garmin').select('ostatnie_pobranie_at, ostatni_blad').eq('klient_id', klientId).maybeSingle(),
   ]);
@@ -79,7 +79,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     for (const s of notatki) linie.push(`- ${s.data}: DOMS ${s.doms ?? '–'}, RPE ${s.rpe ?? '–'} – ${s.notatka}`);
   }
   linie.push('', '## 6. Plany treningowe (od trenera)');
-  if ((plany as any[])?.length) for (const p of plany as any[]) linie.push(`- ${dzisWarszawa(new Date(p.created_at))}: ${p.nazwa}${p.opis ? ` – ${p.opis}` : ''}`);
+  if ((plany as any[])?.length) for (const p of plany as any[]) linie.push(`- ${dzisWarszawa(new Date(p.created_at))}: ${p.rodzaj === 'tydzien' ? '[plan tygodnia, zdjęcie] ' : '[makrocykl] '}${p.nazwa}${p.opis ? ` – ${p.opis}` : ''}`);
   else linie.push('- brak');
   if ((pliki as any[])?.length) {
     linie.push('', '## 7. Pliki i zrzuty dodane przez zawodnika (14 dni)');

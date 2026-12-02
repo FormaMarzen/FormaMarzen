@@ -20,7 +20,17 @@ import PanelLacznik from './PanelLacznik';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
 
 type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
-type Plan = { id: number; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
+type Plan = { id: number; rodzaj: string | null; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
+type RodzajPlanu = 'makrocykl' | 'tydzien';
+
+// Najbliższy tydzień niedziela–sobota: w niedzielę – bieżący, w pozostałe dni – od najbliższej niedzieli
+function najblizszyTydzien(): { od: string; do: string } {
+  const dzis = dzisWarszawa();
+  let od = dodajDni(ostatniTydzien().do, 1);
+  if (od < dzis) od = dodajDni(od, 7);
+  return { od, do: dodajDni(od, 6) };
+}
+const dzienMiesiac = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
 
 const BUCKET = 'hyrox-plany';
 
@@ -32,6 +42,29 @@ function Karta({ tytul, wartosc, dopisek, linia2, kolor }: { tytul: string; wart
         {wartosc}{dopisek && <span className="text-xs font-bold text-slate-400 ml-1">{dopisek}</span>}
       </div>
       {linia2 && <div className="text-[11px] text-slate-500 leading-snug">{linia2}</div>}
+    </div>
+  );
+}
+
+function PlanTygodnia({ p, czyAdmin, onUsun, duzy }: { p: Plan; czyAdmin: boolean; onUsun: (p: Plan) => void; duzy?: boolean }) {
+  const obraz = (p.typ_pliku || '').startsWith('image/');
+  return (
+    <div className="space-y-2" data-testid="hyrox-plan-tygodnia-pozycja">
+      {obraz && p.url && (
+        <a href={p.url} target="_blank" rel="noreferrer">
+          <img src={p.url} alt={p.opis || 'Plan na tydzień'} className={`w-full object-contain rounded-xl bg-slate-50 ${duzy ? 'max-h-[80vh]' : 'max-h-60'}`} />
+        </a>
+      )}
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <div className="min-w-0">
+          <div className={`font-black text-slate-800 ${duzy ? 'text-sm' : ''}`}>{p.opis || 'Plan na tydzień'}</div>
+          <div className="text-[10px] text-slate-400">Dodano: {new Date(p.created_at).toLocaleDateString('pl-PL')}{!obraz && p.nazwa ? ` • ${p.nazwa}` : ''}</div>
+        </div>
+        <div className="flex gap-1.5 shrink-0">
+          {p.url && <a href={p.url} target="_blank" rel="noreferrer" className="bg-sky-50 border border-sky-200 text-sky-800 font-bold px-2.5 py-1 rounded-lg">{obraz ? 'Powiększ' : 'Otwórz'}</a>}
+          {czyAdmin && <button onClick={() => onUsun(p)} className="bg-rose-50 border border-rose-200 text-rose-700 font-bold px-2.5 py-1 rounded-lg cursor-pointer">Usuń</button>}
+        </div>
+      </div>
     </div>
   );
 }
@@ -87,8 +120,10 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [plany, setPlany] = useState<Plan[]>([]);
   const [ladowanie, setLadowanie] = useState(true);
   const [pokazLegende, setPokazLegende] = useState(false);
-  const [wysylanie, setWysylanie] = useState(false);
+  const [wysylanie, setWysylanie] = useState<RodzajPlanu | null>(null);
   const [opisPlanu, setOpisPlanu] = useState('');
+  const [opisTygodnia, setOpisTygodnia] = useState(() => { const t = najblizszyTydzien(); return `Tydzień ${dzienMiesiac(t.od)} – ${dzienMiesiac(t.do)}`; });
+  const [pokazStareTygodnie, setPokazStareTygodnie] = useState(false);
   const [formData, setFormData] = useState(dzisWarszawa());
   const [formDoms, setFormDoms] = useState(3);
   const [formRpe, setFormRpe] = useState(5);
@@ -129,7 +164,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const miesiac = useMemo(() => ostatnie30Dni(), []);
 
   const wczytajPlany = useCallback(async () => {
-    const { data } = await supabase.from('hyrox_plany').select('id, nazwa, sciezka, typ_pliku, opis, created_at')
+    const { data } = await supabase.from('hyrox_plany').select('id, rodzaj, nazwa, sciezka, typ_pliku, opis, created_at')
       .eq('klient_id', zawodnik.id).order('created_at', { ascending: false });
     const lista = (data as Plan[]) || [];
     const zLinkami = await Promise.all(lista.map(async p => {
@@ -188,8 +223,8 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const lista14 = useMemo(() => aktywnosci14Dni(aktywnosci), [aktywnosci]);
   const maDane = dni.length > 0;
 
-  const wyslijPlan = async (plik: File) => {
-    setWysylanie(true);
+  const wyslijPlan = async (plik: File, rodzaj: RodzajPlanu) => {
+    setWysylanie(rodzaj);
     setKomunikat(null);
     try {
       const czysta = plik.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_');
@@ -197,16 +232,17 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       const { error: errPlik } = await supabase.storage.from(BUCKET).upload(sciezka, plik, { contentType: plik.type || undefined });
       if (errPlik) throw errPlik;
       const { error: errWpis } = await supabase.from('hyrox_plany').insert([{
-        klient_id: zawodnik.id, rodzaj: 'makrocykl', nazwa: plik.name, sciezka, typ_pliku: plik.type || null, opis: opisPlanu.trim() || null,
+        klient_id: zawodnik.id, rodzaj, nazwa: plik.name, sciezka, typ_pliku: plik.type || null,
+        opis: (rodzaj === 'tydzien' ? opisTygodnia : opisPlanu).trim() || null,
       }]);
       if (errWpis) throw errWpis;
-      setOpisPlanu('');
+      if (rodzaj === 'makrocykl') setOpisPlanu('');
       await wczytajPlany();
-      setKomunikat('Plan został dodany.');
+      setKomunikat(rodzaj === 'tydzien' ? 'Plan na tydzień został dodany.' : 'Plan został dodany.');
     } catch (e: any) {
       setKomunikat(`Nie udało się dodać planu: ${e?.message || e}`);
     } finally {
-      setWysylanie(false);
+      setWysylanie(null);
     }
   };
 
@@ -231,6 +267,8 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
   if (ladowanie) return <div className="p-8 text-center text-xs text-slate-400">Wczytywanie danych zawodnika…</div>;
 
+  const planyMakro = plany.filter(p => (p.rodzaj || 'makrocykl') !== 'tydzien');
+  const planyTyg = plany.filter(p => p.rodzaj === 'tydzien');
   const profilD = profil?.dane || {};
   const fmt = (v: any, m = 0) => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? '–' : String(Math.round(Number(v) * Math.pow(10, m)) / Math.pow(10, m)).replace('.', ',');
   const zrodloProgow = (k: 'hr_max' | 'lthr') => ZRODLA_PROGOW[profilD.progi_zrodlo?.[k]] || 'brak informacji';
@@ -273,6 +311,40 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {komunikat && <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold rounded-xl px-4 py-2" data-testid="hyrox-komunikat">{komunikat}</div>}
 
+      {/* PLAN NA NAJBLIŻSZY TYDZIEŃ */}
+      <section className="bg-white border-2 border-amber-300 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plan-tygodnia">
+        <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">🗓️ Plan na najbliższy tydzień</h3>
+        {planyTyg.length === 0 ? (
+          <p className="text-xs text-slate-400">{czyAdmin ? 'Brak planu na tydzień. Dodaj zdjęcie planu poniżej.' : 'Trener nie dodał jeszcze planu na ten tydzień.'}</p>
+        ) : (
+          <PlanTygodnia p={planyTyg[0]} czyAdmin={czyAdmin} onUsun={usunPlan} duzy />
+        )}
+        {planyTyg.length > 1 && (
+          <div className="border-t border-slate-100 pt-2">
+            <button onClick={() => setPokazStareTygodnie(v => !v)} data-testid="hyrox-plan-tygodnia-poprzednie"
+              className="text-[11px] font-bold text-sky-800 underline cursor-pointer">
+              {pokazStareTygodnie ? 'Ukryj poprzednie tygodnie' : `Pokaż poprzednie tygodnie (${planyTyg.length - 1})`}
+            </button>
+            {pokazStareTygodnie && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2">
+                {planyTyg.slice(1).map(p => <PlanTygodnia key={p.id} p={p} czyAdmin={czyAdmin} onUsun={usunPlan} />)}
+              </div>
+            )}
+          </div>
+        )}
+        {czyAdmin && (
+          <div className="flex flex-col sm:flex-row gap-2 sm:items-center border-t border-slate-100 pt-3">
+            <input value={opisTygodnia} onChange={e => setOpisTygodnia(e.target.value)} placeholder="Opis, np. Tydzień 06.12 – 12.12" data-testid="hyrox-plan-tygodnia-opis"
+              className="flex-1 bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2 text-xs" />
+            <label className={`bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-4 py-2 rounded-xl cursor-pointer text-center ${wysylanie ? 'opacity-50 pointer-events-none' : ''}`}>
+              {wysylanie === 'tydzien' ? 'Wysyłanie…' : '+ Dodaj zdjęcie planu tygodnia'}
+              <input type="file" accept="image/*,application/pdf" className="hidden" data-testid="hyrox-plan-tygodnia-plik"
+                onChange={e => { const f = e.target.files?.[0]; if (f) wyslijPlan(f, 'tydzien'); e.target.value = ''; }} />
+            </label>
+          </div>
+        )}
+      </section>
+
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
 
@@ -282,11 +354,11 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {/* PLAN MAKROCYKLU */}
       <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plany">
         <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">📅 Plan treningowy – makrocykl</h3>
-        {plany.length === 0 ? (
+        {planyMakro.length === 0 ? (
           <p className="text-xs text-slate-400">Brak dodanych planów.</p>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            {plany.map(p => {
+            {planyMakro.map(p => {
               const obraz = (p.typ_pliku || '').startsWith('image/');
               return (
                 <div key={p.id} className="border border-slate-200 rounded-xl p-3 space-y-2">
@@ -313,9 +385,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
             <input value={opisPlanu} onChange={e => setOpisPlanu(e.target.value)} placeholder="Opis (opcjonalnie), np. Makrocykl XII–III"
               className="flex-1 bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2 text-xs" />
             <label className={`bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-4 py-2 rounded-xl cursor-pointer text-center ${wysylanie ? 'opacity-50 pointer-events-none' : ''}`}>
-              {wysylanie ? 'Wysyłanie…' : '+ Dodaj plan (PDF lub obrazek)'}
+              {wysylanie === 'makrocykl' ? 'Wysyłanie…' : '+ Dodaj plan (PDF lub obrazek)'}
               <input type="file" accept="application/pdf,image/*" className="hidden" data-testid="hyrox-plik"
-                onChange={e => { const f = e.target.files?.[0]; if (f) wyslijPlan(f); e.target.value = ''; }} />
+                onChange={e => { const f = e.target.files?.[0]; if (f) wyslijPlan(f, 'makrocykl'); e.target.value = ''; }} />
             </label>
           </div>
         )}
