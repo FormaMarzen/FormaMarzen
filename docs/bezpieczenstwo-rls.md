@@ -137,6 +137,8 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 
 **02.12.2026 – historia karnetów:** tabela `karnety_historia_zmiany` (dziennik zmian karnetów) wypełniana wyzwalaczem `karnety_historia_zmiany_trg` na `klienci."karnetyKlubowicza"` (dodanie / zmiana ważności, raty, zawieszenia, blokady / usunięcie, z autorem zmiany). RLS: odczyt tylko administrator, brak zapisu z aplikacji (zapisuje wyłącznie wyzwalacz). Błąd wyzwalacza nigdy nie blokuje zmiany karnetu. Zakładka „🎟️ Historia karnetów” w profilu klienta (`src/components/HistoriaKarnetow.tsx`, logika `src/lib/historiaKarnetow.ts`) – okresy sprzed uruchomienia dziennika odtwarzane z płatności Autopay i historii w karnetach.
 
+**02.12.2026 – RLS etap B:** `karnety`, `katalog_karnetow`, `ambassador_settings`, `ambassador_tiers`, `klub_redukcja_nagrody`, `trenerzy` – odczyt wszyscy, zapis tylko administrator (trener może zmienić swój wiersz w `trenerzy` – telefon z profilu). Pominięte, bo zapisuje je obsługa płatności Autopay kluczem publicznym (serwer NIE używa klucza service role – sprawdzone w dzienniku zapytań: `sb_publishable_…`): `odziez_kampanie`, `products`, `wydarzenia`, `czat_wiadomosci`; oraz `klub_redukcja_edycje` (automatyczna zmiana statusu w przeglądarkach). Te tabele wymagają najpierw przeniesienia zapisów na serwer z kluczem service role (zmienna w Vercel).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

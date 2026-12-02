@@ -3916,6 +3916,13 @@ export default function KlienciPage() {
                       const defKarnetu = dostepneKarnety.find(dk => dk.nazwa === karnet.nazwa);
                       const isContract = isContractPassCheck(karnet, defKarnetu);
 
+                      // RATA UMOWY ZA BIEŻĄCY MIESIĄC (tak samo jak klubowicz widzi na stronie „Karnet”)
+                      const pierwszyDzienMiesiacaStr = `${todayStr.slice(0, 7)}-01`;
+                      const oplaconaDoUmowa = profileClient.umowa_oplacona_do || karnet.umowa_oplacona_do || karnet.waznyDo;
+                      const czyRataNieoplacona = isContract && !!oplaconaDoUmowa && String(oplaconaDoUmowa) < pierwszyDzienMiesiacaStr
+                        && !String(karnet.rata || '').toLowerCase().includes('bonus') && karnet.bonusActivated !== true;
+                      const czyBlokadaZaRate = czyRataNieoplacona && Number(todayStr.slice(8, 10)) >= 4;
+
                       if (!isPending) {
                         if (karnet.waznyDo) {
                           const todayDate = new Date();
@@ -3943,6 +3950,13 @@ export default function KlienciPage() {
                                 {isContract && (
                                   <span className="bg-amber-500/20 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded border border-amber-300 uppercase">
                                     Umowa 12M • Rata {karnet.rata || '0/12'}
+                                  </span>
+                                )}
+                                {czyRataNieoplacona && (
+                                  <span className={`text-[10px] font-black px-2 py-0.5 rounded border uppercase ${czyBlokadaZaRate ? 'bg-rose-100 text-rose-900 border-rose-300' : 'bg-amber-50 text-amber-900 border-amber-300'}`}>
+                                    {czyBlokadaZaRate
+                                      ? '⚠️ Brak wpłaty za bieżący miesiąc – klubowicz ma blokadę zapisów'
+                                      : '⏳ Rata za bieżący miesiąc nieopłacona (termin do 3. dnia miesiąca)'}
                                   </span>
                                 )}
                                 {karnet.blokadaDo && karnet.blokadaDo >= todayStr && (
