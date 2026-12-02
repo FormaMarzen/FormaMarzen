@@ -70,6 +70,12 @@ async function rest(pathAndQuery, method = 'get', body = undefined, token = unde
 }
 
 const tokenCache = {};
+// zapytania do lokalnej aplikacji – bez pośrednika sieciowego
+let apiLok = null;
+async function lokalnie() {
+  if (!apiLok) { const { request } = require('playwright'); apiLok = await request.newContext(); }
+  return apiLok;
+}
 async function tokenFor(role) {
   if (tokenCache[role]) return tokenCache[role];
   await rest('karnety?select=id&limit=1');
@@ -786,6 +792,12 @@ async function flowHyrox(browser, shotsDir) {
     await pageA.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
     const [dost] = await rest(`hyrox_zawodnicy?select=aktywny&klient_id=eq.${kid}`, 'get', undefined, tokA);
     okAdmin = !!(dost && dost.aktywny);
+    // harmonogram pobierania ustawia administrator
+    await pageA.locator('[data-testid=hyrox-harmonogram]').selectOption('codziennie_0730_2100').catch(() => {});
+    await pageA.waitForTimeout(1500);
+    const [hh] = await rest(`hyrox_zawodnicy?select=harmonogram&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    record('admin', 'czynność', 'HYROX: zmiana harmonogramu pobierania', hh && hh.harmonogram === 'codziennie_0730_2100', { note: hh ? hh.harmonogram : '' });
+    await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { harmonogram: 'sobota_20' }, tokA);
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await pageA.locator('[data-testid=hyrox-plik]').setInputFiles({ name: 'makrocykl-robot.png', mimeType: 'image/png', buffer: png });
     okPlan = await pageA.locator('[data-testid=hyrox-plany]').getByText('makrocykl-robot.png').first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
@@ -835,6 +847,50 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: własne okno, średnie i aktywności 14 dni', okOkno && okKarty && okAkt, { note: `okno ${okOkno}, karty ${okKarty}, aktywności ${okAkt} ${bledyKF.slice(0, 2).join(' | ')}` });
   record('klubowicz', 'czynność', 'HYROX: widzi swój plan', okPlanK, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });
+  // Pliki od zawodnika: okienko dnia, 2 pliki
+  let okPliki = false;
+  try {
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    await pageK.locator('[data-testid=hyrox-pliki-input]').setInputFiles([
+      { name: 'zrzut-zegarka.png', mimeType: 'image/png', buffer: png },
+      { name: 'trening.gpx', mimeType: 'application/gpx+xml', buffer: Buffer.from('<gpx></gpx>') },
+    ]);
+    await pageK.locator('[data-testid=hyrox-pliki-dzien]').first().getByText('trening.gpx').waitFor({ timeout: 20000 });
+    const wpisy = await rest(`hyrox_pliki?select=id,data&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    okPliki = Array.isArray(wpisy) && wpisy.length === 2;
+  } catch (e) { bledyK.push(e.message.slice(0, 120)); }
+  record('klubowicz', 'czynność', 'HYROX: dodanie zrzutu i pliku (okienko dnia)', okPliki, { note: '' });
+  const wstecz = await rest('hyrox_pliki', 'post', { klient_id: kid, data: '2026-01-01', nazwa: 'x', sciezka: `${kid}/2026-01-01/x` }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX: plik nie doda się z datą wsteczną', !(Array.isArray(wstecz) && wstecz.length), { note: '' });
+  await rest(`hyrox_pliki?klient_id=eq.${kid}`, 'delete', undefined, tokK);
+  const poUsun = await rest(`hyrox_pliki?select=id&klient_id=eq.${kid}`, 'get', undefined, tokA);
+  record('klubowicz', 'zabezpieczenie', 'HYROX: zawodnik nie usuwa okienek', Array.isArray(poUsun) && poUsun.length === 2, { note: `${poUsun && poUsun.length}` });
+  const plikTrenera = await rest(`hyrox_pliki?select=id&klient_id=eq.${kid}`, 'get', undefined, tokT);
+  record('trener', 'zabezpieczenie', 'HYROX: pliki zawodnika niewidoczne', Array.isArray(plikTrenera) && plikTrenera.length === 0, { note: '' });
+
+  // Garmin: zawodnik widzi formularz połączenia, zgoda jest wymagana
+  let okFormularz = false;
+  try {
+    okFormularz = await pageK.locator('[data-testid=hyrox-garmin-formularz]').isVisible().catch(() => false);
+    const przycisk = pageK.locator('[data-testid=hyrox-garmin-formularz] button[type=submit]');
+    const zablokowanyBezZgody = await przycisk.isDisabled();
+    okFormularz = okFormularz && zablokowanyBezZgody;
+  } catch (e) { /* niżej */ }
+  record('klubowicz', 'czynność', 'HYROX: formularz Garmin (zgoda wymagana)', okFormularz, { note: '' });
+  // zawodnik nie zmieni sobie harmonogramu pobierania
+  await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { harmonogram: 'codziennie_0730_2100' }, tokK);
+  const [hz] = await rest(`hyrox_zawodnicy?select=harmonogram&klient_id=eq.${kid}`, 'get', undefined, tokA);
+  record('klubowicz', 'zabezpieczenie', 'HYROX: harmonogram zmienia tylko administrator', hz && hz.harmonogram === 'sobota_20', { note: hz ? hz.harmonogram : '' });
+  // przepustki Garmina niedostępne z aplikacji (nawet dla administratora – tylko serwer)
+  for (const [kto, tok] of [['admin', tokA], ['klubowicz', tokK], ['gość', undefined]]) {
+    const r = await rest('hyrox_garmin?select=klient_id,tokeny&limit=5', 'get', undefined, tok);
+    record(kto, 'zabezpieczenie', 'HYROX: przepustki Garmina tylko dla serwera', Array.isArray(r) ? r.length === 0 : true, { note: Array.isArray(r) ? `${r.length}` : '' });
+  }
+  // serwer odrzuca niezalogowanych
+  const anon = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin`, { data: { akcja: 'pobierz', klient_id: kid } });
+  record('gość', 'zabezpieczenie', 'HYROX: Garmin – serwer wymaga logowania', anon.status() === 401, { note: `status ${anon.status()}` });
+  const cron = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin/pobierz`, { data: { klient_id: kid }, headers: { 'x-automaty-token': 'zly-klucz' } });
+  record('gość', 'zabezpieczenie', 'HYROX: Garmin – harmonogram wymaga klucza', cron.status() === 401, { note: `status ${cron.status()}` });
   await ctxK.close();
 
   // 4. zabezpieczenia
@@ -861,7 +917,37 @@ async function flowHyrox(browser, shotsDir) {
     });
     record('klubowicz', 'zabezpieczenie', 'HYROX: zawodnik nie wgra pliku planu', up.status() >= 400, { note: `status ${up.status()}` });
   }
+  // kropki u administratora + usunięcie okienka dnia
+  {
+    const ctx2 = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    const p2 = await ctx2.newPage();
+    p2.on('dialog', d => d.accept().catch(() => {}));
+    let menuKropka = false, listaKropka = false, znika = false, okUsun = false;
+    try {
+      await login(p2, 'admin');
+      await p2.goto(BASE_URL + '/hyrox'); await waitForApp(p2);
+      menuKropka = await p2.locator('[data-testid=menu-kropka-hyrox]').count() > 0;
+      listaKropka = await p2.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Klient Testowy' }).locator('[data-testid=hyrox-kropka]').waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+      await p2.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Klient Testowy' }).click();
+      await p2.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
+      await p2.waitForTimeout(2000);
+      const [st] = await rest(`hyrox_zawodnicy?select=nowe_dane_at,obejrzane_at&klient_id=eq.${kid}`, 'get', undefined, tokA);
+      znika = !!(st && st.obejrzane_at && st.obejrzane_at >= st.nowe_dane_at);
+      await p2.locator('[data-testid=hyrox-pliki-usun-dzien]').first().click({ timeout: 15000 });
+      await p2.waitForTimeout(3000);
+      const reszta = await rest(`hyrox_pliki?select=id&klient_id=eq.${kid}`, 'get', undefined, tokA);
+      okUsun = Array.isArray(reszta) && reszta.length === 0;
+    } catch (e) { /* zapisane niżej */ }
+    await ctx2.close();
+    record('admin', 'czynność', 'HYROX: czerwona kropka w menu i przy nazwisku', menuKropka && listaKropka, { note: `menu ${menuKropka}, lista ${listaKropka}` });
+    record('admin', 'czynność', 'HYROX: kropka znika po otwarciu zawodnika', znika, { note: '' });
+    record('admin', 'czynność', 'HYROX: usunięcie okienka dnia', okUsun, { note: '' });
+  }
+
   // sprzątanie
+  const plikiK = await rest(`hyrox_pliki?select=sciezka&klient_id=eq.${kid}`, 'get', undefined, tokA);
+  if (Array.isArray(plikiK)) for (const p of plikiK) await api.delete(`${TEST_URL}/storage/v1/object/hyrox-pliki/${p.sciezka}`, { headers: { apikey: TEST_ANON, Authorization: `Bearer ${tokA}` } });
+  await rest(`hyrox_pliki?klient_id=eq.${kid}`, 'delete', undefined, tokA);
   if (Array.isArray(planyK)) {
     for (const p of planyK) {
       await api.delete(`${TEST_URL}/storage/v1/object/hyrox-plany/${p.sciezka}`, { headers: { apikey: TEST_ANON, Authorization: `Bearer ${tokA}` } });
