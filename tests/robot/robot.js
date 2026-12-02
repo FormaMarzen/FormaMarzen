@@ -829,13 +829,21 @@ async function flowHyrox(browser, shotsDir) {
 
   // 3. klubowicz z dostępem: swoje okno, plan, dane, aktywności, DOMS
   const bledyK = []; attachCollectors(pageK, bledyK);
-  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false;
+  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false;
   try {
     await pageK.goto(BASE_URL + '/hyrox'); await waitForApp(pageK);
     okOkno = await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
     okKarty = await pageK.locator('[data-testid=hyrox-karta]', { hasText: 'HRV' }).getByText('ms', { exact: false }).first().isVisible().catch(() => false);
     okAkt = (await pageK.locator('[data-testid=hyrox-aktywnosci] tbody tr.bg-amber-50').count()) > 0;
     okPlanK = await pageK.locator('[data-testid=hyrox-plany] img').first().waitFor({ state: 'visible', timeout: 20000 }).then(() => true).catch(() => false);
+    // przełącznik: Dziś / Średnia tygodnia / Średnia 30 dni
+    const hrvKarta = pageK.locator('[data-testid=hyrox-karta]', { hasText: 'HRV' }).first();
+    const wDzis = await hrvKarta.innerText();
+    await pageK.locator('[data-testid=hyrox-tryb-miesiac]').click();
+    const wMies = await hrvKarta.innerText();
+    await pageK.locator('[data-testid=hyrox-tryb-tydzien]').click();
+    const wTydz = await hrvKarta.innerText();
+    okPrzelacznik = /Tydzień:/.test(wDzis) && /Dziś:/.test(wMies) && /Dziś:/.test(wTydz) && /30 dni:/.test(wTydz);
     await pageK.locator('[data-testid=hyrox-doms]').fill('8');
     await pageK.locator('[data-testid=hyrox-samopoczucie] button[type=submit]').click();
     await pageK.waitForTimeout(2500);
@@ -846,6 +854,7 @@ async function flowHyrox(browser, shotsDir) {
   const bledyKF = bledyK.filter(b => !b.includes('favicon'));
   record('klubowicz', 'czynność', 'HYROX: własne okno, średnie i aktywności 14 dni', okOkno && okKarty && okAkt, { note: `okno ${okOkno}, karty ${okKarty}, aktywności ${okAkt} ${bledyKF.slice(0, 2).join(' | ')}` });
   record('klubowicz', 'czynność', 'HYROX: widzi swój plan', okPlanK, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX: przełącznik Dziś / tydzień / 30 dni', okPrzelacznik, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });
   // Pliki od zawodnika: okienko dnia, 2 pliki
   let okPliki = false;

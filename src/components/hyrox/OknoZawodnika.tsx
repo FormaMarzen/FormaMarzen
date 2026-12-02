@@ -91,6 +91,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [formNotatka, setFormNotatka] = useState('');
   const [komunikat, setKomunikat] = useState<string | null>(null);
   const [odswiez, setOdswiez] = useState(0);
+  const [tryb, setTryb] = useState<'dzis' | 'tydzien' | 'miesiac'>('dzis');
 
   const tydzien = useMemo(() => ostatniTydzien(), []);
 
@@ -145,6 +146,16 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const wszystkieDni = useMemo(() => polaczDni(dni, samopoczucie), [dni, samopoczucie]);
   const srTydzien = useMemo(() => sredniaPol(wOkresie(wszystkieDni, tydzien)), [wszystkieDni, tydzien]);
   const sr30 = useMemo(() => sredniaPol(wOkresie(wszystkieDni, miesiac)), [wszystkieDni, miesiac]);
+  // „Dziś” = najnowszy dzień z danymi z zegarka (zwykle dzisiejszy; sen i HRV dotyczą ostatniej nocy)
+  const ostatniDzien = useMemo(() => {
+    const dzis = dzisWarszawa();
+    const zDanymi = wszystkieDni.filter(d => d.data <= dzis && Object.keys(d.dane || {}).some(k => k !== 'zones_sec' && k !== 'doms' && k !== 'rpe' && d.dane[k] !== null));
+    const ost = zDanymi[zDanymi.length - 1];
+    if (!ost) return null;
+    const dzisiejsze = wszystkieDni.find(d => d.data === ost.data);
+    return dzisiejsze || ost;
+  }, [wszystkieDni]);
+  const srDzis = useMemo(() => sredniaPol(ostatniDzien ? [ostatniDzien] : []), [ostatniDzien]);
   const strefyTydz = useMemo(() => procentStref(wOkresie(dni, tydzien)), [dni, tydzien]);
   const strefy30 = useMemo(() => procentStref(wOkresie(dni, miesiac)), [dni, miesiac]);
   const strefy6tyg = useMemo(() => procentZSekund(profil?.dane?.zone_distribution_6w), [profil]);
@@ -268,19 +279,39 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {/* 1. REGENERACJA I TELEMETRIA */}
       <section className="space-y-3">
-        <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">1. Regeneracja i telemetria dobowa – średnia z ostatniego tygodnia (porównanie z 30 dniami)</h3>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">1. Regeneracja i telemetria dobowa</h3>
+          <div className="inline-flex bg-slate-100 border border-slate-200 rounded-xl p-1 text-[11px] font-black" data-testid="hyrox-przelacznik">
+            {([['dzis', ostatniDzien ? `Dziś (${ostatniDzien.data.slice(8, 10)}.${ostatniDzien.data.slice(5, 7)})` : 'Dziś'], ['tydzien', 'Średnia tygodnia'], ['miesiac', 'Średnia 30 dni']] as const).map(([k, opis]) => (
+              <button key={k} onClick={() => setTryb(k)} data-testid={`hyrox-tryb-${k}`}
+                className={`px-3 py-1.5 rounded-lg cursor-pointer ${tryb === k ? 'bg-sky-900 text-white shadow' : 'text-slate-600 hover:bg-white'}`}>{opis}</button>
+            ))}
+          </div>
+        </div>
+        <p className="text-[11px] text-slate-500 -mt-1">
+          {tryb === 'dzis' ? 'Duża liczba: ostatni dzień z zegarka (sen i HRV z ostatniej nocy).' : tryb === 'tydzien' ? `Duża liczba: średnia z ostatniego tygodnia (${tydzien.od} – ${tydzien.do}).` : `Duża liczba: średnia z 30 dni (${miesiac.od} – ${miesiac.do}).`}
+          {' '}Pod nią pozostałe okresy; strzałka porównuje z 30 dniami.
+        </p>
         {!maDane && <p className="text-xs text-slate-400">Brak danych z zegarka – pojawią się po pierwszym pobraniu z Garmin Connect. DOMS i RPE możesz wpisywać już teraz.</p>}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
           {WSKAZNIKI_DZIENNE.map(w => {
-            const t = srTydzien[w.klucz] ?? null;
+            const zestawy = { dzis: srDzis, tydzien: srTydzien, miesiac: sr30 } as const;
+            const glowny = zestawy[tryb];
+            const g = glowny[w.klucz] ?? null;
             const m = sr30[w.klucz] ?? null;
-            const z = zmiana(w, t, m);
+            const z = tryb !== 'miesiac' ? zmiana(w, g, m) : null;
             const kolorZmiany = z?.kolor === 'dobry' ? 'text-emerald-600' : z?.kolor === 'zly' ? 'text-rose-600' : 'text-slate-500';
-            const pod = w.podpis ? w.podpis(srTydzien) : null;
+            const pod = w.podpis ? w.podpis(glowny) : null;
+            const pozostale = ([['dzis', 'Dziś'], ['tydzien', 'Tydzień'], ['miesiac', '30 dni']] as const).filter(([k]) => k !== tryb);
             return (
-              <Karta key={w.klucz} tytul={w.nazwa} wartosc={formatWartosci(w, t)}
+              <Karta key={w.klucz} tytul={w.nazwa} wartosc={formatWartosci(w, g)}
                 linia2={<>
-                  <div>30 dni: <strong>{formatWartosci(w, m)}</strong>{z && <span className={`ml-1 font-bold ${kolorZmiany}`}>{z.tekst}</span>}</div>
+                  <div>
+                    {pozostale.map(([k, opis], i) => (
+                      <span key={k}>{i > 0 && ' • '}{opis}: <strong>{formatWartosci(w, zestawy[k][w.klucz] ?? null)}</strong></span>
+                    ))}
+                  </div>
+                  {z && <div className={`font-bold ${kolorZmiany}`}>{z.tekst}</div>}
                   {pod && <div>{pod}</div>}
                 </>} />
             );
