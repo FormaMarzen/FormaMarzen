@@ -81,23 +81,12 @@ function FreeRegistrationContent() {
       const cleanRef = rawRef.trim();
       const verifyReferrer = async () => {
         try {
-          let { data: clientData } = await supabase
-            .from('klienci')
-            .select('id, "Imię", "Nazwisko", referral_code')
-            .ilike('referral_code', cleanRef)
-            .maybeSingle();
-
-          if (!clientData && !isNaN(Number(cleanRef))) {
-            const { data: clientById } = await supabase
-              .from('klienci')
-              .select('id, "Imię", "Nazwisko", referral_code')
-              .eq('id', Number(cleanRef))
-              .maybeSingle();
-            clientData = clientById;
-          }
+          // funkcja w bazie zwraca tylko id, imię, nazwisko i kod ambasadora (po kodzie albo numerze klubowicza)
+          const { data: ambasadorzy } = await supabase.rpc('znajdz_ambasadora', { p_kod: cleanRef });
+          const clientData = Array.isArray(ambasadorzy) && ambasadorzy.length > 0 ? ambasadorzy[0] : null;
 
           if (clientData) {
-            const fullName = `${clientData['Imię'] || ''} ${clientData['Nazwisko'] || ''}`.trim() || 'Klubowicz Forma Marzeń';
+            const fullName = `${clientData.imie || ''} ${clientData.nazwisko || ''}`.trim() || 'Klubowicz Forma Marzeń';
             setReferrer({
               id: clientData.id,
               name: fullName,
@@ -307,11 +296,8 @@ function FreeRegistrationContent() {
     setErrorMsg('');
 
     try {
-      const { data: existingClientCheck } = await supabase
-        .from('klienci')
-        .select('id')
-        .ilike('E-mail', cleanEmail)
-        .maybeSingle();
+      // sprawdzenie przez funkcję w bazie (zwraca tylko tak/nie – bez odczytu cudzych profili)
+      const { data: existingClientCheck } = await supabase.rpc('czy_konto_istnieje', { p_email: cleanEmail });
 
       if (existingClientCheck) {
         setErrorMsg('Konto z tym adresem e-mail już istnieje! Przejdź do ekranu logowania.');

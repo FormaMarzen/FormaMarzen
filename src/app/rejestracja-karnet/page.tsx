@@ -99,16 +99,14 @@ function RegistrationPassContent() {
           if (!isActive) return;
 
           // Sprawdź istnienie ambasadora o danym kodzie
-          const { data: clientData } = await supabase
-            .from('klienci')
-            .select('id, "Imię", "Nazwisko", referral_code')
-            .eq('referral_code', cleanRef)
-            .maybeSingle();
+          // funkcja w bazie zwraca tylko id, imię, nazwisko i kod ambasadora
+          const { data: ambasadorzy } = await supabase.rpc('znajdz_ambasadora', { p_kod: cleanRef });
+          const clientData = Array.isArray(ambasadorzy) && ambasadorzy.length > 0 ? ambasadorzy[0] : null;
 
           if (clientData) {
             setReferrer({
               id: clientData.id,
-              name: `${clientData['Imię'] || ''} ${clientData['Nazwisko'] || ''}`.trim(),
+              name: `${clientData.imie || ''} ${clientData.nazwisko || ''}`.trim(),
               referral_code: clientData.referral_code
             });
             // Rabat powitalny dla osoby rejestrującej się z polecenia (10%)
@@ -264,11 +262,8 @@ function RegistrationPassContent() {
     setErrorMsg('');
 
     try {
-      const { data: existingClientCheck } = await supabase
-        .from('klienci')
-        .select('id')
-        .ilike('E-mail', cleanEmail)
-        .maybeSingle();
+      // sprawdzenie przez funkcję w bazie (zwraca tylko tak/nie – bez odczytu cudzych profili)
+      const { data: existingClientCheck } = await supabase.rpc('czy_konto_istnieje', { p_email: cleanEmail });
 
       if (existingClientCheck) {
         setErrorMsg('Konto z tym adresem e-mail już istnieje! Przejdź do ekranu logowania.');
@@ -385,11 +380,8 @@ function RegistrationPassContent() {
     setErrorMsg('');
 
     try {
-      const { data: existingClientCheck } = await supabase
-        .from('klienci')
-        .select('id')
-        .ilike('E-mail', cleanEmail)
-        .maybeSingle();
+      // sprawdzenie przez funkcję w bazie (zwraca tylko tak/nie – bez odczytu cudzych profili)
+      const { data: existingClientCheck } = await supabase.rpc('czy_konto_istnieje', { p_email: cleanEmail });
 
       if (existingClientCheck) {
         throw new Error('Konto z tym adresem e-mail już istnieje! Przejdź do ekranu logowania.');
@@ -534,72 +526,21 @@ function RegistrationPassContent() {
           }]))
         );
 
-        // B. Jeśli zakup kwalifikowany -> zaktualizuj Ambasadora i powiadom go
-        if (isQualified) {
-          const awardAmbassador = async () => {
-            try {
-              // Pobierz wszystkie dotychczasowe kwalifikowane polecenia ambasadora (wraz z obecnym)
-              const { data: qRefs } = await supabase
-                .from('referrals')
-                .select('id')
-                .eq('referrer_id', referrer.id)
-                .eq('is_qualified', true);
-
-              const currentTotalCount = (qRefs ? qRefs.length : 0) + 1;
-
-              // Pobierz zdefiniowane poziomy
-              const { data: tierList } = await supabase
-                .from('ambassador_tiers')
-                .select('*')
-                .eq('is_active', true)
-                .order('required_referrals', { ascending: true });
-
-              let awardedTier = null;
-              if (tierList && tierList.length > 0) {
-                // Wybierz najwyższy próg, który został osiągnięty
-                for (const t of tierList) {
-                  if (currentTotalCount >= t.required_referrals) {
-                    awardedTier = t;
-                  }
-                }
-              }
-
-              // Określenie rabatu ambasadora na kolejny karnet
-              let newRabatVal = 10;
-              if (currentTotalCount >= 10) newRabatVal = 50;
-              else if (currentTotalCount >= 6) newRabatVal = 35;
-              else if (currentTotalCount >= 3) newRabatVal = 25;
-              else if (currentTotalCount >= 1) newRabatVal = 10;
-
-              // Aktualizacja profilu Ambasadora
-              await supabase
-                .from('klienci')
-                .update({ 
-                  rabat: newRabatVal,
-                  discount: `${newRabatVal}%`
-                })
-                .eq('id', referrer.id);
-
-              // Powiadomienie na czacie wewnętrznym dla Ambasadora
-              const tierNameTxt = awardedTier ? ` Twój aktualny status: ${awardedTier.name}.` : '';
-              await supabase.from('czat_wiadomosci').insert([{
-                nadawca_id: 5000,
-                nadawca_nazwa: 'Program Ambasador',
-                odbiorca_id: referrer.id,
-                tresc: `🎉 Świetna wiadomość! Twój znajomy ${cleanFirstName} ${cleanLastName} dołączył do klubu z Twojego polecenia i kupił karnet (${selectedPass.nazwa} za ${passCalc.finalPriceStr}). Polecenie zostało zaliczone! Łącznie poleconych: ${currentTotalCount}.${tierNameTxt} Twój rabat na kolejny karnet wynosi teraz ${newRabatVal}%.`,
-                przeczytana: false
-              }]);
-
-            } catch (errAmbassador) {
-              console.error('Błąd aktualizacji nagród ambasadora:', errAmbassador);
-            }
-          };
-
-          databaseOperations.push(awardAmbassador());
-        }
+        // B. Nagroda dla ambasadora – liczona w bazie po zapisaniu polecenia (patrz niżej)
       }
 
       await Promise.all(databaseOperations);
+
+      // 4B. PROGRAM AMBASADOR: rabat i wiadomość dla ambasadora nalicza funkcja w bazie
+      // (sprawdza, że to polecenie naprawdę istnieje i jest kwalifikowane; nie zmieniamy cudzego profilu z przeglądarki)
+      if (referrer && ambassadorSettings.is_active && passCalc.finalPrice >= ambassadorSettings.min_pass_price) {
+        try {
+          const { error: nagrodaErr } = await supabase.rpc('nagrodz_ambasadora', { p_referrer_id: referrer.id });
+          if (nagrodaErr) console.error('Błąd aktualizacji nagród ambasadora:', nagrodaErr);
+        } catch (errAmbassador) {
+          console.error('Błąd aktualizacji nagród ambasadora:', errAmbassador);
+        }
+      }
 
       // 5. Wysłanie powiadomienia PUSH do administratora w tle
       sendPushToAdmins(
