@@ -829,7 +829,7 @@ async function flowHyrox(browser, shotsDir) {
 
   // 3. klubowicz z dostępem: swoje okno, plan, dane, aktywności, DOMS
   const bledyK = []; attachCollectors(pageK, bledyK);
-  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false;
+  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false, okZapamietany = false;
   try {
     await pageK.goto(BASE_URL + '/hyrox'); await waitForApp(pageK);
     okOkno = await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
@@ -844,6 +844,16 @@ async function flowHyrox(browser, shotsDir) {
     await pageK.locator('[data-testid=hyrox-tryb-tydzien]').click();
     const wTydz = await hrvKarta.innerText();
     okPrzelacznik = /Tydzień:/.test(wDzis) && /Dziś:/.test(wMies) && /Dziś:/.test(wTydz) && /30 dni:/.test(wTydz);
+    // wybór zapamiętany (zawodnik: „tydzień”), niezależny od wyboru administratora
+    await pageK.waitForTimeout(1500);
+    const [wz] = await rest(`hyrox_zawodnicy?select=widok_admin,widok_zawodnik&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    await pageK.reload(); await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
+    const aktywny = await pageK.locator('[data-testid=hyrox-tryb-tydzien]').getAttribute('class');
+    okZapamietany = !!(wz && wz.widok_zawodnik === 'tydzien' && wz.widok_admin === 'dzis' && /bg-sky-900/.test(aktywny || ''));
+    // zawodnik nie zmieni wyboru administratora
+    const proba = await rest('rpc/hyrox_ustaw_widok', 'post', { p_klient_id: kid, p_rola: 'admin', p_widok: 'miesiac' }, tokK);
+    const [po] = await rest(`hyrox_zawodnicy?select=widok_admin&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    okZapamietany = okZapamietany && proba === false && po && po.widok_admin === 'dzis';
     await pageK.locator('[data-testid=hyrox-doms]').fill('8');
     await pageK.locator('[data-testid=hyrox-samopoczucie] button[type=submit]').click();
     await pageK.waitForTimeout(2500);
@@ -855,6 +865,7 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: własne okno, średnie i aktywności 14 dni', okOkno && okKarty && okAkt, { note: `okno ${okOkno}, karty ${okKarty}, aktywności ${okAkt} ${bledyKF.slice(0, 2).join(' | ')}` });
   record('klubowicz', 'czynność', 'HYROX: widzi swój plan', okPlanK, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: przełącznik Dziś / tydzień / 30 dni', okPrzelacznik, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX: zapamiętany okres (osobno zawodnik i administrator)', okZapamietany, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });
   // Pliki od zawodnika: okienko dnia, 2 pliki
   let okPliki = false;

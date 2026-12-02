@@ -93,6 +93,22 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [odswiez, setOdswiez] = useState(0);
   const [tryb, setTryb] = useState<'dzis' | 'tydzien' | 'miesiac'>('dzis');
 
+  // zapamiętany okres: osobno wybór administratora i wybór zawodnika
+  useEffect(() => {
+    let anulowano = false;
+    (async () => {
+      const { data } = await supabase.from('hyrox_zawodnicy').select('widok_admin, widok_zawodnik').eq('klient_id', zawodnik.id).maybeSingle();
+      const w = data ? (czyAdmin ? data.widok_admin : data.widok_zawodnik) : null;
+      if (!anulowano && (w === 'dzis' || w === 'tydzien' || w === 'miesiac')) setTryb(w);
+    })();
+    return () => { anulowano = true; };
+  }, [supabase, zawodnik.id, czyAdmin]);
+
+  const zmienTryb = (k: 'dzis' | 'tydzien' | 'miesiac') => {
+    setTryb(k);
+    supabase.rpc('hyrox_ustaw_widok', { p_klient_id: zawodnik.id, p_rola: czyAdmin ? 'admin' : 'zawodnik', p_widok: k }).then(() => {});
+  };
+
   const tydzien = useMemo(() => ostatniTydzien(), []);
 
   // administrator otworzył okno zawodnika -> znika czerwona kropka
@@ -283,7 +299,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
           <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">1. Regeneracja i telemetria dobowa</h3>
           <div className="inline-flex bg-slate-100 border border-slate-200 rounded-xl p-1 text-[11px] font-black" data-testid="hyrox-przelacznik">
             {([['dzis', ostatniDzien ? `Dziś (${ostatniDzien.data.slice(8, 10)}.${ostatniDzien.data.slice(5, 7)})` : 'Dziś'], ['tydzien', 'Średnia tygodnia'], ['miesiac', 'Średnia 30 dni']] as const).map(([k, opis]) => (
-              <button key={k} onClick={() => setTryb(k)} data-testid={`hyrox-tryb-${k}`}
+              <button key={k} onClick={() => zmienTryb(k)} data-testid={`hyrox-tryb-${k}`}
                 className={`px-3 py-1.5 rounded-lg cursor-pointer ${tryb === k ? 'bg-sky-900 text-white shadow' : 'text-slate-600 hover:bg-white'}`}>{opis}</button>
             ))}
           </div>
