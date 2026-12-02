@@ -506,13 +506,51 @@ const ADMIN_ONLY_TABLES = [
   { table: 'zajecia_jednorazowe', row: () => ({ title: `${stamp()} próba` }) },
   { table: 'rodzaje_zajec', row: () => ({ nazwa: `${stamp()} próba` }) },
   { table: 'wydarzenia_kilkudniowe', row: () => ({ title: `${stamp()} próba` }) },
-  { table: 'club_booking_rules', row: null },
+  { table: 'club_booking_rules', row: null, patchCol: 'booking_window_days' },
+  // RLS etap B (02.12)
+  { table: 'karnety', row: () => ({ nazwa: `${stamp()} próba`, aktywny: false }) },
+  { table: 'katalog_karnetow', row: () => ({ nazwa: `${stamp()} próba`, dlugosc: '1 Miesiąc', aktywny: false }) },
+  { table: 'ambassador_tiers', row: () => ({ name: `${stamp()} próba`, required_referrals: 99, reward_description: 'próba', is_active: false }) },
+  { table: 'klub_redukcja_nagrody', row: () => ({ miejsce: 99, tytul: `${stamp()} próba` }) },
+  { table: 'trenerzy', row: () => ({ imie_nazwisko: `${stamp()} próba`, email: 'proba.robot@example.com' }) },
+  { table: 'ambassador_settings', row: null, patchCol: 'is_active' },
 ];
 
 async function securityProbes() {
+  // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
+  for (const { table, row } of ADMIN_ONLY_TABLES.filter(t => t.row)) {
+    const ins = await rest(table, 'post', row(), await tokenFor('admin'));
+    const ok = Array.isArray(ins) && ins.length > 0;
+    if (ok) await rest(`${table}?id=eq.${ins[0].id}`, 'delete', undefined, await tokenFor('admin'));
+    record('admin', 'czynność', `${table}: administrator może zmieniać`, ok, { note: ok ? '' : JSON.stringify(ins).slice(0, 120) });
+  }
+  // trener może zmienić swój telefon w tabeli trenerzy, ale nie cudzy wiersz
+  {
+    const tokT = await tokenFor('trener');
+    const [own] = await rest(`trenerzy?select=id,telefon&email=ilike.${ACCOUNTS.trener.email}`);
+    if (own) {
+      const res = await api.patch(`${TEST_URL}/rest/v1/trenerzy?id=eq.${own.id}`, {
+        headers: { Authorization: `Bearer ${tokT}`, Prefer: 'return=representation' }, data: { telefon: own.telefon },
+      });
+      const body = await res.json().catch(() => null);
+      const ok = Array.isArray(body) && body.length === 1;
+      record('trener', 'czynność', 'trenerzy: trener zmienia swój telefon', ok, { note: ok ? '' : JSON.stringify(body).slice(0, 120) });
+      const [other] = await rest(`trenerzy?select=id,telefon&id=neq.${own.id}&limit=1`);
+      if (other) {
+        const r2 = await api.patch(`${TEST_URL}/rest/v1/trenerzy?id=eq.${other.id}`, {
+          headers: { Authorization: `Bearer ${tokT}`, Prefer: 'return=representation' }, data: { telefon: other.telefon },
+        });
+        const b2 = await r2.json().catch(() => null);
+        const blocked = !(Array.isArray(b2) && b2.length > 0);
+        record('trener', 'zabezpieczenie', 'trenerzy: cudzy wiersz zablokowany', blocked, { note: blocked ? '' : 'BAZA POZWOLIŁA NA ZMIANĘ' });
+      }
+    } else {
+      record('trener', 'czynność', 'trenerzy: trener zmienia swój telefon', false, { skipped: true, note: 'brak wiersza trenera testowego' });
+    }
+  }
   const tokens = { klubowicz: await tokenFor('klubowicz'), 'gość': undefined };
   for (const [who, token] of Object.entries(tokens)) {
-    for (const { table, row } of ADMIN_ONLY_TABLES) {
+    for (const { table, row, patchCol } of ADMIN_ONLY_TABLES) {
       let blocked;
       if (row) {
         const inserted = await rest(table, 'post', row(), token);
@@ -521,10 +559,10 @@ async function securityProbes() {
         blocked = !ok;
       } else {
         // aktualizacja „na pusto”: ustawiamy tę samą wartość – sprawdzamy tylko, czy baza na to pozwala
-        const [cur] = await rest(`${table}?select=id,booking_window_days&limit=1`, 'get', undefined, await tokenFor('admin'));
+        const [cur] = await rest(`${table}?select=id,${patchCol}&limit=1`, 'get', undefined, await tokenFor('admin'));
         const res = await api.patch(`${TEST_URL}/rest/v1/${table}?id=eq.${cur.id}`, {
           headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Prefer: 'return=representation' },
-          data: { booking_window_days: cur.booking_window_days },
+          data: { [patchCol]: cur[patchCol] },
         });
         const body = await res.json().catch(() => null);
         blocked = !(Array.isArray(body) && body.length > 0);
