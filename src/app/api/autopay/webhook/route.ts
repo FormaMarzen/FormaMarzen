@@ -18,8 +18,9 @@ function extractXmlTag(xml: string, tag: string): string {
 // false = tryb obserwacji: wynik sprawdzenia podpisu i kwoty jest tylko ZAPISYWANY (gateway_response.itn_weryfikacja),
 //         płatności są przetwarzane jak dotąd – zero ryzyka dla klientów.
 // true  = tryb blokady: komunikaty bez poprawnego podpisu lub z niezgodną kwotą są odrzucane.
-// Przełączamy na true, gdy prawdziwe płatności pokażą podpis_ok = true i kwota_ok = true.
-const AUTOPAY_ITN_ENFORCE = false;
+// Włączone 02.12.2026: wszystkie prawdziwe płatności w trybie obserwacji miały podpis_ok, serviceID_ok i kwota_ok = true.
+// Awaryjny powrót do obserwacji: zmienić na false (jedna linia).
+const AUTOPAY_ITN_ENFORCE = true;
 
 function parseLegacyBody(rawBody: string): { orderID: string; paymentStatus: string; amount: string } {
   try {
