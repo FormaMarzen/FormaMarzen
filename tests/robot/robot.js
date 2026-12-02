@@ -280,6 +280,57 @@ async function flowAdminClients(page) {
   record('admin', 'czynność', 'lista klientów pokazuje klientów', visible, { note: visible ? '' : 'nie widać klienta testowego' });
 }
 
+// HISTORIA KARNETÓW: dziennik zapisuje zmiany karnetu (kto i co), klubowicz nie ma do niego dostępu, zakładka działa
+async function flowPassHistory(page, shotsDir) {
+  const klientId = await ownClientId();
+  const tokK = await tokenFor('klubowicz');
+  const tokA = await tokenFor('admin');
+  const [row] = await rest(`klienci?select=id,karnetyKlubowicza&id=eq.${klientId}`, 'get', undefined, tokK);
+  const oryginal = (row && Array.isArray(row.karnetyKlubowicza)) ? row.karnetyKlubowicza : [];
+  let ok = false; let note = '';
+  if (oryginal.length === 0) {
+    note = 'klient testowy nie ma karnetu';
+  } else {
+    const zmieniony = JSON.parse(JSON.stringify(oryginal));
+    zmieniony[0].waznyDo = '2031-01-31';
+    const start = new Date(Date.now() - 2000).toISOString();
+    await rest(`klienci?id=eq.${klientId}`, 'patch', { karnetyKlubowicza: zmieniony }, tokK);
+    await rest(`klienci?id=eq.${klientId}`, 'patch', { karnetyKlubowicza: oryginal }, tokK);
+    const wpisy = await rest(`karnety_historia_zmiany?select=zdarzenie,wazny_do_przed,wazny_do_po,kto&klient_id=eq.${klientId}&czas=gte.${encodeURIComponent(start)}&order=id.asc`, 'get', undefined, tokA);
+    const pasuja = Array.isArray(wpisy) && wpisy.length === 2
+      && wpisy[0].wazny_do_po === '2031-01-31' && wpisy[1].wazny_do_przed === '2031-01-31'
+      && wpisy.every(w => w.zdarzenie === 'zmiana' && w.kto === ACCOUNTS.klubowicz.email);
+    ok = pasuja;
+    note = pasuja ? 'zapisano 2 zmiany z autorem' : `wpisy: ${JSON.stringify(wpisy).slice(0, 200)}`;
+  }
+  record('admin', 'czynność', 'historia karnetów: dziennik zapisuje zmiany', ok, { note });
+
+  const podglad = await rest(`karnety_historia_zmiany?select=id&limit=5`, 'get', undefined, tokK);
+  const podrobka = await rest(`karnety_historia_zmiany`, 'post', { klient_id: klientId, karnet_id: 'x', zdarzenie: 'zmiana' }, tokK);
+  const zablokowane = Array.isArray(podglad) && podglad.length === 0 && !(Array.isArray(podrobka) && podrobka.length);
+  record('admin', 'bezpieczeństwo', 'historia karnetów: klubowicz nie czyta i nie dopisuje', zablokowane, { note: zablokowane ? '' : `odczyt: ${JSON.stringify(podglad).slice(0, 80)}` });
+
+  const errors = [];
+  attachCollectors(page, errors);
+  await page.goto(BASE_URL + '/raporty/klienci');
+  await waitForApp(page);
+  let widac = false;
+  try {
+    await page.locator('text=Testowy').first().waitFor({ timeout: 30000 });
+    await page.getByText('Klient Testowy', { exact: false }).first().click().catch(async () => {
+      await page.locator('text=Testowy').nth(1).click();
+    });
+    await page.waitForTimeout(2500);
+    await page.getByText('HISTORIA KARNETÓW').click();
+    await page.locator('[data-testid=historia-karnetow] table').waitFor({ timeout: 20000 });
+    await page.getByText('▼ szczegóły').first().click();
+    widac = await page.locator('[data-testid=historia-karnetow]').getByText('Ważność:', { exact: false }).first().isVisible().catch(() => false);
+    await page.locator('[data-testid=historia-karnetow]').screenshot({ path: path.join(shotsDir, 'admin_historia_karnetow.png') }).catch(() => {});
+  } catch (e) { errors.push(e.message.slice(0, 120)); }
+  const bledy = errors.filter(e => !e.includes('favicon'));
+  record('admin', 'czynność', 'historia karnetów: zakładka w profilu klienta', widac && bledy.length === 0, { note: widac ? bledy.join(' | ') : `nie widać zmian w zakładce ${bledy.join(' | ')}` });
+}
+
 async function flowTrainerSchedule(page) {
   await page.goto(BASE_URL + '/');
   await waitForApp(page);
@@ -394,6 +445,11 @@ async function flowTrainerAttendance(browser, shotsDir) {
   let clicked = false;
   try {
     await login(page, 'trener');
+    await page.locator('button:has-text("POKAŻ")').first().waitFor({ timeout: 30000 }).catch(() => {});
+    // minione dni są zwinięte („POKAŻ MINIONE ZAJĘCIA”) – rozwijamy wszystkie dni
+    const rozwin = page.locator('button:has-text("POKAŻ")');
+    for (let i = (await rozwin.count()) - 1; i >= 0; i--) await rozwin.nth(i).click({ timeout: 3000 }).catch(() => {});
+    await page.waitForTimeout(800);
     const tiles = page.locator(`h3[title="${pick.c.title}"]`);
     await tiles.first().waitFor({ timeout: 30000 }).catch(() => {});
     const n = await tiles.count();
@@ -549,6 +605,7 @@ async function flowRegistration(browser, shotsDir) {
     if (role === 'admin') {
       await flowAdminClients(page);
       await flowAdminAnnouncement(page, shotsDir);
+      await flowPassHistory(page, shotsDir);
     }
     if (role === 'trener') await flowTrainerSchedule(page);
     await ctx.close();

@@ -135,6 +135,8 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 - Weryfikacja podpisu Autopay w trybie obserwacji (`AUTOPAY_ITN_ENFORCE = false`, wynik w `autopay_transakcje.gateway_response.itn_weryfikacja`).
 - Naprawione błędy w tle: bonus (`bonus_verified_tiers`), Portfel, Regulamin, Wyzwania, kalendarz ICS (`ustawienia_kalendarza`), usuwanie wygasłych powiadomień.
 
+**02.12.2026 – historia karnetów:** tabela `karnety_historia_zmiany` (dziennik zmian karnetów) wypełniana wyzwalaczem `karnety_historia_zmiany_trg` na `klienci."karnetyKlubowicza"` (dodanie / zmiana ważności, raty, zawieszenia, blokady / usunięcie, z autorem zmiany). RLS: odczyt tylko administrator, brak zapisu z aplikacji (zapisuje wyłącznie wyzwalacz). Błąd wyzwalacza nigdy nie blokuje zmiany karnetu. Zakładka „🎟️ Historia karnetów” w profilu klienta (`src/components/HistoriaKarnetow.tsx`, logika `src/lib/historiaKarnetow.ts`) – okresy sprzed uruchomienia dziennika odtwarzane z płatności Autopay i historii w karnetach.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
