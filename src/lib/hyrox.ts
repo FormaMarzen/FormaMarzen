@@ -235,6 +235,33 @@ export function formatCzasu(czasS: number | null): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// ---------- skład ciała (waga Garmin Index / wpisy w Garmin Connect) ----------
+export type PoleSkladu = { klucz: string; nazwa: string; jedn: string; m: number; lepiejWiecej?: boolean | null };
+export const POLA_SKLADU: PoleSkladu[] = [
+  { klucz: 'sklad_waga_kg', nazwa: 'Waga', jedn: 'kg', m: 1, lepiejWiecej: null },
+  { klucz: 'sklad_tluszcz_proc', nazwa: 'Tkanka tłuszczowa', jedn: '%', m: 1, lepiejWiecej: false },
+  { klucz: 'sklad_miesnie_kg', nazwa: 'Masa mięśni szkieletowych', jedn: 'kg', m: 1, lepiejWiecej: true },
+  { klucz: 'sklad_woda_proc', nazwa: 'Woda w organizmie', jedn: '%', m: 1, lepiejWiecej: true },
+  { klucz: 'sklad_kosci_kg', nazwa: 'Masa kostna', jedn: 'kg', m: 1, lepiejWiecej: null },
+  { klucz: 'sklad_bmi', nazwa: 'BMI', jedn: '', m: 1, lepiejWiecej: null },
+  { klucz: 'sklad_tluszcz_trzewny', nazwa: 'Tłuszcz trzewny', jedn: '', m: 0, lepiejWiecej: false },
+  { klucz: 'sklad_wiek_metaboliczny', nazwa: 'Wiek metaboliczny', jedn: 'lat', m: 0, lepiejWiecej: false },
+];
+export const czyPoleSkladu = (k: string) => k.startsWith('sklad_');
+// pomiary składu ciała (dni z wagą), od najnowszego
+export function pomiarySkladu(dni: { data: string; dane: Record<string, any> }[]): { data: string; dane: Record<string, any> }[] {
+  return dni.filter(d => typeof d.dane?.sklad_waga_kg === 'number').sort((a, b) => (a.data < b.data ? 1 : -1));
+}
+// zmiana względem pomiaru sprzed ok. 30 dni (najstarszy pomiar nie młodszy niż 30 dni, a gdy brak – najstarszy dostępny)
+export function zmianaSkladu(pomiary: { data: string; dane: Record<string, any> }[], klucz: string): number | null {
+  if (pomiary.length < 2) return null;
+  const ost = pomiary[0];
+  const granica = dodajDni(ost.data, -30);
+  const porown = pomiary.find(p => p.data <= granica) || pomiary[pomiary.length - 1];
+  const a = ost.dane?.[klucz], b = porown.dane?.[klucz];
+  return typeof a === 'number' && typeof b === 'number' && porown !== ost ? Number((a - b).toFixed(1)) : null;
+}
+
 // skąd pochodzą progi tętna (HRmax / LTHR) zapisane w profilu
 export const ZRODLA_PROGOW: Record<string, string> = {
   zegarek: 'z ustawień zegarka',

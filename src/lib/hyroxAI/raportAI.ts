@@ -5,7 +5,7 @@ import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import {
   WSKAZNIKI_DZIENNE, ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni, polaczDni, wOkresie,
   sredniaPol, formatWartosci, procentStref, procentZSekund, formatCzasu, tempoNaKm, formatGodzMin,
-  ZRODLA_PROGOW, type DzienHyrox, type SamopoczucieHyrox,
+  ZRODLA_PROGOW, POLA_SKLADU, czyPoleSkladu, pomiarySkladu, zmianaSkladu, type DzienHyrox, type SamopoczucieHyrox,
 } from '@/lib/hyrox';
 
 const n = (v: any, m = 0) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? '–' : String(Math.round(Number(v) * 10 ** m) / 10 ** m));
@@ -27,9 +27,12 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     db.from('hyrox_pliki').select('data, nazwa').eq('klient_id', klientId).gte('data', dodajDni(dzis, -14)).order('data', { ascending: false }),
     db.from('hyrox_garmin').select('ostatnie_pobranie_at, ostatni_blad').eq('klient_id', klientId).maybeSingle(),
   ]);
+  const { data: skladDni } = await db.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', klientId)
+    .gte('data', dodajDni(dzis, -90)).not('dane->sklad_waga_kg', 'is', null);
+  const sklad = pomiarySkladu((skladDni as DzienHyrox[]) || []);
 
   const wszystkie = polaczDni((dni as DzienHyrox[]) || [], (sam as SamopoczucieHyrox[]) || []);
-  const zDanymi = wszystkie.filter(d => d.data <= dzis && Object.keys(d.dane || {}).some(x => !['zones_sec', 'doms', 'rpe'].includes(x)));
+  const zDanymi = wszystkie.filter(d => d.data <= dzis && Object.keys(d.dane || {}).some(x => !['zones_sec', 'doms', 'rpe'].includes(x) && !czyPoleSkladu(x)));
   const ost = zDanymi[zDanymi.length - 1] || null;
   const srD = sredniaPol(ost ? [ost] : []);
   const srT = sredniaPol(wOkresie(wszystkie, tydz));
@@ -82,6 +85,16 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     linie.push('', '## 7. Pliki i zrzuty dodane przez zawodnika (14 dni)');
     for (const p of pliki as any[]) linie.push(`- ${p.data}: ${p.nazwa}`);
   }
+  linie.push('', '## 8. Waga i skład ciała (Garmin, 90 dni)');
+  if (sklad.length) {
+    const pola = POLA_SKLADU.filter(p => sklad.some(x => typeof x.dane[p.klucz] === 'number'));
+    linie.push(`Ostatni pomiar ${sklad[0].data}: ` + pola.filter(p => typeof sklad[0].dane[p.klucz] === 'number').map(p => {
+      const z = zmianaSkladu(sklad, p.klucz);
+      return `${p.nazwa} ${n(sklad[0].dane[p.klucz], p.m)}${p.jedn ? ` ${p.jedn}` : ''}${z !== null ? ` (${z > 0 ? '+' : ''}${z} w ok. 30 dni)` : ''}`;
+    }).join(' • '));
+    linie.push('', `| Data | ${pola.map(p => `${p.nazwa}${p.jedn ? ` (${p.jedn})` : ''}`).join(' | ')} |`, `|---|${pola.map(() => '---').join('|')}|`);
+    for (const x of sklad.slice(0, 30)) linie.push(`| ${x.data} | ${pola.map(p => n(x.dane[p.klucz], p.m)).join(' | ')} |`);
+  } else linie.push('- brak pomiarów (waga Garmin Index albo wpis wagi w Garmin Connect)');
   linie.push('', 'Szczegóły okrążeń treningu: narzędzie `szczegoly_treningu` z ID z tabeli aktywności. Świeże dane z zegarka: narzędzie `odswiez_dane_garmin`.');
   return linie.join('\n');
 }

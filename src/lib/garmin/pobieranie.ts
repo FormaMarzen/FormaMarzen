@@ -109,6 +109,40 @@ function czyBieg(typ: string, nazwa: string): boolean {
   return /running|run|treadmill|trail_running|track_running/.test(typ.toLowerCase()) || /\bbieg\b/.test(nazwa.toLowerCase());
 }
 
+// Waga i skład ciała z Garmin Connect. Zwraca mapę: dzień -> pola sklad_* (ostatni pomiar z danego dnia).
+async function pobierzSkladCiala(at: string, od: string, doD: string): Promise<Map<string, Record<string, any>>> {
+  const kg = (v: any): number | null => { const n = liczba(v); if (n === null || n <= 0) return null; return Number((n > 500 ? n / 1000 : n).toFixed(1)); };
+  const zaokr = (v: any, m = 1): number | null => { const n = liczba(v); return n === null || n <= 0 ? null : Number(n.toFixed(m)); };
+  const pomiary: any[] = [];
+  const zakres = await garminGet<any>(`/weight-service/weight/dateRange?startDate=${od}&endDate=${doD}`, at);
+  if (Array.isArray(zakres?.dateWeightList)) pomiary.push(...zakres.dateWeightList);
+  if (!pomiary.length) {
+    const dzienne = await garminGet<any>(`/weight-service/weight/range/${od}/${doD}?includeAll=true`, at);
+    for (const d of (Array.isArray(dzienne?.dailyWeightSummaries) ? dzienne.dailyWeightSummaries : [])) {
+      if (d?.latestWeight) pomiary.push({ ...d.latestWeight, calendarDate: d.latestWeight.calendarDate || d.summaryDate });
+    }
+  }
+  const wynik = new Map<string, Record<string, any>>();
+  const czasPom = (p: any) => Number(p?.timestampGMT || p?.date || 0);
+  for (const p of [...pomiary].sort((a, b) => czasPom(a) - czasPom(b))) {
+    const dzien = String(p?.calendarDate || '').slice(0, 10);
+    const waga = kg(p?.weight);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dzien) || waga === null) continue;
+    wynik.set(dzien, {
+      sklad_waga_kg: waga,
+      sklad_bmi: zaokr(p.bmi),
+      sklad_tluszcz_proc: zaokr(p.bodyFat),
+      sklad_woda_proc: zaokr(p.bodyWater),
+      sklad_miesnie_kg: kg(p.muscleMass),
+      sklad_kosci_kg: kg(p.boneMass),
+      sklad_tluszcz_trzewny: zaokr(p.visceralFat, 0),
+      sklad_wiek_metaboliczny: zaokr(p.metabolicAge, 0),
+      sklad_zrodlo: p.sourceType ? String(p.sourceType) : null,
+    });
+  }
+  return wynik;
+}
+
 export type WynikPobrania = { dni: number; aktywnosci: number; zakres: string; pierwszePobranieZakonczone: boolean };
 
 export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobrania> {
@@ -225,6 +259,18 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     if (wiersze.length) {
       const { error: e } = await db.from('hyrox_dane_dzienne').upsert(wiersze, { onConflict: 'klient_id,data' });
       if (e) throw new Error(`Błąd zapisu danych dziennych: ${e.message}`);
+    }
+
+    // 3b. waga i skład ciała (wagi Garmin Index / wpisy ręczne w Garmin Connect) – 90 dni, ostatni pomiar z dnia
+    const sklad = await pobierzSkladCiala(at, plusDni(dzis, -89), dzis);
+    if (sklad.size) {
+      const { data: istn } = await db.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', klientId).in('data', [...sklad.keys()]);
+      const mapaIstn = new Map<string, any>((istn || []).map((r: any) => [r.data, r.dane || {}]));
+      const wierszeSkladu = [...sklad.entries()].map(([d, pom]) => ({
+        klient_id: klientId, data: d, dane: { ...(mapaIstn.get(d) || wiersze.find(w => w.data === d)?.dane || {}), ...pom },
+      }));
+      const { error: e } = await db.from('hyrox_dane_dzienne').upsert(wierszeSkladu, { onConflict: 'klient_id,data' });
+      if (e) throw new Error(`Błąd zapisu składu ciała: ${e.message}`);
     }
 
     // 4. progi tętna (HRmax, LTHR) – przede wszystkim wartości ustawione w zegarku

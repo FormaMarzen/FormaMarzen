@@ -16,7 +16,7 @@ const NARZEDZIA = [
   {
     name: 'pobierz_dane_hyrox',
     title: 'Pobierz moje dane treningowe (HYROX)',
-    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
+    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, waga i skład ciała (90 dni), DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
