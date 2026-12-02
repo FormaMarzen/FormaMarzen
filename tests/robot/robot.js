@@ -798,6 +798,8 @@ async function flowHyrox(browser, shotsDir) {
     const [hh] = await rest(`hyrox_zawodnicy?select=harmonogram&klient_id=eq.${kid}`, 'get', undefined, tokA);
     record('admin', 'czynność', 'HYROX: zmiana harmonogramu pobierania', hh && hh.harmonogram === 'codziennie_0730_2100', { note: hh ? hh.harmonogram : '' });
     await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { harmonogram: 'sobota_20' }, tokA);
+    const lacznikA = await pageA.locator('[data-testid=hyrox-lacznik]').waitFor({ timeout: 10000 }).then(() => true).catch(() => false);
+    record('admin', 'czynność', 'HYROX: łącznik AI widoczny dla administratora', lacznikA, { note: '' });
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await pageA.locator('[data-testid=hyrox-plik]').setInputFiles({ name: 'makrocykl-robot.png', mimeType: 'image/png', buffer: png });
     okPlan = await pageA.locator('[data-testid=hyrox-plany]').getByText('makrocykl-robot.png').first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
@@ -912,8 +914,10 @@ async function flowHyrox(browser, shotsDir) {
   const cron = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin/pobierz`, { data: { klient_id: kid }, headers: { 'x-automaty-token': 'zly-klucz' } });
   record('gość', 'zabezpieczenie', 'HYROX: Garmin – harmonogram wymaga klucza', cron.status() === 401, { note: `status ${cron.status()}` });
   // łącznik dla trenera AI: panel w oknie zawodnika, zły klucz odrzucony, tabela kluczy niedostępna z aplikacji
-  const panelLacznika = await pageK.locator('[data-testid=hyrox-lacznik]').isVisible().catch(() => false);
-  record('klubowicz', 'czynność', 'HYROX: panel łącznika dla trenera AI', panelLacznika, { note: '' });
+  const panelLacznika = await pageK.locator('[data-testid=hyrox-lacznik]').count();
+  record('klubowicz', 'zabezpieczenie', 'HYROX: łącznik AI niewidoczny dla klubowicza', panelLacznika === 0, { note: `paneli ${panelLacznika}` });
+  const lacznikK = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/lacznik`, { data: { akcja: 'utworz', klient_id: kid }, headers: { Authorization: `Bearer ${tokK}` } });
+  record('klubowicz', 'zabezpieczenie', 'HYROX: klubowicz nie utworzy łącznika AI', [401, 403].includes(lacznikK.status()), { note: `status ${lacznikK.status()}` });
   const mcpZly = await (await lokalnie()).post(`${BASE_URL}/api/mcp/fm_${'x'.repeat(43)}`, { data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
   record('gość', 'zabezpieczenie', 'HYROX: łącznik AI odrzuca zły klucz', mcpZly.status() === 404, { note: `status ${mcpZly.status()}` });
   // szczegóły aktywności: przycisk przy każdym treningu, serwer wymaga logowania

@@ -1,7 +1,8 @@
-// HYROX – tworzenie i wyłączanie łącznika dla trenera AI (zawodnik dla siebie albo administrator).
+// HYROX – tworzenie i wyłączanie łącznika dla trenera AI (tylko administrator; klubowicz nie widzi łącznika).
 import { NextResponse } from 'next/server';
 import { supabaseSerwer, ktoWywoluje } from '@/lib/supabaseSerwer';
 import { mozeZarzadzac } from '@/lib/garmin/uprawnienia';
+import { isAdminEmail } from '@/lib/admin';
 import { nowyKlucz, odcisk } from '@/lib/hyroxAI/lacznik';
 
 export const dynamic = 'force-dynamic';
@@ -12,7 +13,7 @@ export async function POST(request: Request) {
   let cialo: Record<string, unknown> = {};
   try { cialo = await request.json(); } catch { /* puste */ }
   const klientId = Number(cialo.klient_id || 0);
-  if (!(await mozeZarzadzac(kto.email, klientId))) return NextResponse.json({ ok: false, blad: 'Brak uprawnień.' }, { status: 403 });
+  if (!isAdminEmail(kto.email) || !(await mozeZarzadzac(kto.email, klientId))) return NextResponse.json({ ok: false, blad: 'Brak uprawnień.' }, { status: 403 });
   const db = supabaseSerwer();
   if (cialo.akcja === 'utworz') {
     const klucz = nowyKlucz();
