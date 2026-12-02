@@ -749,16 +749,11 @@ export default function AnalizaFormyPage() {
         }
 
         // 2. Rozpoznanie roli użytkownika
+        // Dane zdrowotne (pomiary, badania krwi) innych klubowiczów widzi tylko administrator.
+        // Trener na tej stronie widzi wyłącznie swoje dane – tak jak klubowicz (decyzja właściciela 01.12 / 02.12).
         let currentRole: 'admin' | 'trener' | 'klubowicz' = 'klubowicz';
         if (cleanEmail === 'maciejklaput@gmail.com' || cleanEmail === 'maciejklaput@icloud.com') {
           currentRole = 'admin';
-        } else {
-          const { data: trenerData } = await supabase
-            .from('trenerzy')
-            .select('id')
-            .ilike('email', cleanEmail)
-            .maybeSingle();
-          if (trenerData) currentRole = 'trener';
         }
 
         if (isMounted) setAppRole(currentRole);
@@ -769,14 +764,15 @@ export default function AnalizaFormyPage() {
           fetchMeasurements(targetId || 0, cleanEmail),
           fetchBadaniaKrwi(targetId, cleanEmail),
           fetchRedukcjaData(myClientProfile ? [myClientProfile] : []),
-          (currentRole === 'admin' || currentRole === 'trener') ? checkAdminPendingBloodTests() : Promise.resolve()
+          currentRole === 'admin' ? checkAdminPendingBloodTests() : Promise.resolve()
         ]);
 
         // Wyłączamy spinner główny natychmiast po załadowaniu danych domyślnych
         if (isMounted) setIsLoading(false);
 
         // 4. Asynchroniczne załadowanie pełnej listy klientów w tle (nie blokuje interfejsu)
-        fetchAllFromSupabase('klienci', '*', 'Nazwisko', true, 5).then((allClients) => {
+        // pełne profile tylko dla administratora; pozostali – tylko imię, nazwisko i zdjęcie (np. ranking redukcji)
+        fetchAllFromSupabase('klienci', currentRole === 'admin' ? '*' : 'id, "Imię", "Nazwisko", "E-mail", "avatarUrl"', 'Nazwisko', true, 5).then((allClients) => {
           if (isMounted && allClients && allClients.length > 0) {
             const typedClients = allClients as Klient[];
             setKlienci(typedClients);

@@ -692,6 +692,63 @@ async function flowRegistrationReferral(browser, shotsDir) {
   await rest(`klienci?id=eq.${amb.id}`, 'patch', { rabat: amb.rabat, discount: amb.discount });
 }
 
+// DANE ZDROWOTNE: każdy widzi tylko swoje, administrator – wszystko, gość – nic
+async function flowHealthData(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id,"E-mail"&"Nazwisko"=eq.Przykładowa`);
+  const dzis = new Date().toISOString().slice(0, 10);
+  const doSprzatania = [];
+  // klubowicz dodaje swój pomiar
+  const wlasny = await rest('analiza_formy', 'post', { klient_id: kid, email_klienta: ACCOUNTS.klubowicz.email, data_pomiaru: dzis, waga: 77.7, notatki_klubowicza: 'robot' }, tokK);
+  const okWlasny = Array.isArray(wlasny) && wlasny.length === 1;
+  if (okWlasny) doSprzatania.push(['analiza_formy', wlasny[0].id]);
+  record('klubowicz', 'czynność', 'analiza formy: dodanie swojego pomiaru', okWlasny, { note: okWlasny ? '' : JSON.stringify(wlasny).slice(0, 120) });
+  // klubowicz próbuje dodać pomiar komuś innemu
+  if (anna) {
+    const cudzy = await rest('analiza_formy', 'post', { klient_id: anna.id, email_klienta: anna['E-mail'], data_pomiaru: dzis, waga: 55.5 }, tokK);
+    const zablok = !(Array.isArray(cudzy) && cudzy.length);
+    if (!zablok) doSprzatania.push(['analiza_formy', cudzy[0].id]);
+    record('klubowicz', 'zabezpieczenie', 'analiza formy: pomiar dla innej osoby zablokowany', zablok, { note: zablok ? '' : 'BAZA POZWOLIŁA' });
+    // administrator dodaje pomiar i badanie Annie
+    const adm = await rest('analiza_formy', 'post', { klient_id: anna.id, email_klienta: anna['E-mail'], data_pomiaru: dzis, waga: 55.5, uwagi_trenera: 'robot' }, tokA);
+    const okAdm = Array.isArray(adm) && adm.length === 1;
+    if (okAdm) doSprzatania.push(['analiza_formy', adm[0].id]);
+    const krew = await rest('klub_badania_krwi', 'post', { klient_id: String(anna.id), email_klienta: anna['E-mail'], data_badania: dzis }, tokA);
+    if (Array.isArray(krew) && krew[0]) doSprzatania.push(['klub_badania_krwi', krew[0].id]);
+    record('admin', 'czynność', 'analiza formy: administrator dodaje pomiar i badanie klubowiczowi', okAdm && Array.isArray(krew) && krew.length === 1, { note: '' });
+    // kto widzi dane Anny
+    for (const [kto, tok] of [['klubowicz', tokK], ['trener', tokT], ['gość', undefined]]) {
+      const p = await rest(`analiza_formy?select=id&klient_id=eq.${anna.id}`, 'get', undefined, tok);
+      const b = await rest(`klub_badania_krwi?select=id&klient_id=eq.${anna.id}`, 'get', undefined, tok);
+      const nieWidzi = Array.isArray(p) && p.length === 0 && Array.isArray(b) && b.length === 0;
+      record(kto, 'zabezpieczenie', 'dane zdrowotne innej osoby niewidoczne', nieWidzi, { note: nieWidzi ? '' : `pomiary ${p && p.length}, badania ${b && b.length}` });
+    }
+    const pa = await rest(`analiza_formy?select=id&klient_id=eq.${anna.id}`, 'get', undefined, tokA);
+    record('admin', 'czynność', 'dane zdrowotne: administrator widzi pomiary klubowiczów', Array.isArray(pa) && pa.length >= 1, { note: '' });
+  }
+  // klubowicz widzi swój pomiar na stronie
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const page = await ctx.newPage();
+  const sink = []; attachCollectors(page, sink);
+  let widac = false;
+  try {
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/analiza-formy');
+    await waitForApp(page);
+    widac = await page.getByText('77.7', { exact: false }).first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_analiza_formy_pomiar.png') }).catch(() => {});
+  } catch (e) { sink.push(e.message.slice(0, 120)); }
+  await ctx.close();
+  record('klubowicz', 'czynność', 'analiza formy: widzi swój pomiar', widac && sink.length === 0, { note: widac ? sink.slice(0, 2).join(' | ') : `nie widać pomiaru ${sink.slice(0, 2).join(' | ')}` });
+  // gość nie może nic zapisać w klub_wlasne_badania
+  const gosc = await rest('klub_wlasne_badania', 'post', { klient_id: String(kid), email_klienta: ACCOUNTS.klubowicz.email, dane_tabel: [] });
+  const goscZabl = !(Array.isArray(gosc) && gosc.length);
+  if (!goscZabl) doSprzatania.push(['klub_wlasne_badania', gosc[0].id]);
+  record('gość', 'zabezpieczenie', 'klub_wlasne_badania: zapis zablokowany', goscZabl, { note: goscZabl ? '' : 'BAZA POZWOLIŁA' });
+  for (const [t, id] of doSprzatania) await rest(`${t}?id=eq.${id}`, 'delete', undefined, tokA);
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
@@ -728,6 +785,7 @@ async function flowRegistrationReferral(browser, shotsDir) {
   if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
   await flowRegistration(browser, shotsDir);
   await flowRegistrationReferral(browser, shotsDir);
+  await flowHealthData(browser, shotsDir);
   await securityProbes();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));

@@ -141,6 +141,8 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 
 **02.12.2026 – rejestracja przez funkcje w bazie (punkt B):** strony `/rejestracja`, `/rejestracja-karnet`, `/rejestracja-ogolna` nie czytają już tabeli `klienci` jako gość: sprawdzenie e-maila – `czy_konto_istnieje(e-mail)`, kod polecający – `znajdz_ambasadora(kod)` (tylko id, imię, nazwisko, kod), rabat ambasadora – `nagrodz_ambasadora(id)` (tylko dla rzeczywiście poleconego klubowicza; ta sama logika 10/25/35/50%). Pozostałe zapisy przy rejestracji robi już zalogowany nowy klubowicz (rejestracja bez e-maila potwierdzającego daje od razu sesję) – przy RLS na `klienci`/`transakcje`/`referrals`/`zapisy_zajec` wystarczą zasady „swój wiersz”. Do zrobienia przy RLS `klienci`: `/karnet` – obsługa polecenia przy pierwszym zakupie (zapis do `referrals`, odczyt profilu ambasadora).
 
+**02.12.2026 – dane zdrowotne:** `analiza_formy`, `klub_badania_krwi`, `klub_wlasne_badania` – administrator wszystko, klubowicz i trener tylko swoje wpisy (numer klubowicza albo e-mail; funkcje `moje_id_klienta()`, `czy_moj_wpis()`), gość nic. Decyzja właściciela 02.12: trener w „Analizie formy” widzi tylko swoje dane (jak klubowicz). Strona `/analiza-formy` pobiera pełne profile klubowiczów tylko dla administratora (pozostali – imię, nazwisko, zdjęcie do rankingu redukcji).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
