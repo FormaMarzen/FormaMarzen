@@ -7,6 +7,9 @@ import { authFetch } from '@/lib/authFetch';
 import { formatCzasu } from '@/lib/hyrox';
 import type { SzczegolyAktywnosci as Dane } from '@/lib/garmin/szczegoly';
 
+// biegi i chodzenie: tempo min/km; rower, wiosłowanie, inne: prędkość km/h (tak samo jak na serwerze)
+const czyTempo = (typ: string) => /run|walk|hik|treadmill/i.test(typ || '');
+
 const KOLORY_STREF = ['#94a3b8', '#38bdf8', '#22c55e', '#f59e0b', '#e11d48'];
 const tempoTxt = (s: number | null) => (s ? `${Math.floor(s / 60)}:${String(Math.min(59, Math.round(s % 60))).padStart(2, '0')}` : '–');
 
@@ -99,7 +102,9 @@ export default function SzczegolyAktywnosci({ klientId, zrodloId, onZamknij }: {
     const progi = dane?.strefy.filter(z => z.strefa >= 2 && z.od_bpm).map(z => ({ od: z.od_bpm as number, kolor: KOLORY_STREF[z.strefa - 1] }));
     return [
       { tytul: 'Tętno', wartosci: s.tetno, kolor: '#e11d48', jedn: 'bpm', progi },
-      { tytul: 'Tempo', wartosci: s.tempo.map(v => (v && v < 1200 ? v : null)), kolor: '#0369a1', jedn: '/km', format: tempoTxt, odwroc: true },
+      czyTempo(dane?.typ || '')
+        ? { tytul: 'Tempo', wartosci: s.tempo.map(v => (v && v < 1200 ? v : null)), kolor: '#0369a1', jedn: '/km', format: tempoTxt, odwroc: true }
+        : { tytul: 'Prędkość', wartosci: (s.predkosc || []).map(v => (v && v > 0 ? v : null)), kolor: '#0369a1', jedn: 'km/h', format: (v: number) => v.toFixed(1).replace('.', ',') },
       { tytul: 'Wysokość', wartosci: s.wysokosc, kolor: '#65a30d', jedn: 'm' },
       { tytul: 'Kadencja', wartosci: s.kadencja, kolor: '#7c3aed', jedn: 'kr/min' },
       { tytul: 'Moc', wartosci: s.moc, kolor: '#d97706', jedn: 'W' },
@@ -109,7 +114,7 @@ export default function SzczegolyAktywnosci({ klientId, zrodloId, onZamknij }: {
   const sumaStref = dane?.strefy.reduce((a, z) => a + z.czas_s, 0) || 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/60 flex items-start justify-center p-2 sm:p-6 overflow-y-auto" onClick={onZamknij} data-testid="hyrox-szczegoly">
+    <div className="fixed inset-0 z-[150] bg-slate-950/60 flex items-start justify-center p-2 sm:p-6 overflow-y-auto" onClick={onZamknij} data-testid="hyrox-szczegoly">
       <div className="bg-slate-50 rounded-2xl shadow-xl w-full max-w-4xl p-4 space-y-4" onClick={e => e.stopPropagation()}>
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -157,7 +162,7 @@ export default function SzczegolyAktywnosci({ klientId, zrodloId, onZamknij }: {
             <table className="w-full text-xs min-w-[620px]" data-testid="hyrox-szczegoly-okrazenia">
               <thead>
                 <tr className="text-[10px] uppercase tracking-wider text-slate-500 text-left border-b border-slate-200">
-                  <th className="py-2 px-3">#</th><th className="py-2 px-3">Dystans</th><th className="py-2 px-3">Czas</th><th className="py-2 px-3">Tempo</th>
+                  <th className="py-2 px-3">#</th><th className="py-2 px-3">Dystans</th><th className="py-2 px-3">Czas</th><th className="py-2 px-3">{czyTempo(dane.typ) ? 'Tempo' : 'Prędkość'}</th>
                   <th className="py-2 px-3">Tętno śr / max</th><th className="py-2 px-3">Podejście</th><th className="py-2 px-3">Kadencja</th><th className="py-2 px-3">Moc</th><th className="py-2 px-3">kcal</th>
                 </tr>
               </thead>
@@ -167,7 +172,9 @@ export default function SzczegolyAktywnosci({ klientId, zrodloId, onZamknij }: {
                     <td className="py-1.5 px-3 font-bold">{l.nr}</td>
                     <td className="py-1.5 px-3 font-mono">{l.dystans_m ? `${(l.dystans_m / 1000).toFixed(2).replace('.', ',')} km` : '–'}</td>
                     <td className="py-1.5 px-3 font-mono">{formatCzasu(l.czas_s)}</td>
-                    <td className="py-1.5 px-3 font-mono">{l.tempo_s_km && l.tempo_s_km < 1200 ? `${tempoTxt(l.tempo_s_km)} /km` : '–'}</td>
+                    <td className="py-1.5 px-3 font-mono">{czyTempo(dane.typ)
+                      ? (l.tempo_s_km && l.tempo_s_km < 1200 ? `${tempoTxt(l.tempo_s_km)} /km` : '–')
+                      : (l.predkosc_kmh ? `${String(l.predkosc_kmh).replace('.', ',')} km/h` : '–')}</td>
                     <td className="py-1.5 px-3 font-mono">{l.tetno_sr ?? '–'} / {l.tetno_max ?? '–'}</td>
                     <td className="py-1.5 px-3 font-mono">{l.przewyzszenie_m != null ? `${l.przewyzszenie_m} m` : '–'}</td>
                     <td className="py-1.5 px-3 font-mono">{l.kadencja ?? '–'}</td>

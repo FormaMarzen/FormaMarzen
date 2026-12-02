@@ -8,6 +8,7 @@ import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
 
 const MAKS_DNI_NA_RAZ = 10;
 const MAKS_ODCINKOW_NA_RAZ = 15;
+const MAKS_STREF_NA_RAZ = 20;
 
 function dataWarszawa(d: Date = new Date()): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -321,7 +322,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     const daneZapisanych = new Map<string, any>((zapisane || []).map((r: any) => [r.zrodlo_id, r.dane || {}]));
     const odcinkiZapisanych = new Map<string, any[]>((zapisane || []).map((r: any) => [r.zrodlo_id, Array.isArray(r.odcinki) ? r.odcinki : []]));
     const start14 = plusDni(dzis, -13);
-    let pobranoOdcinkow = 0;
+    let pobranoOdcinkow = 0, pobranoStref = 0;
     const doZapisu: any[] = [];
     for (const a of aktywnosci) {
       const id = String(a.activityId || '');
@@ -348,10 +349,23 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
         const { ef, dryf } = czyBieg(typ, nazwa) ? efIDryf(okr, dyst, czas, srHr) : { ef: null, dryf: null };
         dane = { ...dane, zones_sec: zones, zones_przyblizone: false, progi: podpis, ef, dryf_proc: dryf };
         if (okr.length) doZapisu.push({ id, odcinki: okr });
-      } else if ((!Array.isArray(dane.zones_sec) || dane.progi !== podpis) && srHr && srHr > 60 && czas > 0) {
+      } else if (!dane.zones_garmin && (!Array.isArray(dane.zones_sec) || dane.progi !== podpis) && srHr && srHr > 60 && czas > 0) {
         // brak stref albo zmieniły się progi tętna -> przeliczenie z zapisanych okrążeń (lub średniego tętna)
         const { zones, przyblizone } = strefyZOkrazen(odcinkiZapisanych.get(id) || [], srHr, czas, progi);
         dane = { ...dane, zones_sec: zones, zones_przyblizone: przyblizone, progi: podpis };
+      }
+      // czas w strefach dokładnie jak w Garmin Connect (strefy właściwe dla sportu: bieg, rower…)
+      if (!dane.zones_garmin && srHr && pobranoStref < MAKS_STREF_NA_RAZ) {
+        pobranoStref++;
+        const zg = await garminGet<any[]>(`/activity-service/activity/${id}/hrTimeInZones`, at);
+        const z: number[] = [0, 0, 0, 0, 0];
+        for (const x of (Array.isArray(zg) ? zg : [])) {
+          const nr = Number(x?.zoneNumber), sek = Math.round(Number(x?.secsInZone) || 0);
+          if (nr >= 1 && nr <= 5) z[nr - 1] += sek;
+        }
+        if (z.reduce((a, b) => a + b, 0) > 0) {
+          dane = { ...dane, zones_sec: z, zones_przyblizone: false, zones_garmin: true };
+        }
       }
       const odcinki = doZapisu.find(x => x.id === id)?.odcinki;
       const wpis: Record<string, any> = {

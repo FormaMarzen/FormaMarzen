@@ -9,8 +9,8 @@ import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
 const MAKS_PUNKTOW = 600;
 
 export type PozycjaPodsumowania = { etykieta: string; wartosc: string };
-export type SeriaAktywnosci = { t: number[]; tetno: (number | null)[]; tempo: (number | null)[]; wysokosc: (number | null)[]; kadencja: (number | null)[]; moc: (number | null)[]; dystans: (number | null)[] };
-export type OkrazenieAktywnosci = { nr: number; dystans_m: number | null; czas_s: number | null; tetno_sr: number | null; tetno_max: number | null; tempo_s_km: number | null; przewyzszenie_m: number | null; kadencja: number | null; moc: number | null; kcal: number | null };
+export type SeriaAktywnosci = { t: number[]; tetno: (number | null)[]; tempo: (number | null)[]; predkosc: (number | null)[]; wysokosc: (number | null)[]; kadencja: (number | null)[]; moc: (number | null)[]; dystans: (number | null)[] };
+export type OkrazenieAktywnosci = { nr: number; dystans_m: number | null; czas_s: number | null; tetno_sr: number | null; tetno_max: number | null; tempo_s_km: number | null; predkosc_kmh: number | null; przewyzszenie_m: number | null; kadencja: number | null; moc: number | null; kcal: number | null };
 export type SeriaSilowa = { nr: number; cwiczenie: string; powtorzenia: number | null; ciezar_kg: number | null; czas_s: number | null };
 export type SzczegolyAktywnosci = {
   zrodlo: 'garmin' | 'baza';
@@ -33,6 +33,27 @@ const czas = (s: number | null): string => {
 const tempoZPredkosci = (mps: number | null): number | null => (mps && mps > 0.3 ? Math.round(1000 / mps) : null);
 const tempoTxt = (sKm: number | null) => (sKm ? `${Math.floor(sKm / 60)}:${String(Math.round(sKm % 60) === 60 ? 59 : Math.round(sKm % 60)).padStart(2, '0')} /km` : '–');
 const plDzies = (n: number, m = 1) => n.toFixed(m).replace('.', ',');
+const kmh = (mps: number | null) => (mps && mps > 0 ? `${plDzies(mps * 3.6)} km/h` : '–');
+// biegi i chodzenie: tempo min/km; rower, wiosłowanie, inne: prędkość km/h
+export const czyTempo = (typ: string) => /run|walk|hik|treadmill/i.test(typ || '');
+
+// oceny efektu treningowego Garmina po polsku
+const OCENY: Record<string, string> = {
+  NO_BENEFIT: 'brak efektu', RECOVERY: 'regeneracja', MINOR_AEROBIC_BENEFIT: 'niewielki efekt tlenowy',
+  MAINTAINING_AEROBIC_BASE: 'utrzymanie bazy tlenowej', MAINTAINING_AEROBIC_FITNESS: 'utrzymanie formy tlenowej',
+  IMPROVING_AEROBIC_BASE: 'poprawa bazy tlenowej', IMPROVING_AEROBIC_FITNESS: 'poprawa formy tlenowej',
+  HIGHLY_IMPROVING_AEROBIC_BASE: 'wyraźna poprawa bazy tlenowej', HIGHLY_IMPROVING_AEROBIC_FITNESS: 'wyraźna poprawa formy tlenowej',
+  IMPROVING_LACTATE_THRESHOLD: 'poprawa progu mleczanowego', HIGHLY_IMPROVING_LACTATE_THRESHOLD: 'wyraźna poprawa progu mleczanowego',
+  IMPROVING_VO2_MAX: 'poprawa VO2max', HIGHLY_IMPROVING_VO2_MAX: 'wyraźna poprawa VO2max',
+  MINOR_ANAEROBIC_BENEFIT: 'niewielki efekt beztlenowy', MAINTAINING_ANAEROBIC_FITNESS: 'utrzymanie formy beztlenowej',
+  IMPROVING_ANAEROBIC_CAPACITY: 'poprawa wydolności beztlenowej', HIGHLY_IMPROVING_ANAEROBIC_CAPACITY: 'wyraźna poprawa wydolności beztlenowej',
+  IMPROVING_ANAEROBIC_CAPACITY_AND_POWER: 'poprawa mocy i wydolności beztlenowej', OVERREACHING: 'przeciążenie',
+};
+const ocena = (v: any): string | null => {
+  if (!v) return null;
+  const k = String(v).toUpperCase().replace(/_\d+$/, '');
+  return OCENY[k] || k.replace(/_/g, ' ').toLowerCase();
+};
 
 // pola podsumowania Garmina -> etykieta i sposób wyświetlenia
 const POLA: Array<[string, string, (v: number) => string]> = [
@@ -40,9 +61,6 @@ const POLA: Array<[string, string, (v: number) => string]> = [
   ['duration', 'Czas całkowity', v => czas(v)],
   ['movingDuration', 'Czas w ruchu', v => czas(v)],
   ['elapsedDuration', 'Czas od startu do końca', v => czas(v)],
-  ['averageSpeed', 'Tempo średnie', v => tempoTxt(tempoZPredkosci(v))],
-  ['averageMovingSpeed', 'Tempo średnie w ruchu', v => tempoTxt(tempoZPredkosci(v))],
-  ['maxSpeed', 'Tempo najszybsze', v => tempoTxt(tempoZPredkosci(v))],
   ['averageHR', 'Tętno średnie', v => `${Math.round(v)} bpm`],
   ['maxHR', 'Tętno maksymalne', v => `${Math.round(v)} bpm`],
   ['minHR', 'Tętno minimalne', v => `${Math.round(v)} bpm`],
@@ -77,15 +95,21 @@ const POLA: Array<[string, string, (v: number) => string]> = [
   ['totalExerciseReps', 'Powtórzenia łącznie', v => `${Math.round(v)}`],
 ];
 
-function podsumowanieZ(s: any): PozycjaPodsumowania[] {
+function podsumowanieZ(s: any, typ = ''): PozycjaPodsumowania[] {
   const wynik: PozycjaPodsumowania[] = [];
-  for (const [klucz, etykieta, f] of POLA) {
+  const predkosci: Array<[string, string, (v: number) => string]> = czyTempo(typ)
+    ? [['averageSpeed', 'Tempo średnie', v => tempoTxt(tempoZPredkosci(v))], ['averageMovingSpeed', 'Tempo średnie w ruchu', v => tempoTxt(tempoZPredkosci(v))], ['maxSpeed', 'Tempo najszybsze', v => tempoTxt(tempoZPredkosci(v))]]
+    : [['averageSpeed', 'Prędkość średnia', v => kmh(v)], ['averageMovingSpeed', 'Prędkość średnia w ruchu', v => kmh(v)], ['maxSpeed', 'Prędkość maksymalna', v => kmh(v)]];
+  const pola = [...POLA.slice(0, 4), ...predkosci, ...POLA.slice(4)];
+  for (const [klucz, etykieta, f] of pola) {
     const v = liczba(s?.[klucz]);
     if (v === null || (v === 0 && !['differenceBodyBattery'].includes(klucz))) continue;
     if (klucz === 'distance' && v < 50) continue;
     wynik.push({ etykieta, wartosc: f(v) });
   }
-  if (s?.aerobicTrainingEffectMessage) wynik.push({ etykieta: 'Ocena efektu (Garmin)', wartosc: String(s.aerobicTrainingEffectMessage).replace(/_\d+$/, '').replace(/_/g, ' ').toLowerCase() });
+  const oT = ocena(s?.aerobicTrainingEffectMessage), oB = ocena(s?.anaerobicTrainingEffectMessage);
+  if (oT) wynik.push({ etykieta: 'Ocena efektu tlenowego (Garmin)', wartosc: oT });
+  if (oB && oB !== 'brak efektu') wynik.push({ etykieta: 'Ocena efektu beztlenowego (Garmin)', wartosc: oB });
   return wynik;
 }
 
@@ -94,12 +118,24 @@ function seriaZ(det: any): SeriaAktywnosci | null {
   const opisy: any[] = Array.isArray(det?.metricDescriptors) ? det.metricDescriptors : [];
   const wiersze: any[] = Array.isArray(det?.activityDetailMetrics) ? det.activityDetailMetrics : [];
   if (!opisy.length || !wiersze.length) return null;
-  const idx = (...klucze: string[]) => { for (const k of klucze) { const o = opisy.find(x => x?.key === k); if (o) return Number(o.metricsIndex); } return -1; };
+  // spośród kluczy wybieramy ten, który ma najwięcej wartości (np. rower: kadencja rowerowa zamiast biegowej)
+  const idx = (...klucze: string[]) => {
+    let naj = -1, ile = 0;
+    for (const k of klucze) {
+      const o = opisy.find(x => x?.key === k);
+      if (!o) continue;
+      const i = Number(o.metricsIndex);
+      let n = 0;
+      for (let r = 0; r < wiersze.length; r += Math.max(1, Math.floor(wiersze.length / 200))) { const v = Number(wiersze[r]?.metrics?.[i]); if (Number.isFinite(v) && v > 0) n++; }
+      if (naj < 0 || n > ile) { naj = i; ile = n; }
+    }
+    return naj;
+  };
   const iT = idx('sumElapsedDuration', 'sumDuration'), iTs = idx('directTimestamp');
   const iHr = idx('directHeartRate'), iV = idx('directSpeed', 'directEnhancedSpeed'), iEl = idx('directElevation', 'directEnhancedElevation');
   const iKad = idx('directRunCadence', 'directDoubleCadence', 'directBikeCadence'), iMoc = idx('directPower'), iDyst = idx('sumDistance');
   const krok = Math.max(1, Math.ceil(wiersze.length / MAKS_PUNKTOW));
-  const s: SeriaAktywnosci = { t: [], tetno: [], tempo: [], wysokosc: [], kadencja: [], moc: [], dystans: [] };
+  const s: SeriaAktywnosci = { t: [], tetno: [], tempo: [], predkosc: [], wysokosc: [], kadencja: [], moc: [], dystans: [] };
   const ts0 = iTs >= 0 ? liczba(wiersze[0]?.metrics?.[iTs]) : null;
   const pole = (m: any[], i: number) => (i >= 0 ? liczba(m[i]) : null);
   for (let k = 0; k < wiersze.length; k += krok) {
@@ -110,6 +146,7 @@ function seriaZ(det: any): SeriaAktywnosci | null {
     s.t.push(Math.round(t));
     s.tetno.push(zaokr(pole(m, iHr)));
     s.tempo.push(tempoZPredkosci(pole(m, iV)));
+    { const v = pole(m, iV); s.predkosc.push(v !== null && v >= 0 ? Number((v * 3.6).toFixed(1)) : null); }
     s.wysokosc.push(zaokr(pole(m, iEl), 1));
     s.kadencja.push(zaokr(pole(m, iKad)));
     s.moc.push(zaokr(pole(m, iMoc)));
@@ -125,6 +162,7 @@ function okrazeniaZ(odc: any): OkrazenieAktywnosci[] {
     dystans_m: zaokr(l.distance), czas_s: zaokr(l.duration),
     tetno_sr: zaokr(l.averageHR), tetno_max: zaokr(l.maxHR),
     tempo_s_km: tempoZPredkosci(liczba(l.averageSpeed)),
+    predkosc_kmh: liczba(l.averageSpeed) ? Number((Number(l.averageSpeed) * 3.6).toFixed(1)) : null,
     przewyzszenie_m: zaokr(l.elevationGain), kadencja: zaokr(l.averageRunCadence ?? l.averageBikeCadence),
     moc: zaokr(l.averagePower), kcal: zaokr(l.calories),
   }));
@@ -145,11 +183,11 @@ function serieSiloweZ(ex: any): SeriaSilowa[] {
 
 // Dane zapisane w bazie (gdy Garmin nie jest połączony albo nie odpowiada)
 function zBazy(a: any, uwaga: string): SzczegolyAktywnosci {
-  const podsumowanie = podsumowanieZ({ distance: a.dystans_m, duration: a.czas_s, averageHR: a.tetno_sr, maxHR: a.tetno_max, calories: a.kalorie, activityTrainingLoad: a.dane?.training_load });
+  const podsumowanie = podsumowanieZ({ distance: a.dystans_m, duration: a.czas_s, averageHR: a.tetno_sr, maxHR: a.tetno_max, calories: a.kalorie, activityTrainingLoad: a.dane?.training_load }, a.typ || '');
   const okr: any[] = Array.isArray(a.odcinki) ? a.odcinki : [];
   return {
     zrodlo: 'baza', uwaga, nazwa: a.nazwa || 'Trening', typ: a.typ || '', start: a.start_at, opis: null, podsumowanie, seria: null,
-    okrazenia: okr.map((l: any) => ({ nr: l.nr, dystans_m: l.d || null, czas_s: l.t || null, tetno_sr: l.hr ?? null, tetno_max: null, tempo_s_km: l.d > 50 && l.t > 0 ? Math.round(l.t / (l.d / 1000)) : null, przewyzszenie_m: null, kadencja: null, moc: null, kcal: null })),
+    okrazenia: okr.map((l: any) => ({ nr: l.nr, dystans_m: l.d || null, czas_s: l.t || null, tetno_sr: l.hr ?? null, tetno_max: null, tempo_s_km: l.d > 50 && l.t > 0 ? Math.round(l.t / (l.d / 1000)) : null, predkosc_kmh: l.d > 50 && l.t > 0 ? Number(((l.d / l.t) * 3.6).toFixed(1)) : null, przewyzszenie_m: null, kadencja: null, moc: null, kcal: null })),
     strefy: Array.isArray(a.dane?.zones_sec) ? a.dane.zones_sec.map((s: number, i: number) => ({ strefa: i + 1, od_bpm: null, czas_s: Number(s) || 0 })) : [],
     serie_silowe: [],
   };
@@ -183,7 +221,7 @@ export async function szczegolyAktywnosci(klientId: number, zrodloId: string): P
       typ: String(glowne.activityTypeDTO?.typeKey || a.typ || ''),
       start: a.start_at,
       opis: glowne.description ? String(glowne.description) : null,
-      podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }),
+      podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }, String(glowne.activityTypeDTO?.typeKey || a.typ || '')),
       seria: seriaZ(det),
       okrazenia: okrazeniaZ(odc),
       strefy: (Array.isArray(strefy) ? strefy : []).map((z: any) => ({ strefa: Number(z.zoneNumber), od_bpm: zaokr(z.zoneLowBoundary), czas_s: Math.round(Number(z.secsInZone) || 0) }))
