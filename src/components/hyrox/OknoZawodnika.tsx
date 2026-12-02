@@ -1,0 +1,386 @@
+"use client";
+/* eslint-disable @typescript-eslint/no-explicit-any -- dane z zegarka to dowolny JSON z bazy */
+
+// HYROX – okno jednego zawodnika (widok administratora i samego zawodnika)
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  WSKAZNIKI_DZIENNE, LEGENDA_DZIENNA, LEGENDA_MODEL,
+  ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni,
+  polaczDni, wOkresie, sredniaPol, formatWartosci, zmiana,
+  procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu,
+  type DzienHyrox, type SamopoczucieHyrox, type AktywnoscHyrox, type PozycjaLegendy,
+} from '@/lib/hyrox';
+
+type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
+type Plan = { id: number; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
+
+const BUCKET = 'hyrox-plany';
+
+function Karta({ tytul, wartosc, dopisek, linia2, kolor }: { tytul: string; wartosc: string; dopisek?: string | null; linia2?: React.ReactNode; kolor?: string }) {
+  return (
+    <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-1.5" data-testid="hyrox-karta">
+      <div className="text-[11px] font-black uppercase tracking-wider text-slate-500">{tytul}</div>
+      <div className={`text-2xl font-black ${kolor || 'text-sky-950'}`}>
+        {wartosc}{dopisek && <span className="text-xs font-bold text-slate-400 ml-1">{dopisek}</span>}
+      </div>
+      {linia2 && <div className="text-[11px] text-slate-500 leading-snug">{linia2}</div>}
+    </div>
+  );
+}
+
+function SekcjaLegendy({ tytul, pozycje }: { tytul: string; pozycje: PozycjaLegendy[] }) {
+  return (
+    <div className="space-y-3">
+      <div className="inline-block text-[11px] font-black uppercase tracking-wider text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-1">{tytul}</div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {pozycje.map(p => (
+          <div key={p.skrot} className="border border-slate-200 rounded-2xl p-4 space-y-2 bg-white">
+            <div className="flex items-start justify-between gap-2 flex-wrap">
+              <span className="bg-amber-400 text-slate-950 text-[11px] font-black px-2 py-0.5 rounded-lg">{p.skrot}</span>
+              <span className="text-xs font-black text-slate-800 text-right">{p.tytul}</span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">{p.opis}</p>
+            <p className="text-[11px] text-emerald-900 bg-emerald-50 border-l-4 border-emerald-400 rounded px-3 py-2"><strong>Norma / Cel:</strong> {p.norma}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Legenda({ onZamknij }: { onZamknij: () => void }) {
+  return (
+    <div className="fixed inset-0 bg-slate-950/60 z-[70] flex items-center justify-center p-3 backdrop-blur-sm" onClick={onZamknij}>
+      <div className="bg-slate-50 rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl" onClick={e => e.stopPropagation()} data-testid="hyrox-legenda">
+        <div className="p-5 border-b border-slate-200 flex items-start justify-between gap-3">
+          <div>
+            <div className="text-[11px] font-black uppercase tracking-wider text-amber-600">Przewodnik po danych z zegarka</div>
+            <h3 className="text-lg font-black text-slate-900">Legenda wskaźników fizjologicznych i telemetrii</h3>
+          </div>
+          <button onClick={onZamknij} className="w-9 h-9 rounded-full bg-white border border-slate-200 font-black cursor-pointer">✕</button>
+        </div>
+        <div className="p-5 space-y-6 overflow-y-auto">
+          <SekcjaLegendy tytul="A. Model obciążeń i wydolność (baza 100 dni)" pozycje={LEGENDA_MODEL} />
+          <SekcjaLegendy tytul="B. Telemetria dzienna i regeneracja" pozycje={LEGENDA_DZIENNA} />
+        </div>
+        <div className="p-4 border-t border-slate-200 flex justify-end">
+          <button onClick={onZamknij} className="bg-amber-400 hover:bg-amber-500 text-slate-950 font-black text-xs px-5 py-2.5 rounded-xl cursor-pointer">Zamknij legendę</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supabase: SupabaseClient; zawodnik: Zawodnik; czyAdmin: boolean }) {
+  const [dni, setDni] = useState<DzienHyrox[]>([]);
+  const [samopoczucie, setSamopoczucie] = useState<SamopoczucieHyrox[]>([]);
+  const [aktywnosci, setAktywnosci] = useState<AktywnoscHyrox[]>([]);
+  const [profil, setProfil] = useState<{ dane: Record<string, any>; pobrano_at: string } | null>(null);
+  const [plany, setPlany] = useState<Plan[]>([]);
+  const [ladowanie, setLadowanie] = useState(true);
+  const [pokazLegende, setPokazLegende] = useState(false);
+  const [wysylanie, setWysylanie] = useState(false);
+  const [opisPlanu, setOpisPlanu] = useState('');
+  const [formData, setFormData] = useState(dzisWarszawa());
+  const [formDoms, setFormDoms] = useState(3);
+  const [formRpe, setFormRpe] = useState(5);
+  const [formNotatka, setFormNotatka] = useState('');
+  const [komunikat, setKomunikat] = useState<string | null>(null);
+
+  const tydzien = useMemo(() => ostatniTydzien(), []);
+  const miesiac = useMemo(() => ostatnie30Dni(), []);
+
+  const wczytajPlany = useCallback(async () => {
+    const { data } = await supabase.from('hyrox_plany').select('id, nazwa, sciezka, typ_pliku, opis, created_at')
+      .eq('klient_id', zawodnik.id).order('created_at', { ascending: false });
+    const lista = (data as Plan[]) || [];
+    const zLinkami = await Promise.all(lista.map(async p => {
+      const { data: link } = await supabase.storage.from(BUCKET).createSignedUrl(p.sciezka, 3600);
+      return { ...p, url: link?.signedUrl || null };
+    }));
+    setPlany(zLinkami);
+  }, [supabase, zawodnik.id]);
+
+  const wczytajSamopoczucie = useCallback(async () => {
+    const { data } = await supabase.from('hyrox_samopoczucie').select('data, doms, rpe, notatka')
+      .eq('klient_id', zawodnik.id).gte('data', dodajDni(miesiac.od, -14)).order('data', { ascending: false });
+    setSamopoczucie((data as SamopoczucieHyrox[]) || []);
+  }, [supabase, zawodnik.id, miesiac.od]);
+
+  useEffect(() => {
+    let anulowano = false;
+    (async () => {
+      setLadowanie(true);
+      const odDaty = dodajDni(miesiac.od, -1);
+      const [d, a, p] = await Promise.all([
+        supabase.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', zawodnik.id).gte('data', odDaty).order('data'),
+        supabase.from('hyrox_aktywnosci').select('id, zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie')
+          .eq('klient_id', zawodnik.id).gte('start_at', `${dodajDni(dzisWarszawa(), -15)}T00:00:00Z`).order('start_at', { ascending: false }),
+        supabase.from('hyrox_profil').select('dane, pobrano_at').eq('klient_id', zawodnik.id).maybeSingle(),
+      ]);
+      if (anulowano) return;
+      setDni((d.data as DzienHyrox[]) || []);
+      setAktywnosci((a.data as AktywnoscHyrox[]) || []);
+      setProfil((p.data as any) || null);
+      await Promise.all([wczytajPlany(), wczytajSamopoczucie()]);
+      if (!anulowano) setLadowanie(false);
+    })();
+    return () => { anulowano = true; };
+  }, [supabase, zawodnik.id, miesiac.od, wczytajPlany, wczytajSamopoczucie]);
+
+  const wszystkieDni = useMemo(() => polaczDni(dni, samopoczucie), [dni, samopoczucie]);
+  const srTydzien = useMemo(() => sredniaPol(wOkresie(wszystkieDni, tydzien)), [wszystkieDni, tydzien]);
+  const sr30 = useMemo(() => sredniaPol(wOkresie(wszystkieDni, miesiac)), [wszystkieDni, miesiac]);
+  const strefyTydz = useMemo(() => procentStref(wOkresie(dni, tydzien)), [dni, tydzien]);
+  const strefy30 = useMemo(() => procentStref(wOkresie(dni, miesiac)), [dni, miesiac]);
+  const strefy6tyg = useMemo(() => procentZSekund(profil?.dane?.zone_distribution_6w), [profil]);
+  const lista14 = useMemo(() => aktywnosci14Dni(aktywnosci), [aktywnosci]);
+  const maDane = dni.length > 0;
+
+  const wyslijPlan = async (plik: File) => {
+    setWysylanie(true);
+    setKomunikat(null);
+    try {
+      const czysta = plik.name.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^A-Za-z0-9._-]+/g, '_');
+      const sciezka = `${zawodnik.id}/${Date.now()}_${czysta}`;
+      const { error: errPlik } = await supabase.storage.from(BUCKET).upload(sciezka, plik, { contentType: plik.type || undefined });
+      if (errPlik) throw errPlik;
+      const { error: errWpis } = await supabase.from('hyrox_plany').insert([{
+        klient_id: zawodnik.id, rodzaj: 'makrocykl', nazwa: plik.name, sciezka, typ_pliku: plik.type || null, opis: opisPlanu.trim() || null,
+      }]);
+      if (errWpis) throw errWpis;
+      setOpisPlanu('');
+      await wczytajPlany();
+      setKomunikat('Plan został dodany.');
+    } catch (e: any) {
+      setKomunikat(`Nie udało się dodać planu: ${e?.message || e}`);
+    } finally {
+      setWysylanie(false);
+    }
+  };
+
+  const usunPlan = async (p: Plan) => {
+    if (!window.confirm(`Usunąć plan „${p.nazwa || 'plik'}”?`)) return;
+    await supabase.storage.from(BUCKET).remove([p.sciezka]);
+    await supabase.from('hyrox_plany').delete().eq('id', p.id);
+    await wczytajPlany();
+  };
+
+  const zapiszSamopoczucie = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setKomunikat(null);
+    const { error } = await supabase.from('hyrox_samopoczucie').upsert([{
+      klient_id: zawodnik.id, data: formData, doms: formDoms, rpe: formRpe, notatka: formNotatka.trim() || null, updated_at: new Date().toISOString(),
+    }], { onConflict: 'klient_id,data' });
+    if (error) { setKomunikat(`Nie udało się zapisać: ${error.message}`); return; }
+    setFormNotatka('');
+    await wczytajSamopoczucie();
+    setKomunikat('Zapisano DOMS i RPE.');
+  };
+
+  if (ladowanie) return <div className="p-8 text-center text-xs text-slate-400">Wczytywanie danych zawodnika…</div>;
+
+  const profilD = profil?.dane || {};
+  const fmt = (v: any, m = 0) => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? '–' : String(Math.round(Number(v) * Math.pow(10, m)) / Math.pow(10, m)).replace('.', ',');
+
+  return (
+    <div className="space-y-6" data-testid="hyrox-okno">
+      {/* NAGŁÓWEK */}
+      <div className="bg-gradient-to-r from-sky-950 to-slate-900 p-4 rounded-2xl text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+        <div className="flex items-center gap-3">
+          <div className="w-12 h-12 rounded-full overflow-hidden border-2 border-amber-400 bg-sky-900 flex items-center justify-center text-amber-300 font-black text-sm shrink-0">
+            {zawodnik.avatarUrl
+              ? <img src={zawodnik.avatarUrl} alt="Profil" className="w-full h-full object-cover" />
+              : <span className="uppercase">{zawodnik.imie?.[0] || ''}{zawodnik.nazwisko?.[0] || ''}</span>}
+          </div>
+          <div>
+            <div className="text-sm font-black tracking-wide text-amber-400 uppercase">{zawodnik.imie} {zawodnik.nazwisko}</div>
+            <div className="text-[11px] text-sky-200">
+              Ostatni tydzień: {tydzien.od} – {tydzien.do} • 30 dni: {miesiac.od} – {miesiac.do}
+            </div>
+          </div>
+        </div>
+        <button onClick={() => setPokazLegende(true)} className="bg-white/10 hover:bg-white/20 border border-amber-400 text-amber-300 font-black text-xs px-4 py-2 rounded-xl cursor-pointer">
+          ? Co oznaczają te wskaźniki
+        </button>
+      </div>
+
+      {komunikat && <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold rounded-xl px-4 py-2" data-testid="hyrox-komunikat">{komunikat}</div>}
+
+      {/* POŁĄCZENIE Z ZEGARKIEM (etap 2) */}
+      <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-4 text-xs text-slate-600 flex items-center gap-3">
+        <span className="text-xl">⌚</span>
+        <div>
+          <strong className="text-slate-800">Połączenie z Garmin Connect – w przygotowaniu.</strong>{' '}
+          Dane z zegarka będą pobierane automatycznie w każdą sobotę o 20:00 (ostatnie 30 dni).
+          {profil?.pobrano_at && <> Ostatnie pobranie: {new Date(profil.pobrano_at).toLocaleString('pl-PL')}.</>}
+        </div>
+      </div>
+
+      {/* PLAN MAKROCYKLU */}
+      <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plany">
+        <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">📅 Plan treningowy – makrocykl</h3>
+        {plany.length === 0 ? (
+          <p className="text-xs text-slate-400">Brak dodanych planów.</p>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {plany.map(p => {
+              const obraz = (p.typ_pliku || '').startsWith('image/');
+              return (
+                <div key={p.id} className="border border-slate-200 rounded-xl p-3 space-y-2">
+                  {obraz && p.url && (
+                    <a href={p.url} target="_blank" rel="noreferrer"><img src={p.url} alt={p.nazwa || 'Plan'} className="w-full max-h-72 object-contain rounded-lg bg-slate-50" /></a>
+                  )}
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="font-bold text-slate-800 truncate">{obraz ? '🖼️' : '📄'} {p.nazwa || 'Plan'}</div>
+                      <div className="text-[10px] text-slate-400">Dodano: {new Date(p.created_at).toLocaleDateString('pl-PL')}{p.opis ? ` • ${p.opis}` : ''}</div>
+                    </div>
+                    <div className="flex gap-1.5 shrink-0">
+                      {p.url && <a href={p.url} target="_blank" rel="noreferrer" className="bg-sky-50 border border-sky-200 text-sky-800 font-bold px-2.5 py-1 rounded-lg">Otwórz</a>}
+                      {czyAdmin && <button onClick={() => usunPlan(p)} className="bg-rose-50 border border-rose-200 text-rose-700 font-bold px-2.5 py-1 rounded-lg cursor-pointer">Usuń</button>}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {czyAdmin && (
+          <div className="flex flex-col sm:flex-row gap-2 sm:items-center border-t border-slate-100 pt-3">
+            <input value={opisPlanu} onChange={e => setOpisPlanu(e.target.value)} placeholder="Opis (opcjonalnie), np. Makrocykl XII–III"
+              className="flex-1 bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2 text-xs" />
+            <label className={`bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-4 py-2 rounded-xl cursor-pointer text-center ${wysylanie ? 'opacity-50 pointer-events-none' : ''}`}>
+              {wysylanie ? 'Wysyłanie…' : '+ Dodaj plan (PDF lub obrazek)'}
+              <input type="file" accept="application/pdf,image/*" className="hidden" data-testid="hyrox-plik"
+                onChange={e => { const f = e.target.files?.[0]; if (f) wyslijPlan(f); e.target.value = ''; }} />
+            </label>
+          </div>
+        )}
+      </section>
+
+      {/* 1. REGENERACJA I TELEMETRIA */}
+      <section className="space-y-3">
+        <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">1. Regeneracja i telemetria dobowa – średnia z ostatniego tygodnia (porównanie z 30 dniami)</h3>
+        {!maDane && <p className="text-xs text-slate-400">Brak danych z zegarka – pojawią się po pierwszym pobraniu z Garmin Connect. DOMS i RPE możesz wpisywać już teraz.</p>}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3">
+          {WSKAZNIKI_DZIENNE.map(w => {
+            const t = srTydzien[w.klucz] ?? null;
+            const m = sr30[w.klucz] ?? null;
+            const z = zmiana(w, t, m);
+            const kolorZmiany = z?.kolor === 'dobry' ? 'text-emerald-600' : z?.kolor === 'zly' ? 'text-rose-600' : 'text-slate-500';
+            const pod = w.podpis ? w.podpis(srTydzien) : null;
+            return (
+              <Karta key={w.klucz} tytul={w.nazwa} wartosc={formatWartosci(w, t)}
+                linia2={<>
+                  <div>30 dni: <strong>{formatWartosci(w, m)}</strong>{z && <span className={`ml-1 font-bold ${kolorZmiany}`}>{z.tekst}</span>}</div>
+                  {pod && <div>{pod}</div>}
+                </>} />
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 2. MODEL OBCIĄŻEŃ */}
+      <section className="space-y-3">
+        <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">2. Model obciążeń i wydolność (baza 100 dni)</h3>
+        <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
+          <Karta tytul="CTL (forma 42d)" wartosc={fmt(profilD.ctl_42d)} kolor="text-indigo-600" />
+          <Karta tytul="ATL (zmęczenie 7d)" wartosc={fmt(profilD.atl_7d)} kolor="text-amber-600" />
+          <Karta tytul="TSB (świeżość)" wartosc={profilD.tsb_form != null ? `${Number(profilD.tsb_form) > 0 ? '+' : ''}${fmt(profilD.tsb_form)}` : '–'} kolor="text-emerald-600" />
+          <Karta tytul="VO2max / Endurance" wartosc={fmt(profilD.vo2max_running, 1)} dopisek={profilD.endurance_score != null ? `/ ${fmt(profilD.endurance_score)}` : null} />
+          <Karta tytul="LTHR / HRmax" wartosc={`${fmt(profilD.lthr_bpm)} / ${fmt(profilD.hr_max)}`} />
+          <Karta tytul="EF & dryf tętna" wartosc={fmt(profilD.avg_running_economy, 3)} dopisek={profilD.avg_cardiac_drift_pct != null ? `(${fmt(profilD.avg_cardiac_drift_pct, 1)}%)` : null} />
+        </div>
+        <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm overflow-x-auto">
+          <table className="w-full text-xs min-w-[520px]">
+            <thead>
+              <tr className="text-[10px] uppercase tracking-wider text-slate-500 text-left">
+                <th className="py-1.5 pr-3">Rozkład intensywności w strefach tętna</th>
+                {['Z1', 'Z2', 'Z3', 'Z4', 'Z5'].map(z => <th key={z} className="py-1.5 pr-3 text-amber-600">{z}</th>)}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {[['Ostatni tydzień', strefyTydz], ['Ostatnie 30 dni', strefy30], ['Ostatnie 6 tygodni (profil)', strefy6tyg]].map(([etykieta, wart]) => (
+                <tr key={etykieta as string}>
+                  <td className="py-1.5 pr-3 font-bold text-slate-700">{etykieta as string}</td>
+                  {[0, 1, 2, 3, 4].map(i => <td key={i} className="py-1.5 pr-3 font-mono">{wart ? `${String((wart as number[])[i]).replace('.', ',')}%` : '–'}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 3. AKTYWNOŚCI – 14 DNI */}
+      <section className="space-y-3">
+        <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">3. Aktywności – ostatnie 14 dni <span className="normal-case font-bold text-amber-700">(podświetlone: ostatni tydzień)</span></h3>
+        <div className="bg-white border border-sky-200 rounded-2xl shadow-sm overflow-x-auto">
+          <table className="w-full text-xs min-w-[720px]" data-testid="hyrox-aktywnosci">
+            <thead>
+              <tr className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 text-left border-b border-slate-200">
+                <th className="py-2 px-3">Data</th><th className="py-2 px-3">Aktywność</th><th className="py-2 px-3">Czas</th>
+                <th className="py-2 px-3">Dystans</th><th className="py-2 px-3">Tempo</th><th className="py-2 px-3">Tętno śr. / max</th><th className="py-2 px-3">kcal</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {lista14.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-400">Brak aktywności z ostatnich 14 dni.</td></tr>}
+              {lista14.map(a => (
+                <tr key={a.zrodlo_id} className={a.ostatniTydzien ? 'bg-amber-50' : ''}>
+                  <td className="py-2 px-3 font-mono whitespace-nowrap">{a.data}</td>
+                  <td className="py-2 px-3 font-bold text-slate-800">{a.nazwa || a.typ || 'Trening'}</td>
+                  <td className="py-2 px-3 font-mono">{formatCzasu(a.czas_s)}</td>
+                  <td className="py-2 px-3 font-mono">{a.dystans_m ? `${(a.dystans_m / 1000).toFixed(2).replace('.', ',')} km` : '–'}</td>
+                  <td className="py-2 px-3 font-mono">{tempoNaKm(a.czas_s, a.dystans_m)}</td>
+                  <td className="py-2 px-3 font-mono">{a.tetno_sr ?? '–'} / {a.tetno_max ?? '–'}</td>
+                  <td className="py-2 px-3 font-mono">{a.kalorie ?? '–'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* DOMS / RPE */}
+      <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-samopoczucie">
+        <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">💪 DOMS i RPE dnia (wpisuje zawodnik)</h3>
+        <form onSubmit={zapiszSamopoczucie} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end text-xs">
+          <label className="space-y-1"><span className="font-bold text-slate-600">Dzień</span>
+            <input type="date" value={formData} max={dzisWarszawa()} onChange={e => setFormData(e.target.value)} className="w-full bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2" />
+          </label>
+          <label className="space-y-1"><span className="font-bold text-slate-600">DOMS (zakwasy): <strong>{formDoms}</strong></span>
+            <input type="range" min={1} max={10} value={formDoms} onChange={e => setFormDoms(Number(e.target.value))} className="w-full accent-amber-500" data-testid="hyrox-doms" />
+          </label>
+          <label className="space-y-1"><span className="font-bold text-slate-600">RPE (ciężkość dnia): <strong>{formRpe}</strong></span>
+            <input type="range" min={1} max={10} value={formRpe} onChange={e => setFormRpe(Number(e.target.value))} className="w-full accent-amber-500" />
+          </label>
+          <label className="space-y-1"><span className="font-bold text-slate-600">Notatka</span>
+            <input value={formNotatka} onChange={e => setFormNotatka(e.target.value)} placeholder="np. plecy po drążku" className="w-full bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2" />
+          </label>
+          <button type="submit" className="bg-sky-900 hover:bg-sky-950 text-white font-black px-4 py-2.5 rounded-xl cursor-pointer">Zapisz</button>
+        </form>
+        {samopoczucie.length > 0 && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs min-w-[420px]">
+              <thead><tr className="text-[10px] uppercase tracking-wider text-slate-500 text-left"><th className="py-1 pr-3">Dzień</th><th className="py-1 pr-3">DOMS</th><th className="py-1 pr-3">RPE</th><th className="py-1">Notatka</th></tr></thead>
+              <tbody className="divide-y divide-slate-100">
+                {samopoczucie.slice(0, 14).map(s => (
+                  <tr key={s.data} className={s.data >= tydzien.od && s.data <= tydzien.do ? 'bg-amber-50' : ''}>
+                    <td className="py-1 pr-3 font-mono">{s.data}</td>
+                    <td className={`py-1 pr-3 font-bold ${(s.doms ?? 0) >= 7 ? 'text-rose-600' : ''}`}>{s.doms ?? '–'}</td>
+                    <td className="py-1 pr-3 font-bold">{s.rpe ?? '–'}</td>
+                    <td className="py-1 text-slate-600">{s.notatka || ''}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      {pokazLegende && <Legenda onZamknij={() => setPokazLegende(false)} />}
+    </div>
+  );
+}

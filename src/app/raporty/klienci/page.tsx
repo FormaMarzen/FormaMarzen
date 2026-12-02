@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import HistoriaKarnetow from '@/components/HistoriaKarnetow';
+import PrzelacznikHyrox from '@/components/hyrox/PrzelacznikHyrox';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -3672,6 +3673,9 @@ export default function KlienciPage() {
                     >
                       <span className="truncate">{profileClient.isTrainer ? '⭐ Trener w zespole (Usuń)' : '➕ Oznacz jako Trener w zespole'}</span>
                     </button>
+                  </div>
+                  <div className="pt-1">
+                    <PrzelacznikHyrox key={profileClient.id} supabase={supabase} klientId={profileClient.id} />
                   </div>
 
                   <div className="text-xs text-slate-600 space-y-1.5 pt-2">

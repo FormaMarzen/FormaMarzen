@@ -938,6 +938,7 @@ export default function RootLayout({
         { href: '/moje-wyniki', label: 'Wyniki klubowiczów', icon: '🏆' },
         { href: '/moje-zapisy?ranking=true', label: 'Ranking Klubowiczów', icon: '👑' },
         { href: '/analiza-formy', label: 'Analiza formy', icon: '⚖️' },
+        { href: '/hyrox', label: 'HYROX', icon: '🏁' },
         { href: '/wydarzenia', label: 'Wydarzenia', icon: '🎯' },
         { href: '/wyzwania', label: 'Wyzwania i Odznaki', icon: '⚔️' },
         { href: '/baza-wiedzy', label: 'Baza wiedzy', icon: '📚' },
@@ -996,6 +997,7 @@ export default function RootLayout({
       items: [
         { href: '/moje-wyniki', label: 'Moje wyniki', icon: '🏆' },
         { href: '/analiza-formy', label: 'Analiza formy', icon: '⚖️' },
+        { href: '/hyrox', label: 'HYROX', icon: '🏁' },
         { href: '/wydarzenia', label: 'Wydarzenia', icon: '🎯' },
         { href: '/wyzwania', label: 'Wyzwania i Odznaki', icon: '⚔️' },
         { href: '/baza-wiedzy', label: 'Baza wiedzy', icon: '📚' },
@@ -1028,6 +1030,7 @@ export default function RootLayout({
         { href: '/moje-zapisy', label: 'Moje zapisy', icon: '📅' },
         { href: '/moje-wyniki', label: 'Moje wyniki', icon: '🏆' },
         { href: '/analiza-formy', label: 'Analiza formy', icon: '⚖️' },
+        { href: '/hyrox', label: 'HYROX', icon: '🏁' },
         { href: '/wydarzenia', label: 'Wydarzenia', icon: '🎯' },
         { href: '/wyzwania', label: 'Wyzwania i Odznaki', icon: '⚔️' },
         { href: '/baza-wiedzy', label: 'Baza wiedzy', icon: '📚' },
