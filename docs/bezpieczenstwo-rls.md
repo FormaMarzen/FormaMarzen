@@ -143,6 +143,8 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 
 **02.12.2026 – dane zdrowotne:** `analiza_formy`, `klub_badania_krwi`, `klub_wlasne_badania` – administrator wszystko, klubowicz i trener tylko swoje wpisy (numer klubowicza albo e-mail; funkcje `moje_id_klienta()`, `czy_moj_wpis()`), gość nic. Decyzja właściciela 02.12: trener w „Analizie formy” widzi tylko swoje dane (jak klubowicz). Strona `/analiza-formy` pobiera pełne profile klubowiczów tylko dla administratora (pozostali – imię, nazwisko, zdjęcie do rankingu redukcji).
 
+**02.12.2026 – zakładka HYROX (etap 1):** tabele `hyrox_zawodnicy`, `hyrox_plany`, `hyrox_samopoczucie`, `hyrox_dane_dzienne`, `hyrox_profil`, `hyrox_aktywnosci` – administrator wszystko, zawodnik tylko swoje (po nadaniu dostępu, funkcje `czy_moj_hyrox()`, `czy_moj_hyrox_plik()`), trenerzy i goście nic; prywatny magazyn plików `hyrox-plany` (folder = numer klubowicza). Klucz serwera `SUPABASE_SERVICE_ROLE_KEY` dodany w Vercelu 02.12 (sprawdzenie: `/api/status-serwera`). Etap 2: pobieranie z Garmina (zawodnicy: sobota 20:00; właściciel: codziennie 7:30 i 21:00 + ręcznie), łącznik dla trenera AI.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
