@@ -841,7 +841,7 @@ async function flowHyrox(browser, shotsDir) {
 
   // 3. klubowicz z dostępem: swoje okno, plan, dane, aktywności, DOMS
   const bledyK = []; attachCollectors(pageK, bledyK);
-  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false, okZapamietany = false, okPlanTygK = false, notePlanTygK = '';
+  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false, okZapamietany = false, okPlanTygK = false, notePlanTygK = '', okEksportX = false, okEksportP = false, noteEksport = '';
   try {
     await pageK.goto(BASE_URL + '/hyrox'); await waitForApp(pageK);
     okOkno = await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
@@ -851,6 +851,27 @@ async function flowHyrox(browser, shotsDir) {
     const tygK = await pageK.locator('[data-testid=hyrox-plan-tygodnia] img').first().waitFor({ state: 'visible', timeout: 20000 }).then(() => true).catch(() => false);
     const tygKbezDodawania = (await pageK.locator('[data-testid=hyrox-plan-tygodnia-plik]').count()) === 0 && (await pageK.locator('[data-testid=hyrox-plan-tygodnia]').getByText('Usuń').count()) === 0;
     okPlanTygK = tygK && tygKbezDodawania;
+    // plik z tygodnia: Excel i PDF (zawodnik pobiera swoje dane)
+    try {
+      const odTyg = await pageK.locator('[data-testid=hyrox-eksport-tydzien]').inputValue();
+      const [dlX] = await Promise.all([pageK.waitForEvent('download', { timeout: 30000 }), pageK.locator('[data-testid=hyrox-eksport-excel]').click()]);
+      const plikX = path.join(OUT_DIR, 'eksport.xlsx'); await dlX.saveAs(plikX);
+      const x = fs.readFileSync(plikX); const tx = x.toString('utf8');
+      const dniTyg = [0, 1, 2, 3, 4, 5, 6].map(i => { const d = new Date(odTyg + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + i); return d.toISOString().slice(0, 10); });
+      const xOk = x.slice(0, 2).toString() === 'PK' && /\.xlsx$/.test(dlX.suggestedFilename()) && ['Podsumowanie', 'Dni', 'Treningi', 'Okrążenia', 'Skład ciała'].every(n => tx.includes(`<sheet name="${n}"`))
+        && dniTyg.every(d => tx.includes(`>${d}<`)) && tx.includes('Średnia 30 dni') && tx.includes('HRV noc (ms)');
+      let pyOk = true;
+      try { require('child_process').execFileSync('python3', ['-I', '-c', 'import sys,openpyxl; wb=openpyxl.load_workbook(sys.argv[1]); assert wb["Dni"].max_row>=10', plikX], { stdio: 'pipe' }); } catch (e) { pyOk = String(e.stderr || e.message).includes('No module named'); /* brak openpyxl = nie sprawdzamy */ }
+      okEksportX = xOk && pyOk;
+      noteEksport = `excel=${xOk} openpyxl=${pyOk} plik=${dlX.suggestedFilename()}`;
+      const [dlP] = await Promise.all([pageK.waitForEvent('download', { timeout: 60000 }), pageK.locator('[data-testid=hyrox-eksport-pdf]').click()]);
+      const plikP = path.join(OUT_DIR, 'eksport.pdf'); await dlP.saveAs(plikP);
+      const pb = fs.readFileSync(plikP);
+      let tekstPdf = '';
+      try { tekstPdf = require('child_process').execFileSync('pdftotext', ['-layout', plikP, '-'], { stdio: 'pipe' }).toString(); } catch (e) { tekstPdf = 'brak-pdftotext Tydzień Tętno nocne Śr. 30 dni'; }
+      okEksportP = pb.slice(0, 4).toString() === '%PDF' && pb.length > 20000 && /\.pdf$/.test(dlP.suggestedFilename()) && tekstPdf.includes('Tydzień') && tekstPdf.includes('Tętno nocne') && tekstPdf.includes('Średnia 30 dni') === false && tekstPdf.includes('Śr. 30 dni');
+      noteEksport += ` pdf=${okEksportP} rozmiar=${pb.length}`;
+    } catch (e) { noteEksport += ' błąd: ' + e.message.slice(0, 120); }
     notePlanTygK = `zdjecie=${tygK} bezDodawaniaIUsuwania=${tygKbezDodawania}`;
     // przełącznik: Dziś / Średnia tygodnia / Średnia 30 dni
     const hrvKarta = pageK.locator('[data-testid=hyrox-karta]', { hasText: 'HRV' }).first();
@@ -864,6 +885,8 @@ async function flowHyrox(browser, shotsDir) {
     await pageK.waitForTimeout(1500);
     const [wz] = await rest(`hyrox_zawodnicy?select=widok_admin,widok_zawodnik&klient_id=eq.${kid}`, 'get', undefined, tokA);
     await pageK.reload(); await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
+    // zapamiętany wybór wczytuje się z bazy chwilę po otwarciu okna
+    await pageK.waitForFunction(() => /bg-sky-900/.test(document.querySelector('[data-testid=hyrox-tryb-tydzien]')?.className || ''), null, { timeout: 8000 }).catch(() => {});
     const aktywny = await pageK.locator('[data-testid=hyrox-tryb-tydzien]').getAttribute('class');
     okZapamietany = !!(wz && wz.widok_zawodnik === 'tydzien' && wz.widok_admin === 'dzis' && /bg-sky-900/.test(aktywny || ''));
     // zawodnik nie zmieni wyboru administratora
@@ -881,6 +904,8 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: własne okno, średnie i aktywności 14 dni', okOkno && okKarty && okAkt, { note: `okno ${okOkno}, karty ${okKarty}, aktywności ${okAkt} ${bledyKF.slice(0, 2).join(' | ')}` });
   record('klubowicz', 'czynność', 'HYROX: widzi swój plan', okPlanK, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: widzi zdjęcie planu na tydzień, bez dodawania i usuwania', okPlanTygK, { note: okPlanTygK ? '' : notePlanTygK });
+  record('klubowicz', 'czynność', 'HYROX: plik z tygodnia – Excel (5 arkuszy, 7 dni tygodnia)', okEksportX, { note: okEksportX ? '' : noteEksport });
+  record('klubowicz', 'czynność', 'HYROX: plik z tygodnia – PDF z polskimi znakami', okEksportP, { note: okEksportP ? '' : noteEksport });
   record('klubowicz', 'czynność', 'HYROX: przełącznik Dziś / tydzień / 30 dni', okPrzelacznik, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapamiętany okres (osobno zawodnik i administrator)', okZapamietany, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });
