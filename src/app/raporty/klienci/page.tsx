@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import HistoriaKarnetow from '@/components/HistoriaKarnetow';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -643,7 +644,7 @@ export default function KlienciPage() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isSubmittingRef = useRef(false);
 
-  const [activeZapisyTab, setActiveZapisyTab] = useState<'nadchodzace' | 'historia_zajec' | 'ruchy' | 'zawieszenia'>('nadchodzace');
+  const [activeZapisyTab, setActiveZapisyTab] = useState<'nadchodzace' | 'historia_zajec' | 'ruchy' | 'zawieszenia' | 'karnety_historia'>('nadchodzace');
 
   const [isWalletHistoryOpen, setIsWalletHistoryOpen] = useState(false);
   const [isTopUpWalletOpen, setIsTopUpWalletOpen] = useState(false);
@@ -4184,6 +4185,12 @@ export default function KlienciPage() {
                     >
                       ⏸️ HISTORIA ZAWIESZEŃ
                     </button>
+                    <button 
+                      onClick={() => setActiveZapisyTab('karnety_historia')} 
+                      className={`py-3 px-4 text-center border-b-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 ${activeZapisyTab === 'karnety_historia' ? 'border-sky-600 text-sky-800 font-black bg-white' : 'border-transparent hover:bg-slate-100'}`}
+                    >
+                      🎟️ HISTORIA KARNETÓW
+                    </button>
                   </div>
 
                   <div className="overflow-x-auto w-full">
@@ -4629,6 +4636,11 @@ export default function KlienciPage() {
                     })()}
 
                     {/* 4. HISTORIA ZAWIESZEŃ KARNETU */}
+                    {/* HISTORIA KARNETÓW (24 miesiące) */}
+                    {activeZapisyTab === 'karnety_historia' && (
+                      <HistoriaKarnetow supabase={supabase} klient={profileClient} />
+                    )}
+
                     {activeZapisyTab === 'zawieszenia' && (() => {
                       const finalSuspensionList: any[] = [];
                       const processedPeriodKeys = new Set<string>();
