@@ -1,0 +1,116 @@
+// Łącznik HYROX dla trenera AI (Claude „custom connector”) – serwer MCP (Streamable HTTP, odpowiedzi JSON).
+// Adres: /api/mcp/<tajny_klucz_zawodnika>. Klucz rozpoznaje zawodnika; dostęp tylko do jego danych, tylko do odczytu
+// (plus odświeżenie danych z Garmina).
+import { NextResponse } from 'next/server';
+import { zawodnikDlaKlucza } from '@/lib/hyroxAI/lacznik';
+import { raportDlaAI, szczegolyTreningu } from '@/lib/hyroxAI/raportAI';
+import { pobierzDlaZawodnika } from '@/lib/garmin/pobieranie';
+import { supabaseSerwer } from '@/lib/supabaseSerwer';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
+
+const WERSJE = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+
+const NARZEDZIA = [
+  {
+    name: 'pobierz_dane_hyrox',
+    title: 'Pobierz moje dane treningowe (HYROX)',
+    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'szczegoly_treningu',
+    title: 'Szczegóły treningu (okrążenia)',
+    description: 'Zwraca szczegóły jednego treningu: okrążenia (dystans, czas, tempo, tętno), strefy tętna, EF i dryf. Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox.',
+    inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'ID treningu z tabeli aktywności' } }, required: ['id'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'odswiez_dane_garmin',
+    title: 'Odśwież dane z Garmin Connect',
+    description: 'Pobiera najnowsze dane z zegarka Garmin do aplikacji (gdy dane z pobierz_dane_hyrox są nieaktualne). Można używać najwyżej raz na 10 minut. Po odświeżeniu wywołaj ponownie pobierz_dane_hyrox.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, idempotentHint: true },
+  },
+];
+
+type Zapytanie = { jsonrpc?: string; id?: string | number | null; method?: string; params?: Record<string, unknown> };
+
+const odp = (id: Zapytanie['id'], result: unknown) => ({ jsonrpc: '2.0', id: id ?? null, result });
+const blad = (id: Zapytanie['id'], code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+const tekst = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
+
+async function wywolajNarzedzie(klientId: number, nazwa: string, arg: Record<string, unknown>) {
+  if (nazwa === 'pobierz_dane_hyrox') return tekst(await raportDlaAI(klientId));
+  if (nazwa === 'szczegoly_treningu') return tekst(await szczegolyTreningu(klientId, String(arg?.id || '')));
+  if (nazwa === 'odswiez_dane_garmin') {
+    const { data: g } = await supabaseSerwer().from('hyrox_garmin').select('ostatnia_proba_at').eq('klient_id', klientId).maybeSingle();
+    if (!g) return tekst('Zawodnik nie ma połączonego konta Garmin w aplikacji Forma Marzeń.', true);
+    const minut = g.ostatnia_proba_at ? (Date.now() - new Date(g.ostatnia_proba_at).getTime()) / 60000 : 999;
+    if (minut < 10) return tekst(`Dane odświeżano ${Math.floor(minut)} min temu – kolejne odświeżenie możliwe za ${Math.ceil(10 - minut)} min. Użyj pobierz_dane_hyrox.`);
+    try {
+      const w = await pobierzDlaZawodnika(klientId);
+      return tekst(`Odświeżono dane z Garmina (${w.zakres}, dni z danymi: ${w.dni}, aktywności: ${w.aktywnosci}). Wywołaj teraz pobierz_dane_hyrox.`);
+    } catch (e) {
+      return tekst(`Nie udało się odświeżyć danych z Garmina: ${e instanceof Error ? e.message : 'błąd'}`, true);
+    }
+  }
+  return null;
+}
+
+export async function POST(request: Request, { params }: { params: Promise<{ klucz: string }> }) {
+  const { klucz } = await params;
+  let klientId: number | null = null;
+  try { klientId = await zawodnikDlaKlucza(klucz); } catch { klientId = null; }
+  if (!klientId) return NextResponse.json(blad(null, -32001, 'Nieprawidłowy lub wyłączony łącznik.'), { status: 404 });
+
+  let z: Zapytanie;
+  try { z = await request.json(); } catch { return NextResponse.json(blad(null, -32700, 'Nieprawidłowy JSON.'), { status: 400 }); }
+  if (Array.isArray(z)) return NextResponse.json(blad(null, -32600, 'Paczki zapytań nie są obsługiwane.'), { status: 400 });
+
+  // powiadomienia (bez id) – tylko potwierdzamy
+  if (z.id === undefined || z.id === null) return new NextResponse(null, { status: 202 });
+
+  switch (z.method) {
+    case 'initialize': {
+      const chce = String(z.params?.protocolVersion || '');
+      return NextResponse.json(odp(z.id, {
+        protocolVersion: WERSJE.includes(chce) ? chce : WERSJE[1],
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'forma-marzen-hyrox', title: 'Forma Marzeń – HYROX', version: '1.0.0' },
+        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zegarek Garmin, DOMS/RPE, plany). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych.',
+      }));
+    }
+    case 'ping':
+      return NextResponse.json(odp(z.id, {}));
+    case 'tools/list':
+      return NextResponse.json(odp(z.id, { tools: NARZEDZIA }));
+    case 'tools/call': {
+      const nazwa = String(z.params?.name || '');
+      const arg = (z.params?.arguments as Record<string, unknown>) || {};
+      try {
+        const wynik = await wywolajNarzedzie(klientId, nazwa, arg);
+        if (!wynik) return NextResponse.json(blad(z.id, -32602, `Nieznane narzędzie: ${nazwa}`));
+        return NextResponse.json(odp(z.id, wynik));
+      } catch (e) {
+        return NextResponse.json(odp(z.id, tekst(`Błąd: ${e instanceof Error ? e.message : 'nieznany'}`, true)));
+      }
+    }
+    case 'resources/list':
+      return NextResponse.json(odp(z.id, { resources: [] }));
+    case 'prompts/list':
+      return NextResponse.json(odp(z.id, { prompts: [] }));
+    default:
+      return NextResponse.json(blad(z.id, -32601, `Nieobsługiwana metoda: ${z.method}`));
+  }
+}
+
+export async function GET() {
+  return new NextResponse(null, { status: 405, headers: { Allow: 'POST' } });
+}
+
+export async function DELETE() {
+  return new NextResponse(null, { status: 405, headers: { Allow: 'POST' } });
+}

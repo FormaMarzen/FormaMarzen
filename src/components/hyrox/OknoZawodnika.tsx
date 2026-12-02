@@ -14,6 +14,7 @@ import {
 } from '@/lib/hyrox';
 import PanelGarmin from './PanelGarmin';
 import PlikiZawodnika from './PlikiZawodnika';
+import PanelLacznik from './PanelLacznik';
 
 type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
 type Plan = { id: number; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
@@ -250,6 +251,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
+
+      {/* ŁĄCZNIK DLA TRENERA AI */}
+      <PanelLacznik supabase={supabase} klientId={zawodnik.id} />
 
       {/* PLAN MAKROCYKLU */}
       <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plany">

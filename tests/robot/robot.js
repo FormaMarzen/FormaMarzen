@@ -911,6 +911,13 @@ async function flowHyrox(browser, shotsDir) {
   record('gość', 'zabezpieczenie', 'HYROX: Garmin – serwer wymaga logowania', anon.status() === 401, { note: `status ${anon.status()}` });
   const cron = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin/pobierz`, { data: { klient_id: kid }, headers: { 'x-automaty-token': 'zly-klucz' } });
   record('gość', 'zabezpieczenie', 'HYROX: Garmin – harmonogram wymaga klucza', cron.status() === 401, { note: `status ${cron.status()}` });
+  // łącznik dla trenera AI: panel w oknie zawodnika, zły klucz odrzucony, tabela kluczy niedostępna z aplikacji
+  const panelLacznika = await pageK.locator('[data-testid=hyrox-lacznik]').isVisible().catch(() => false);
+  record('klubowicz', 'czynność', 'HYROX: panel łącznika dla trenera AI', panelLacznika, { note: '' });
+  const mcpZly = await (await lokalnie()).post(`${BASE_URL}/api/mcp/fm_${'x'.repeat(43)}`, { data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
+  record('gość', 'zabezpieczenie', 'HYROX: łącznik AI odrzuca zły klucz', mcpZly.status() === 404, { note: `status ${mcpZly.status()}` });
+  const klucze = await rest('hyrox_lacznik?select=klucz_hash&limit=5', 'get', undefined, tokA);
+  record('admin', 'zabezpieczenie', 'HYROX: klucze łącznika tylko dla serwera', Array.isArray(klucze) ? klucze.length === 0 : true, { note: '' });
   await ctxK.close();
 
   // 4. zabezpieczenia
