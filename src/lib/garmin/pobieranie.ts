@@ -5,10 +5,11 @@ import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import { zaszyfruj, odszyfruj } from './szyfrowanie';
 import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
+import { strefyZegarka, graniceDlaTypu, strefyZSerii, strefyZOkrazen, podpisProgow, type Progi } from './strefy';
 
 const MAKS_DNI_NA_RAZ = 10;
 const MAKS_ODCINKOW_NA_RAZ = 15;
-const MAKS_STREF_NA_RAZ = 20;
+const MAKS_SERII_NA_RAZ = 12; // treningi przeliczane z pełnego zapisu tętna w jednym pobraniu
 
 function dataWarszawa(d: Date = new Date()): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -34,49 +35,6 @@ function odchylenieTemp(sen: any): number | null {
     }
   }
   return null;
-}
-
-// Progi tętna zawodnika. granice = dolne granice stref Z2–Z5 ustawione w zegarku (Garmin), gdy są dostępne –
-// wtedy strefy w aplikacji liczą się dokładnie tak jak w zegarku.
-type Progi = { hrMax: number; lthr: number; granice: number[] | null };
-
-function strefaDlaTetna(hr: number, p: Progi): number {
-  if (p.granice) {
-    let s = 0;
-    for (let i = 0; i < 4; i++) if (hr >= p.granice[i]) s = i + 1;
-    return s;
-  }
-  if (hr <= Math.round(p.hrMax * 0.72)) return 0;
-  if (hr <= Math.round(p.hrMax * 0.82)) return 1;
-  if (hr <= p.lthr) return 2;
-  if (hr <= Math.round(p.hrMax * 0.96)) return 3;
-  return 4;
-}
-const podpisProgow = (p: Progi) => `${p.hrMax}/${p.lthr}/${p.granice ? p.granice.join(',') : 'wzor'}`;
-
-function strefyZOkrazen(okr: any[], srHr: number | null, czas: number, p: Progi): { zones: number[]; przyblizone: boolean } {
-  const zones: number[] = [0, 0, 0, 0, 0];
-  for (const l of okr) if (l.hr && l.hr > 60 && l.t > 0) zones[strefaDlaTetna(l.hr, p)] += l.t;
-  if (zones.reduce((a, b) => a + b, 0) === 0 && srHr && srHr > 60 && czas > 0) {
-    zones[strefaDlaTetna(srHr, p)] = czas;
-    return { zones, przyblizone: !okr.length };
-  }
-  return { zones, przyblizone: false };
-}
-
-// Strefy tętna z ustawień zegarka (bieganie, a gdy brak – ustawienia domyślne)
-function strefyZegarka(lista: any): { hrMax: number; lthr: number; granice: number[] | null } {
-  const wynik = { hrMax: 0, lthr: 0, granice: null as number[] | null };
-  if (!Array.isArray(lista) || !lista.length) return wynik;
-  const sport = (z: any) => String(z?.sport || '').toUpperCase();
-  const s = lista.find((z: any) => sport(z) === 'RUNNING') || lista.find((z: any) => sport(z) === 'DEFAULT') || lista[0];
-  const m = Number(s?.maxHeartRateUsed || s?.maxHeartRate || 0);
-  if (m >= 145 && m <= 215) wynik.hrMax = Math.round(m);
-  const lt = Number(s?.lactateThresholdHeartRateUsed || 0);
-  if (lt >= 125 && lt <= 200) wynik.lthr = Math.round(lt);
-  const g = [s?.zone2Floor, s?.zone3Floor, s?.zone4Floor, s?.zone5Floor].map((v: any) => Number(v || 0));
-  if (g.every((v, i) => v >= 60 && v <= 220 && (i === 0 || v > g[i - 1]))) wynik.granice = g.map(v => Math.round(v));
-  return wynik;
 }
 
 // Próg mleczanowy z zegarka – Garmin zwraca listę wpisów (osobno prędkość, osobno tętno)
@@ -311,10 +269,11 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     else if (zrodloPop.lthr === 'zegarek' && Number(daneProf.lthr_bpm)) { lthr = Number(daneProf.lthr_bpm); zrLt = 'zegarek'; }
     else if (prog20) { lthr = prog20; zrLt = 'treningi'; }
     else { lthr = Number(daneProf.lthr_bpm || Math.round(hrMax * 0.895)); zrLt = 'szacunek'; }
-    // granice stref z zegarka tylko, gdy progi też są z zegarka (inaczej wzór od HRmax/LTHR)
-    const granice = zrMax === 'zegarek' && zrLt !== 'reczne' ? (zeg.granice || daneProf.strefy_granice || null) : null;
-    const progi: Progi = { hrMax, lthr, granice: Array.isArray(granice) && granice.length === 4 ? granice : null };
-    const podpis = podpisProgow(progi);
+    // granice stref z zegarka (osobno bieg / rower / domyślne) tylko, gdy progi też są z zegarka (inaczej wzór od HRmax/LTHR)
+    const sporty: Record<string, number[]> | null = zrMax === 'zegarek' && zrLt !== 'reczne'
+      ? (Object.keys(zeg.sporty).length ? zeg.sporty : (daneProf.strefy_sporty || null)) : null;
+    const progiDla = (typ: string): Progi => ({ hrMax, lthr, granice: graniceDlaTypu(sporty, typ) });
+    const progi = progiDla('running');
 
     // 5. aktywności (42 dni) + odcinki dla ostatnich 14 dni
     const { data: zapisane } = await db.from('hyrox_aktywnosci').select('zrodlo_id, dane, odcinki').eq('klient_id', klientId).gte('start_at', `${start42}T00:00:00Z`);
@@ -322,7 +281,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     const daneZapisanych = new Map<string, any>((zapisane || []).map((r: any) => [r.zrodlo_id, r.dane || {}]));
     const odcinkiZapisanych = new Map<string, any[]>((zapisane || []).map((r: any) => [r.zrodlo_id, Array.isArray(r.odcinki) ? r.odcinki : []]));
     const start14 = plusDni(dzis, -13);
-    let pobranoOdcinkow = 0, pobranoStref = 0;
+    let pobranoOdcinkow = 0, pobranoSerii = 0;
     const doZapisu: any[] = [];
     for (const a of aktywnosci) {
       const id = String(a.activityId || '');
@@ -345,26 +304,30 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
           nr: Number(l.lapIndex || i + 1), d: Math.round(Number(l.distance || 0)), t: Math.round(Number(l.duration || 0)),
           hr: l.averageHR ? Math.round(Number(l.averageHR)) : null,
         }));
-        const { zones } = strefyZOkrazen(okr, srHr, czas, progi);
         const { ef, dryf } = czyBieg(typ, nazwa) ? efIDryf(okr, dyst, czas, srHr) : { ef: null, dryf: null };
-        dane = { ...dane, zones_sec: zones, zones_przyblizone: false, progi: podpis, ef, dryf_proc: dryf };
-        if (okr.length) doZapisu.push({ id, odcinki: okr });
-      } else if (!dane.zones_garmin && (!Array.isArray(dane.zones_sec) || dane.progi !== podpis) && srHr && srHr > 60 && czas > 0) {
-        // brak stref albo zmieniły się progi tętna -> przeliczenie z zapisanych okrążeń (lub średniego tętna)
-        const { zones, przyblizone } = strefyZOkrazen(odcinkiZapisanych.get(id) || [], srHr, czas, progi);
-        dane = { ...dane, zones_sec: zones, zones_przyblizone: przyblizone, progi: podpis };
+        dane = { ...dane, ef, dryf_proc: dryf };
+        if (okr.length) { doZapisu.push({ id, odcinki: okr }); odcinkiZapisanych.set(id, okr); }
       }
-      // czas w strefach dokładnie jak w Garmin Connect (strefy właściwe dla sportu: bieg, rower…)
-      if (!dane.zones_garmin && srHr && pobranoStref < MAKS_STREF_NA_RAZ) {
-        pobranoStref++;
-        const zg = await garminGet<any[]>(`/activity-service/activity/${id}/hrTimeInZones`, at);
-        const z: number[] = [0, 0, 0, 0, 0];
-        for (const x of (Array.isArray(zg) ? zg : [])) {
-          const nr = Number(x?.zoneNumber), sek = Math.round(Number(x?.secsInZone) || 0);
-          if (nr >= 1 && nr <= 5) z[nr - 1] += sek;
+      // czas w strefach według obecnych stref z zegarka dla tego sportu – z pełnego zapisu tętna,
+      // a gdy limit w tym pobraniu wyczerpany albo brak zapisu: z okrążeń / średniego tętna
+      const p = progiDla(typ);
+      const pod = podpisProgow(p);
+      const zSerii = dane.zones_zrodlo === 'tetno' || dane.zones_zrodlo === 'brak_serii';
+      if (srHr && srHr > 60 && czas > 0 && (dane.progi !== pod || !zSerii || !Array.isArray(dane.zones_sec))) {
+        let gotowe = false;
+        if (pobranoSerii < MAKS_SERII_NA_RAZ) {
+          pobranoSerii++;
+          const det = await garminGet<any>(`/activity-service/activity/${id}/details?maxChartSize=4000&maxPolylineSize=0`, at);
+          const z = strefyZSerii(det, p);
+          if (z) { dane = { ...dane, zones_sec: z, zones_przyblizone: false, zones_zrodlo: 'tetno', progi: pod }; gotowe = true; }
+          else if (det) {
+            const { zones, przyblizone } = strefyZOkrazen(odcinkiZapisanych.get(id) || [], srHr, czas, p);
+            dane = { ...dane, zones_sec: zones, zones_przyblizone: przyblizone, zones_zrodlo: 'brak_serii', progi: pod }; gotowe = true;
+          }
         }
-        if (z.reduce((a, b) => a + b, 0) > 0) {
-          dane = { ...dane, zones_sec: z, zones_przyblizone: false, zones_garmin: true };
+        if (!gotowe && (dane.progi !== pod || !Array.isArray(dane.zones_sec))) {
+          const { zones, przyblizone } = strefyZOkrazen(odcinkiZapisanych.get(id) || [], srHr, czas, p);
+          dane = { ...dane, zones_sec: zones, zones_przyblizone: przyblizone, zones_zrodlo: 'okrazenia', progi: pod };
         }
       }
       const odcinki = doZapisu.find(x => x.id === id)?.odcinki;
@@ -428,6 +391,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       hr_max: hrMax,
       progi_zrodlo: { hr_max: zrMax, lthr: zrLt },
       strefy_granice: progi.granice,
+      strefy_sporty: sporty,
       hrv_28d_avg: hrv28lista.length ? Math.round(hrv28lista.reduce((a: number, b: number) => a + b, 0) / hrv28lista.length) : daneProf.hrv_28d_avg ?? null,
       hrv_balanced_low: ostHrv?.baseline?.balancedLow ? Math.round(Number(ostHrv.baseline.balancedLow)) : daneProf.hrv_balanced_low ?? null,
       hrv_balanced_high: ostHrv?.baseline?.balancedUpper ? Math.round(Number(ostHrv.baseline.balancedUpper)) : daneProf.hrv_balanced_high ?? null,

@@ -5,6 +5,7 @@ import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import { zaszyfruj, odszyfruj } from './szyfrowanie';
 import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
+import { graniceDlaTypu, strefyZSerii } from './strefy';
 
 const MAKS_PUNKTOW = 600;
 
@@ -215,16 +216,24 @@ export async function szczegolyAktywnosci(klientId: number, zrodloId: string): P
     ]);
     if (!glowne) return zBazy(a, 'Garmin nie odpowiedział – pokazujemy dane zapisane w aplikacji.');
     const s = glowne.summaryDTO || {};
+    const typ = String(glowne.activityTypeDTO?.typeKey || a.typ || '');
+    // czas w strefach według OBECNYCH stref z zegarka (Garmin pokazuje strefy z dnia treningu)
+    const { data: prof } = await db.from('hyrox_profil').select('dane').eq('klient_id', klientId).maybeSingle();
+    const pd: any = prof?.dane || {};
+    const progi = { hrMax: Number(pd.hr_max) || 185, lthr: Number(pd.lthr_bpm) || 166, granice: graniceDlaTypu(pd.strefy_sporty, typ) };
+    const zSerii = strefyZSerii(det, progi);
+    const granice5 = progi.granice;
+    const strefyObecne = zSerii ? zSerii.map((czas_s, i) => ({ strefa: i + 1, od_bpm: granice5 ? granice5[i] : null, czas_s })) : null;
     return {
       zrodlo: 'garmin', uwaga: null,
       nazwa: String(glowne.activityName || a.nazwa || 'Trening'),
-      typ: String(glowne.activityTypeDTO?.typeKey || a.typ || ''),
+      typ,
       start: a.start_at,
       opis: glowne.description ? String(glowne.description) : null,
-      podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }, String(glowne.activityTypeDTO?.typeKey || a.typ || '')),
+      podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }, typ),
       seria: seriaZ(det),
       okrazenia: okrazeniaZ(odc),
-      strefy: (Array.isArray(strefy) ? strefy : []).map((z: any) => ({ strefa: Number(z.zoneNumber), od_bpm: zaokr(z.zoneLowBoundary), czas_s: Math.round(Number(z.secsInZone) || 0) }))
+      strefy: strefyObecne || (Array.isArray(strefy) ? strefy : []).map((z: any) => ({ strefa: Number(z.zoneNumber), od_bpm: zaokr(z.zoneLowBoundary), czas_s: Math.round(Number(z.secsInZone) || 0) }))
         .filter(z => z.strefa >= 1 && z.strefa <= 5).sort((x, y) => x.strefa - y.strefa),
       serie_silowe: serieSiloweZ(cwicz),
     };
