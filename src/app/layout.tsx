@@ -1077,7 +1077,7 @@ export default function RootLayout({
 
     try {
       let bloodUnread = false;
-      if (role === 'admin' || role === 'trener') {
+      if (role === 'admin') {
         const { count } = await supabase
           .from('klub_badania_krwi')
           .select('*', { count: 'exact', head: true })
