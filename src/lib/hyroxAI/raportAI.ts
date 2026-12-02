@@ -5,7 +5,7 @@ import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import {
   WSKAZNIKI_DZIENNE, ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni, polaczDni, wOkresie,
   sredniaPol, formatWartosci, procentStref, procentZSekund, formatCzasu, tempoNaKm, formatGodzMin,
-  type DzienHyrox, type SamopoczucieHyrox,
+  ZRODLA_PROGOW, type DzienHyrox, type SamopoczucieHyrox,
 } from '@/lib/hyrox';
 
 const n = (v: any, m = 0) => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? '–' : String(Math.round(Number(v) * 10 ** m) / 10 ** m));
@@ -51,7 +51,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
 
   linie.push('', '## 2. Model obciążeń i wydolność',
     `CTL (forma 42d): ${n(pd.ctl_42d)} • ATL (zmęczenie 7d): ${n(pd.atl_7d)} • TSB: ${n(pd.tsb_form)} • VO2max: ${n(pd.vo2max_running, 1)} • Endurance: ${n(pd.endurance_score)}`,
-    `LTHR: ${n(pd.lthr_bpm)} bpm • HRmax: ${n(pd.hr_max)} bpm • EF (ekonomia biegu): ${n(pd.avg_running_economy, 3)} • Dryf tętna: ${n(pd.avg_cardiac_drift_pct, 1)}% • HRV norma 28d: ${n(pd.hrv_28d_avg)} ms (zakres ${n(pd.hrv_balanced_low)}–${n(pd.hrv_balanced_high)})`);
+    `LTHR: ${n(pd.lthr_bpm)} bpm (źródło: ${ZRODLA_PROGOW[pd.progi_zrodlo?.lthr] || 'brak informacji'}) • HRmax: ${n(pd.hr_max)} bpm (źródło: ${ZRODLA_PROGOW[pd.progi_zrodlo?.hr_max] || 'brak informacji'})${Array.isArray(pd.strefy_granice) ? ` • Strefy jak w zegarku – dolne granice Z2–Z5: ${pd.strefy_granice.join(' / ')} bpm` : ''} • EF (ekonomia biegu): ${n(pd.avg_running_economy, 3)} • Dryf tętna: ${n(pd.avg_cardiac_drift_pct, 1)}% • HRV norma 28d: ${n(pd.hrv_28d_avg)} ms (zakres ${n(pd.hrv_balanced_low)}–${n(pd.hrv_balanced_high)})`);
   const st = procentStref(wOkresie(wszystkie, tydz)), sm = procentStref(wOkresie(wszystkie, mies)), s6 = procentZSekund(pd.zone_distribution_6w);
   const strefy = (a: number[] | null) => (a ? a.map((x, i) => `Z${i + 1} ${x}%`).join(', ') : 'brak');
   linie.push(`Strefy tętna – tydzień: ${strefy(st)}; 30 dni: ${strefy(sm)}; 6 tygodni: ${strefy(s6)}.`);
