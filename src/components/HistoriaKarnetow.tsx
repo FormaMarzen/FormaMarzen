@@ -92,7 +92,7 @@ export default function HistoriaKarnetow({ supabase, klient }: { supabase: Supab
   return (
     <div className="p-4 space-y-4 text-xs" data-testid="historia-karnetow">
       <div className="bg-sky-50 border border-sky-200 text-sky-900 rounded-xl p-3 leading-relaxed">
-        <strong>Karnety z ostatnich 24 miesięcy.</strong>{' '}
+        <strong>Karnety z ostatnich 24 miesięcy (nie wcześniej niż od 1 września 2026 – wcześniej trwały testy aplikacji).</strong>{' '}
         {startDziennika
           ? <>Od <strong>{startDziennika}</strong> każda zmiana karnetu jest zapisywana automatycznie (dane pewne). </>
           : <>Dziennik zmian karnetów nie ma jeszcze wpisów dla tego klubowicza. </>}
@@ -116,7 +116,7 @@ export default function HistoriaKarnetow({ supabase, klient }: { supabase: Supab
           </thead>
           <tbody className="divide-y divide-slate-100 text-slate-700">
             {historia.length === 0 && (
-              <tr><td colSpan={7} className="p-8 text-center text-slate-400">Brak karnetów w ostatnich 24 miesiącach.</td></tr>
+              <tr><td colSpan={7} className="p-8 text-center text-slate-400">Brak karnetów od 1 września 2026 (w ostatnich 24 miesiącach).</td></tr>
             )}
             {historia.map((h) => {
               const otwarty = !!rozwiniete[h.klucz];

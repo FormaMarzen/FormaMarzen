@@ -75,6 +75,14 @@ export type HistoriaKarnetu = {
 
 const DATA_RE = /^\d{4}-\d{2}-\d{2}/;
 
+// Aplikacja działa naprawdę od 1 września 2026 – wcześniejsze wpisy to okres testów, nie pokazujemy ich.
+export const POCZATEK_HISTORII = '2026-09-01';
+
+function granicaHistorii(dzis: string, miesiecyWstecz: number): string {
+  const g = odejmijMiesiace(dzis, miesiecyWstecz);
+  return g > POCZATEK_HISTORII ? g : POCZATEK_HISTORII;
+}
+
 export function dataWarszawa(iso: string | number | Date | null | undefined): string | null {
   if (iso === null || iso === undefined || iso === '') return null;
   const d = iso instanceof Date ? iso : new Date(iso);
@@ -176,7 +184,7 @@ export function zbudujHistorieKarnetow(params: {
 }): HistoriaKarnetu[] {
   const teraz = params.teraz || new Date();
   const dzis = dataWarszawa(teraz) as string;
-  const granica = odejmijMiesiace(dzis, params.miesiecyWstecz ?? 24);
+  const granica = granicaHistorii(dzis, params.miesiecyWstecz ?? 24);
   const emailKlienta = (params.emailKlienta || '').trim().toLowerCase();
 
   const zbiory = new Map<string, Zbior>();
@@ -332,7 +340,7 @@ export function zbudujHistorieKarnetow(params: {
         }
       }
     }
-    const przedluzenia = [...przedluzeniaMap.values()].sort((a, b) => String(a.data || '').localeCompare(String(b.data || '')));
+    const przedluzenia = [...przedluzeniaMap.values()].filter(p => !p.data || String(p.data) >= granica).sort((a, b) => String(a.data || '').localeCompare(String(b.data || '')));
 
     // ZAWIESZENIA (z karnetu, z globalnej historii, z dziennika)
     const surowe: any[] = [];
@@ -378,7 +386,7 @@ export function zbudujHistorieKarnetow(params: {
         dodajZaw(odZ, doZ, null, null, trwa ? 'trwa' : 'zapisane w karnecie');
       }
     }
-    const zawieszenia = [...zawMap.values()].sort((a, b) => String(a.od).localeCompare(String(b.od)));
+    const zawieszenia = [...zawMap.values()].filter(z => String(z.do && z.do >= String(z.od) ? z.do : z.od) >= granica).sort((a, b) => String(a.od).localeCompare(String(b.od)));
     // sprawdzenie poprawności zawieszeń
     zawieszenia.forEach((z, i) => {
       if (z.od && z.do && z.do < z.od) z.ostrzezenia.push('data końca jest wcześniejsza niż data początku');
@@ -446,9 +454,10 @@ export function zbudujHistorieKarnetow(params: {
 
     const ostatnioWidziany = s.obserwacje.length ? dataWarszawa(s.obserwacje[s.obserwacje.length - 1].czas) : null;
 
-    // tylko ostatnie N miesięcy
+    // tylko ostatnie N miesięcy i nie wcześniej niż start aplikacji
     const koniecDoFiltra = doD || ostatnioWidziany || od;
     if (koniecDoFiltra && koniecDoFiltra < granica && !jestObecny) continue;
+    const pierwszaWGranicy = !!pierwszaObs && (dataWarszawa(pierwszaObs.czas) || '') >= granica;
 
     wynik.push({
       klucz: s.klucz,
@@ -457,7 +466,7 @@ export function zbudujHistorieKarnetow(params: {
       odOpis,
       do: doD,
       status,
-      waznoscPrzyZakupie: pierwszaObs && pierwszaObs.zrodlo !== 'profil' && (s.zdarzenia[0]?.zdarzenie !== 'stan_poczatkowy' || pierwszaObs.zrodlo === 'platnosc')
+      waznoscPrzyZakupie: pierwszaWGranicy && pierwszaObs && pierwszaObs.zrodlo !== 'profil' && (s.zdarzenia[0]?.zdarzenie !== 'stan_poczatkowy' || pierwszaObs.zrodlo === 'platnosc')
         ? tylkoData(pierwszaObs.karnet?.waznyDo)
         : null,
       usunietoDnia: usuniecie && !jestObecny ? dataWarszawa(usuniecie.czas) : null,
@@ -486,7 +495,7 @@ const TYPY_KARNETOWE = [
 ];
 
 export function operacjeKarnetowe(transakcje: any[], miesiecyWstecz = 24, teraz = new Date()) {
-  const granica = odejmijMiesiace(dataWarszawa(teraz) as string, miesiecyWstecz);
+  const granica = granicaHistorii(dataWarszawa(teraz) as string, miesiecyWstecz);
   const lista = (transakcje || [])
     .filter(t => t && TYPY_KARNETOWE.includes(String(t.typ_operacji || '')))
     .filter(t => (dataWarszawa(t.created_at) || '') >= granica)
