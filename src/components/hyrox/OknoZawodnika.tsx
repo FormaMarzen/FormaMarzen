@@ -10,6 +10,7 @@ import {
   ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni,
   polaczDni, wOkresie, sredniaPol, formatWartosci, zmiana,
   procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu, ZRODLA_PROGOW,
+  POLA_SKLADU, czyPoleSkladu, pomiarySkladu, zmianaSkladu,
   type DzienHyrox, type SamopoczucieHyrox, type AktywnoscHyrox, type PozycjaLegendy,
 } from '@/lib/hyrox';
 import { authFetch } from '@/lib/authFetch';
@@ -93,6 +94,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [formNotatka, setFormNotatka] = useState('');
   const [komunikat, setKomunikat] = useState<string | null>(null);
   const [odswiez, setOdswiez] = useState(0);
+  const [sklad, setSklad] = useState<{ data: string; dane: Record<string, any> }[]>([]);
   const [tryb, setTryb] = useState<'dzis' | 'tydzien' | 'miesiac'>('dzis');
 
   // zapamiętany okres: osobno wybór administratora i wybór zawodnika
@@ -145,16 +147,19 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
     (async () => {
       if (odswiez === 0) setLadowanie(true);
       const odDaty = dodajDni(miesiac.od, -1);
-      const [d, a, p] = await Promise.all([
+      const [d, a, p, sk] = await Promise.all([
         supabase.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', zawodnik.id).gte('data', odDaty).order('data'),
         supabase.from('hyrox_aktywnosci').select('id, zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie')
           .eq('klient_id', zawodnik.id).gte('start_at', `${dodajDni(dzisWarszawa(), -15)}T00:00:00Z`).order('start_at', { ascending: false }),
         supabase.from('hyrox_profil').select('dane, pobrano_at').eq('klient_id', zawodnik.id).maybeSingle(),
+        supabase.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', zawodnik.id)
+          .gte('data', dodajDni(dzisWarszawa(), -90)).not('dane->sklad_waga_kg', 'is', null).order('data', { ascending: false }),
       ]);
       if (anulowano) return;
       setDni((d.data as DzienHyrox[]) || []);
       setAktywnosci((a.data as AktywnoscHyrox[]) || []);
       setProfil((p.data as any) || null);
+      setSklad(pomiarySkladu((sk.data as DzienHyrox[]) || []));
       await Promise.all([wczytajPlany(), wczytajSamopoczucie()]);
       if (!anulowano) setLadowanie(false);
     })();
@@ -167,7 +172,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   // „Dziś” = najnowszy dzień z danymi z zegarka (zwykle dzisiejszy; sen i HRV dotyczą ostatniej nocy)
   const ostatniDzien = useMemo(() => {
     const dzis = dzisWarszawa();
-    const zDanymi = wszystkieDni.filter(d => d.data <= dzis && Object.keys(d.dane || {}).some(k => k !== 'zones_sec' && k !== 'doms' && k !== 'rpe' && d.dane[k] !== null));
+    const zDanymi = wszystkieDni.filter(d => d.data <= dzis && Object.keys(d.dane || {}).some(k => k !== 'zones_sec' && k !== 'doms' && k !== 'rpe' && !czyPoleSkladu(k) && d.dane[k] !== null));
     const ost = zDanymi[zDanymi.length - 1];
     if (!ost) return null;
     const dzisiejsze = wszystkieDni.find(d => d.data === ost.data);
@@ -417,6 +422,46 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* SKŁAD CIAŁA */}
+      <section className="space-y-3" data-testid="hyrox-sklad">
+        <h3 className="text-xs font-black uppercase tracking-wider text-slate-600">4. Waga i skład ciała (Garmin) <span className="normal-case font-bold text-slate-400">– ostatni pomiar i zmiana w ciągu ok. 30 dni</span></h3>
+        {sklad.length === 0 ? (
+          <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm text-xs text-slate-400">Brak pomiarów z ostatnich 90 dni (waga Garmin Index albo wpis wagi w Garmin Connect).</div>
+        ) : (<>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {POLA_SKLADU.filter(pole => typeof sklad[0].dane[pole.klucz] === 'number').map(pole => {
+              const z = zmianaSkladu(sklad, pole.klucz);
+              const kolor = z === null || z === 0 || pole.lepiejWiecej == null ? 'text-slate-500' : (z > 0) === pole.lepiejWiecej ? 'text-emerald-600' : 'text-rose-600';
+              return (
+                <Karta key={pole.klucz} tytul={pole.nazwa} wartosc={`${fmt(sklad[0].dane[pole.klucz], pole.m)}${pole.jedn ? ` ${pole.jedn}` : ''}`}
+                  linia2={<>
+                    <div>pomiar: {sklad[0].data}</div>
+                    {z !== null && <div className={`font-bold ${kolor}`}>{z > 0 ? '+' : ''}{fmt(z, 1)}{pole.jedn ? ` ${pole.jedn}` : ''} w ok. 30 dni</div>}
+                  </>} />
+              );
+            })}
+          </div>
+          <div className="bg-white border border-sky-200 rounded-2xl shadow-sm overflow-x-auto">
+            <table className="w-full text-xs min-w-[620px]" data-testid="hyrox-sklad-tabela">
+              <thead>
+                <tr className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 text-left border-b border-slate-200">
+                  <th className="py-2 px-3">Data</th>
+                  {POLA_SKLADU.filter(pole => sklad.some(x => typeof x.dane[pole.klucz] === 'number')).map(pole => <th key={pole.klucz} className="py-2 px-3">{pole.nazwa}{pole.jedn ? ` (${pole.jedn})` : ''}</th>)}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {sklad.slice(0, 20).map(x => (
+                  <tr key={x.data}>
+                    <td className="py-1.5 px-3 font-mono whitespace-nowrap">{x.data}</td>
+                    {POLA_SKLADU.filter(pole => sklad.some(y => typeof y.dane[pole.klucz] === 'number')).map(pole => <td key={pole.klucz} className="py-1.5 px-3 font-mono">{fmt(x.dane[pole.klucz], pole.m)}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>)}
       </section>
 
       {/* PLIKI I ZRZUTY OD ZAWODNIKA */}
