@@ -304,6 +304,7 @@ export default function RootLayout({
   const [hasUnreadWyzwania, setHasUnreadWyzwania] = useState<boolean>(false);
   const [hasUnreadBonus, setHasUnreadBonus] = useState<boolean>(false);
   const [hasUnreadSklep, setHasUnreadSklep] = useState<boolean>(false);
+  const [hasUnreadHyrox, setHasUnreadHyrox] = useState<boolean>(false);
 
   const [dostepneKarnety, setDostepneKarnety] = useState<any[]>([]);
 
@@ -423,10 +424,12 @@ export default function RootLayout({
       checkAllBadges(currentClientId, profileEmail, appRole);
     };
     window.addEventListener('focus', handleFocus);
+    window.addEventListener('hyrox-obejrzane', handleFocus);
 
     return () => {
       supabase.removeChannel(channel);
       window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('hyrox-obejrzane', handleFocus);
     };
   }, [appRole, currentClientId, profileEmail]);
 
@@ -1061,7 +1064,8 @@ export default function RootLayout({
       hasUnreadOdziez ||
       hasUnreadWyzwania ||
       hasUnreadBonus ||
-      hasUnreadSklep
+      hasUnreadSklep ||
+      hasUnreadHyrox
     );
   }, [
     hasUnreadInterpretation,
@@ -1072,7 +1076,8 @@ export default function RootLayout({
     hasUnreadOdziez,
     hasUnreadWyzwania,
     hasUnreadBonus,
-    hasUnreadSklep
+    hasUnreadSklep,
+    hasUnreadHyrox
   ]);
 
   const checkAllBadges = async (cId: number | string | null, email: string, role: 'admin' | 'trener' | 'klubowicz') => {
@@ -1095,6 +1100,14 @@ export default function RootLayout({
         if (bloodData && bloodData.length > 0) bloodUnread = true;
       }
       setHasUnreadInterpretation(bloodUnread);
+
+      // HYROX: nowe pliki / DOMS od zawodników (tylko administrator)
+      if (role === 'admin') {
+        const { data: hz } = await supabase.from('hyrox_zawodnicy').select('nowe_dane_at, obejrzane_at').eq('aktywny', true);
+        setHasUnreadHyrox((hz || []).some((r: any) => r.nowe_dane_at && (!r.obejrzane_at || r.nowe_dane_at > r.obejrzane_at)));
+      } else {
+        setHasUnreadHyrox(false);
+      }
 
       const { data: redukcjeData } = await supabase
         .from('klub_redukcja_edycje')
@@ -1541,6 +1554,8 @@ export default function RootLayout({
                                   showBadge = hasUnreadBonus;
                                 } else if (item.href === '/sklep') {
                                   showBadge = hasUnreadSklep && appRole === 'admin';
+                                } else if (item.href === '/hyrox') {
+                                  showBadge = hasUnreadHyrox && appRole === 'admin';
                                 }
 
                                 return (
@@ -1559,7 +1574,7 @@ export default function RootLayout({
                                       <span className="truncate">{item.label}</span>
                                     </div>
                                     {showBadge && (
-                                      <span className="relative flex h-4 w-4 shrink-0 ml-1">
+                                      <span className="relative flex h-4 w-4 shrink-0 ml-1" data-testid={`menu-kropka-${item.href.replace(/[^a-z]/g, '')}`}>
                                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
                                         <span className="relative inline-flex rounded-full h-4 w-4 bg-rose-600 text-[10px] font-black text-white items-center justify-center shadow">
                                           !

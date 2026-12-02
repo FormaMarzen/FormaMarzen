@@ -28,14 +28,16 @@ export default function HyroxPage() {
   const [ja, setJa] = useState<Osoba | null>(null);
   const [mamDostep, setMamDostep] = useState(false);
   const [zawodnicy, setZawodnicy] = useState<Osoba[]>([]);
+  const [noweOd, setNoweOd] = useState<Set<number>>(new Set());
   const [szukaj, setSzukaj] = useState('');
   const [wyniki, setWyniki] = useState<Osoba[]>([]);
   const [wybrany, setWybrany] = useState<Osoba | null>(null);
   const [zmienianie, setZmienianie] = useState(false);
 
   const wczytajZawodnikow = async () => {
-    const { data: z } = await supabase.from('hyrox_zawodnicy').select('klient_id').eq('aktywny', true);
+    const { data: z } = await supabase.from('hyrox_zawodnicy').select('klient_id, nowe_dane_at, obejrzane_at').eq('aktywny', true);
     const ids = (z || []).map(r => r.klient_id);
+    setNoweOd(new Set((z || []).filter(r => r.nowe_dane_at && (!r.obejrzane_at || r.nowe_dane_at > r.obejrzane_at)).map(r => Number(r.klient_id))));
     if (ids.length === 0) { setZawodnicy([]); return; }
     const { data: k } = await supabase.from('klienci').select(KOLUMNY_ADMIN).in('id', ids);
     setZawodnicy(((k || []) as Record<string, unknown>[]).map(naOsobe).sort((a, b) => a.nazwisko.localeCompare(b.nazwisko, 'pl')));
@@ -154,9 +156,10 @@ export default function HyroxPage() {
               : (
                 <div className="flex flex-wrap gap-2">
                   {zawodnicy.map(z => (
-                    <button key={z.id} onClick={() => setWybrany(z)} data-testid="hyrox-zawodnik"
+                    <button key={z.id} onClick={() => { setWybrany(z); setNoweOd(prev => { const n = new Set(prev); n.delete(z.id); return n; }); }} data-testid="hyrox-zawodnik"
                       className={`text-xs font-bold px-3 py-1.5 rounded-xl border cursor-pointer ${wybrany?.id === z.id ? 'bg-sky-900 text-white border-sky-900' : 'bg-sky-50 text-sky-900 border-sky-200 hover:bg-sky-100'}`}>
                       {z.imie} {z.nazwisko}
+                      {noweOd.has(z.id) && wybrany?.id !== z.id && <span className="inline-block w-2.5 h-2.5 rounded-full bg-rose-500 ml-1.5 align-middle" data-testid="hyrox-kropka" title="Nowe dane od zawodnika" />}
                     </button>
                   ))}
                 </div>
@@ -168,10 +171,7 @@ export default function HyroxPage() {
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-bold text-slate-600">Dostęp HYROX dla {wybrany.imie} {wybrany.nazwisko}:</span>
                 {idZawodnikow.has(wybrany.id) ? (
-                  <>
-                    <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 font-black px-2.5 py-1 rounded-lg">✓ włączony</span>
-                    <button disabled={zmienianie} onClick={() => ustawDostep(wybrany, false)} className="bg-rose-50 text-rose-700 border border-rose-200 font-bold px-2.5 py-1 rounded-lg cursor-pointer">Odbierz dostęp</button>
-                  </>
+                  <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 font-black px-2.5 py-1 rounded-lg">✓ włączony <span className="font-bold text-emerald-600">(odebrać można w Klienci → profil)</span></span>
                 ) : (
                   <button disabled={zmienianie} onClick={() => ustawDostep(wybrany, true)} data-testid="hyrox-nadaj"
                     className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black px-3 py-1.5 rounded-lg cursor-pointer">+ Nadaj dostęp HYROX</button>

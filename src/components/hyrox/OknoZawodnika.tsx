@@ -12,6 +12,8 @@ import {
   procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu,
   type DzienHyrox, type SamopoczucieHyrox, type AktywnoscHyrox, type PozycjaLegendy,
 } from '@/lib/hyrox';
+import PanelGarmin from './PanelGarmin';
+import PlikiZawodnika from './PlikiZawodnika';
 
 type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
 type Plan = { id: number; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
@@ -88,8 +90,18 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [formRpe, setFormRpe] = useState(5);
   const [formNotatka, setFormNotatka] = useState('');
   const [komunikat, setKomunikat] = useState<string | null>(null);
+  const [odswiez, setOdswiez] = useState(0);
 
   const tydzien = useMemo(() => ostatniTydzien(), []);
+
+  // administrator otworzył okno zawodnika -> znika czerwona kropka
+  useEffect(() => {
+    if (!czyAdmin) return;
+    (async () => {
+      await supabase.from('hyrox_zawodnicy').update({ obejrzane_at: new Date().toISOString() }).eq('klient_id', zawodnik.id);
+      if (typeof window !== 'undefined') window.dispatchEvent(new Event('hyrox-obejrzane'));
+    })();
+  }, [supabase, zawodnik.id, czyAdmin]);
   const miesiac = useMemo(() => ostatnie30Dni(), []);
 
   const wczytajPlany = useCallback(async () => {
@@ -112,7 +124,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   useEffect(() => {
     let anulowano = false;
     (async () => {
-      setLadowanie(true);
+      if (odswiez === 0) setLadowanie(true);
       const odDaty = dodajDni(miesiac.od, -1);
       const [d, a, p] = await Promise.all([
         supabase.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', zawodnik.id).gte('data', odDaty).order('data'),
@@ -128,7 +140,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       if (!anulowano) setLadowanie(false);
     })();
     return () => { anulowano = true; };
-  }, [supabase, zawodnik.id, miesiac.od, wczytajPlany, wczytajSamopoczucie]);
+  }, [supabase, zawodnik.id, miesiac.od, wczytajPlany, wczytajSamopoczucie, odswiez]);
 
   const wszystkieDni = useMemo(() => polaczDni(dni, samopoczucie), [dni, samopoczucie]);
   const srTydzien = useMemo(() => sredniaPol(wOkresie(wszystkieDni, tydzien)), [wszystkieDni, tydzien]);
@@ -209,15 +221,8 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {komunikat && <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold rounded-xl px-4 py-2" data-testid="hyrox-komunikat">{komunikat}</div>}
 
-      {/* POŁĄCZENIE Z ZEGARKIEM (etap 2) */}
-      <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-4 text-xs text-slate-600 flex items-center gap-3">
-        <span className="text-xl">⌚</span>
-        <div>
-          <strong className="text-slate-800">Połączenie z Garmin Connect – w przygotowaniu.</strong>{' '}
-          Dane z zegarka będą pobierane automatycznie w każdą sobotę o 20:00 (ostatnie 30 dni).
-          {profil?.pobrano_at && <> Ostatnie pobranie: {new Date(profil.pobrano_at).toLocaleString('pl-PL')}.</>}
-        </div>
-      </div>
+      {/* POŁĄCZENIE Z ZEGARKIEM */}
+      <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
 
       {/* PLAN MAKROCYKLU */}
       <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plany">
@@ -342,6 +347,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
           </table>
         </div>
       </section>
+
+      {/* PLIKI I ZRZUTY OD ZAWODNIKA */}
+      <PlikiZawodnika supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} />
 
       {/* DOMS / RPE */}
       <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-samopoczucie">
