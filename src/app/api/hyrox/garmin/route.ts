@@ -1,8 +1,10 @@
 // HYROX – połączenie z Garmin Connect (wywołuje przeglądarka zawodnika albo administratora).
-// Akcje: polacz (e-mail + hasło, hasło NIE jest zapisywane), mfa (kod z SMS/e-maila), rozlacz, pobierz (teraz).
+// Akcje: polacz (e-mail + hasło, hasło NIE jest zapisywane), mfa (kod z SMS/e-maila), rozlacz, pobierz (teraz),
+// progi (tylko administrator: ręczne HRmax / LTHR zamiast wartości z zegarka; puste = znowu z zegarka).
 import { NextResponse } from 'next/server';
 import { supabaseSerwer, ktoWywoluje } from '@/lib/supabaseSerwer';
 import { mozeZarzadzac } from '@/lib/garmin/uprawnienia';
+import { isAdminEmail } from '@/lib/admin';
 import { zaloguj, potwierdzMfa, type StanMfa, type GarminTokeny } from '@/lib/garmin/klient';
 import { zaszyfruj, odszyfruj } from '@/lib/garmin/szyfrowanie';
 import { pobierzDlaZawodnika } from '@/lib/garmin/pobieranie';
@@ -69,6 +71,32 @@ export async function POST(request: Request) {
 
     if (akcja === 'pobierz') {
       const pobrano = await pobierzDlaZawodnika(klientId);
+      return NextResponse.json({ ok: true, pobrano });
+    }
+
+    if (akcja === 'progi') {
+      if (!isAdminEmail(kto.email)) return blad('Tylko administrator może zmieniać progi tętna.', 403);
+      const wartosc = (v: unknown, min: number, max: number): number | null | 'zla' => {
+        if (v === null || v === undefined || v === '') return null;
+        const n = Math.round(Number(v));
+        return Number.isFinite(n) && n >= min && n <= max ? n : 'zla';
+      };
+      const hrMax = wartosc(cialo.hr_max, 140, 215), lthr = wartosc(cialo.lthr, 120, 200);
+      if (hrMax === 'zla') return blad('HRmax musi być liczbą od 140 do 215.');
+      if (lthr === 'zla') return blad('LTHR musi być liczbą od 120 do 200.');
+      if (hrMax && lthr && lthr >= hrMax) return blad('LTHR musi być niższe niż HRmax.');
+      const { data: p } = await db.from('hyrox_profil').select('dane').eq('klient_id', klientId).maybeSingle();
+      const dane: Record<string, unknown> = { ...((p?.dane as Record<string, unknown>) || {}) };
+      const zrodlo = { ...((dane.progi_zrodlo as Record<string, string>) || {}) };
+      dane.reczne_hr_max = hrMax; dane.reczne_lthr = lthr;
+      if (hrMax) { dane.hr_max = hrMax; zrodlo.hr_max = 'reczne'; } else if (zrodlo.hr_max === 'reczne') zrodlo.hr_max = 'szacunek';
+      if (lthr) { dane.lthr_bpm = lthr; zrodlo.lthr = 'reczne'; } else if (zrodlo.lthr === 'reczne') zrodlo.lthr = 'szacunek';
+      dane.progi_zrodlo = zrodlo;
+      const { error: e } = await db.from('hyrox_profil').upsert([{ klient_id: klientId, dane }], { onConflict: 'klient_id' });
+      if (e) return blad('Nie udało się zapisać progów.', 500);
+      // przeliczenie stref treningów od razu (gdy zegarek połączony)
+      const { data: g } = await db.from('hyrox_garmin').select('klient_id').eq('klient_id', klientId).maybeSingle();
+      const pobrano = g ? await pobierzDlaZawodnika(klientId).catch((er: Error) => ({ blad: er.message })) : null;
       return NextResponse.json({ ok: true, pobrano });
     }
 

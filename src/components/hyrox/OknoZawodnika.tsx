@@ -9,9 +9,10 @@ import {
   WSKAZNIKI_DZIENNE, LEGENDA_DZIENNA, LEGENDA_MODEL,
   ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni,
   polaczDni, wOkresie, sredniaPol, formatWartosci, zmiana,
-  procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu,
+  procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu, ZRODLA_PROGOW,
   type DzienHyrox, type SamopoczucieHyrox, type AktywnoscHyrox, type PozycjaLegendy,
 } from '@/lib/hyrox';
+import { authFetch } from '@/lib/authFetch';
 import PanelGarmin from './PanelGarmin';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
@@ -224,6 +225,21 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
   const profilD = profil?.dane || {};
   const fmt = (v: any, m = 0) => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? '–' : String(Math.round(Number(v) * Math.pow(10, m)) / Math.pow(10, m)).replace('.', ',');
+  const zrodloProgow = (k: 'hr_max' | 'lthr') => ZRODLA_PROGOW[profilD.progi_zrodlo?.[k]] || 'brak informacji';
+
+  // administrator: ręczne HRmax / LTHR (puste pole = znowu wartość z zegarka)
+  const ustawProgi = async () => {
+    const hr = window.prompt('HRmax (tętno maksymalne). Zostaw puste, aby brać wartość z zegarka:', profilD.reczne_hr_max ? String(profilD.reczne_hr_max) : '');
+    if (hr === null) return;
+    const lt = window.prompt('LTHR (próg mleczanowy). Zostaw puste, aby brać wartość z zegarka:', profilD.reczne_lthr ? String(profilD.reczne_lthr) : '');
+    if (lt === null) return;
+    setKomunikat('Zapisuję progi i przeliczam strefy…');
+    const res = await authFetch('/api/hyrox/garmin', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ akcja: 'progi', klient_id: zawodnik.id, hr_max: hr.trim() || null, lthr: lt.trim() || null }) });
+    const w = await res.json().catch(() => ({ ok: false }));
+    setKomunikat(w.ok ? 'Progi zapisane.' : (w.blad || 'Nie udało się zapisać progów.'));
+    if (w.ok) setOdswiez(n => n + 1);
+  };
 
   return (
     <div className="space-y-6" data-testid="hyrox-okno">
@@ -347,7 +363,11 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
           <Karta tytul="ATL (zmęczenie 7d)" wartosc={fmt(profilD.atl_7d)} kolor="text-amber-600" />
           <Karta tytul="TSB (świeżość)" wartosc={profilD.tsb_form != null ? `${Number(profilD.tsb_form) > 0 ? '+' : ''}${fmt(profilD.tsb_form)}` : '–'} kolor="text-emerald-600" />
           <Karta tytul="VO2max / Endurance" wartosc={fmt(profilD.vo2max_running, 1)} dopisek={profilD.endurance_score != null ? `/ ${fmt(profilD.endurance_score)}` : null} />
-          <Karta tytul="LTHR / HRmax" wartosc={`${fmt(profilD.lthr_bpm)} / ${fmt(profilD.hr_max)}`} />
+          <Karta tytul="LTHR / HRmax" wartosc={`${fmt(profilD.lthr_bpm)} / ${fmt(profilD.hr_max)}`}
+            linia2={<>
+              <div data-testid="hyrox-progi-zrodlo">LTHR: {zrodloProgow('lthr')} • HRmax: {zrodloProgow('hr_max')}</div>
+              {czyAdmin && <button onClick={ustawProgi} data-testid="hyrox-progi-ustaw" className="font-bold text-sky-800 underline cursor-pointer">Ustaw ręcznie</button>}
+            </>} />
           <Karta tytul="EF & dryf tętna" wartosc={fmt(profilD.avg_running_economy, 3)} dopisek={profilD.avg_cardiac_drift_pct != null ? `(${fmt(profilD.avg_cardiac_drift_pct, 1)}%)` : null} />
         </div>
         <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm overflow-x-auto">

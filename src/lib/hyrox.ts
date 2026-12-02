@@ -235,6 +235,14 @@ export function formatCzasu(czasS: number | null): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
 }
 
+// skąd pochodzą progi tętna (HRmax / LTHR) zapisane w profilu
+export const ZRODLA_PROGOW: Record<string, string> = {
+  zegarek: 'z ustawień zegarka',
+  reczne: 'ustawione ręcznie przez trenera',
+  treningi: 'obliczone z treningów (zegarek nie podał wartości)',
+  szacunek: 'szacunkowe',
+};
+
 // ---------- legenda (teksty jak w Hybrid Coach) ----------
 export type PozycjaLegendy = { skrot: string; tytul: string; opis: string; norma: string };
 

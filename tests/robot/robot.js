@@ -916,6 +916,29 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: panel łącznika dla trenera AI', panelLacznika, { note: '' });
   const mcpZly = await (await lokalnie()).post(`${BASE_URL}/api/mcp/fm_${'x'.repeat(43)}`, { data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
   record('gość', 'zabezpieczenie', 'HYROX: łącznik AI odrzuca zły klucz', mcpZly.status() === 404, { note: `status ${mcpZly.status()}` });
+  // progi tętna: źródło widoczne, ręczne ustawienie tylko dla administratora
+  const zrodloProgow = await pageK.locator('[data-testid=hyrox-progi-zrodlo]').isVisible().catch(() => false);
+  const przyciskProgow = await pageK.locator('[data-testid=hyrox-progi-ustaw]').count();
+  record('klubowicz', 'czynność', 'HYROX: źródło HRmax/LTHR widoczne, bez ręcznej zmiany', zrodloProgow && przyciskProgow === 0, { note: `przycisk ${przyciskProgow}` });
+  const progiPost = async (tok, dane) => (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin`, { data: { akcja: 'progi', klient_id: kid, ...dane }, headers: { Authorization: `Bearer ${tok}` } });
+  const progiK = await progiPost(tokK, { hr_max: 200, lthr: 170 });
+  record('klubowicz', 'zabezpieczenie', 'HYROX: progi tętna zmienia tylko administrator', [401, 403].includes(progiK.status()), { note: `status ${progiK.status()}` });
+  // pełny zapis progów wymaga klucza serwera (lokalnie zwykle go brak – wtedy tylko zabezpieczenie powyżej)
+  const stanSerwera = await (await (await lokalnie()).get(`${BASE_URL}/api/status-serwera`)).json().catch(() => ({}));
+  if (stanSerwera.klucz_serwera === 'dziala') {
+    const progiZle = await progiPost(tokA, { hr_max: 300, lthr: 170 });
+    record('admin', 'czynność', 'HYROX: błędne HRmax odrzucone', progiZle.status() === 400, { note: `status ${progiZle.status()}` });
+    const [profPrzed] = await rest(`hyrox_profil?select=dane&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    const progiA = await progiPost(tokA, { hr_max: 189, lthr: 167 });
+    const [profPo] = await rest(`hyrox_profil?select=dane&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    const okProgi = progiA.status() === 200 && profPo && profPo.dane.hr_max === 189 && profPo.dane.lthr_bpm === 167 && profPo.dane.progi_zrodlo?.hr_max === 'reczne';
+    record('admin', 'czynność', 'HYROX: ręczne HRmax/LTHR zapisane', !!okProgi, { note: `status ${progiA.status()}` });
+    const progiCzysc = await progiPost(tokA, { hr_max: null, lthr: null });
+    const [profCzysc] = await rest(`hyrox_profil?select=dane&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    record('admin', 'czynność', 'HYROX: powrót do progów z zegarka', progiCzysc.status() === 200 && profCzysc && !profCzysc.dane.reczne_hr_max && !profCzysc.dane.reczne_lthr, { note: '' });
+    if (profPrzed) await rest(`hyrox_profil?klient_id=eq.${kid}`, 'patch', { dane: profPrzed.dane }, tokA);
+    else await rest(`hyrox_profil?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+  }
   const klucze = await rest('hyrox_lacznik?select=klucz_hash&limit=5', 'get', undefined, tokA);
   record('admin', 'zabezpieczenie', 'HYROX: klucze łącznika tylko dla serwera', Array.isArray(klucze) ? klucze.length === 0 : true, { note: '' });
   await ctxK.close();
