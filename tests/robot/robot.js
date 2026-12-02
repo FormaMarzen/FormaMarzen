@@ -616,6 +616,82 @@ async function flowRegistration(browser, shotsDir) {
   if (Array.isArray(rows)) for (const r of rows) await rest(`klienci?id=eq.${r.id}`, 'delete');
 }
 
+// REJESTRACJA Z POLECENIEM: funkcje w bazie (sprawdzenie e-maila, kod ambasadora, nagroda) i strony rejestracji
+async function flowRegistrationReferral(browser, shotsDir) {
+  const [amb] = await rest(`klienci?select=id,referral_code,rabat,discount&"E-mail"=eq.${ACCOUNTS.klubowicz.email}`);
+  if (!amb || !amb.referral_code) {
+    record('gość', 'czynność', 'rejestracja z poleceniem', false, { skipped: true, note: 'klient testowy nie ma kodu polecającego' });
+    return;
+  }
+  // 1. funkcje dostępne dla niezalogowanego: tylko tak/nie oraz imię i nazwisko ambasadora
+  const istnieje = await rest('rpc/czy_konto_istnieje', 'post', { p_email: ACCOUNTS.klubowicz.email.toUpperCase() });
+  const nieIstnieje = await rest('rpc/czy_konto_istnieje', 'post', { p_email: `nikt.${Date.now()}@example.com` });
+  record('gość', 'czynność', 'rejestracja: sprawdzenie zajętego e-maila', istnieje === true && nieIstnieje === false, { note: `${istnieje}/${nieIstnieje}` });
+  const znalezieni = await rest('rpc/znajdz_ambasadora', 'post', { p_kod: amb.referral_code.toLowerCase() });
+  const pola = Array.isArray(znalezieni) && znalezieni[0] ? Object.keys(znalezieni[0]).sort().join(',') : '';
+  const okAmb = pola === 'id,imie,nazwisko,referral_code' && znalezieni[0].id === amb.id;
+  record('gość', 'czynność', 'rejestracja: kod ambasadora (tylko imię i nazwisko)', okAmb, { note: okAmb ? '' : JSON.stringify(znalezieni).slice(0, 120) });
+  const nagrodaGosc = await rest('rpc/nagrodz_ambasadora', 'post', { p_referrer_id: amb.id });
+  const zablokowane = !(nagrodaGosc && typeof nagrodaGosc === 'object' && 'rabat' in nagrodaGosc);
+  record('gość', 'zabezpieczenie', 'rejestracja: gość nie nalicza nagrody ambasadora', zablokowane, { note: zablokowane ? '' : JSON.stringify(nagrodaGosc).slice(0, 120) });
+
+  // 2. strony rejestracji pokazują ambasadora z kodu
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const page = await ctx.newPage();
+  for (const [p, tekst] of [['/rejestracja', 'Dołączasz z polecenia'], ['/rejestracja-karnet', 'Dołączasz z rekomendacji']]) {
+    const sink = []; attachCollectors(page, sink);
+    await page.goto(`${BASE_URL}${p}?ref=${amb.referral_code}`);
+    await waitForApp(page);
+    const widac = await page.getByText(tekst, { exact: false }).first().isVisible().catch(() => false);
+    const imie = await page.getByText('Klient Testowy', { exact: false }).first().isVisible().catch(() => false);
+    await page.screenshot({ path: path.join(shotsDir, `gosc${p.replace(/\//g, '_')}_polecenie.png`) }).catch(() => {});
+    page.removeAllListeners('pageerror'); page.removeAllListeners('console'); page.removeAllListeners('response');
+    record('gość', 'strona', `${p}?ref= – ambasador z kodu`, widac && imie, { note: widac && imie ? '' : `nie widać ambasadora ${sink.slice(0, 2).join(' | ')}` });
+  }
+  // 3. zajęty e-mail w formularzu
+  {
+    await page.goto(BASE_URL + '/rejestracja-ogolna');
+    await waitForApp(page);
+    await page.fill('input[placeholder="Imię *"]', 'Robot');
+    await page.fill('input[placeholder="Nazwisko *"]', 'Duplikat');
+    await page.fill('input[placeholder="Adres e-mail *"]', ACCOUNTS.klubowicz.email);
+    await page.fill('input[placeholder="Numer telefonu *"]', '500000098');
+    await page.fill('input[type=password]', 'RobotTest123!');
+    await page.locator('input[type=checkbox]').first().check({ force: true }).catch(() => {});
+    await page.locator('button:has-text("ZAREJESTRUJ")').click().catch(() => {});
+    const komunikat = await page.getByText('już istnieje', { exact: false }).first().waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+    record('gość', 'czynność', 'rejestracja: odmowa dla zajętego e-maila', komunikat, { note: komunikat ? '' : 'brak komunikatu o istniejącym koncie' });
+  }
+  await ctx.close();
+
+  // 4. nagroda dla ambasadora: nowy klubowicz z polecenia (konto + profil + polecenie) wywołuje funkcję
+  const email = `robot.polecony.${Date.now()}@example.com`;
+  const signup = await api.post(`${TEST_URL}/auth/v1/signup`, { headers: { apikey: TEST_ANON }, data: { email, password: 'RobotTest123!' } });
+  const sj = await signup.json().catch(() => ({}));
+  const tok = sj.access_token;
+  if (!tok) {
+    record('gość', 'czynność', 'rejestracja: nagroda dla ambasadora', false, { skipped: true, note: `brak sesji po rejestracji (${sj.error_code || signup.status()})` });
+    return;
+  }
+  const nowyId = Date.now();
+  const czasStart = new Date(Date.now() - 2000).toISOString();
+  await rest('klienci', 'post', { id: nowyId, 'Imię': 'Robot', 'Nazwisko': 'Polecony', 'E-mail': email, karnetyKlubowicza: [], referred_by: amb.id }, tok);
+  const ref = await rest('referrals', 'post', { referrer_id: amb.id, referred_client_id: nowyId, pass_name: 'OPEN (robot)', pass_price: 250, is_qualified: true, status: 'confirmed' }, tok);
+  const wynik = await rest('rpc/nagrodz_ambasadora', 'post', { p_referrer_id: amb.id }, tok);
+  const [po] = await rest(`klienci?select=rabat,discount&id=eq.${amb.id}`);
+  const wiad = await rest(`czat_wiadomosci?select=id,tresc&odbiorca_id=eq.${amb.id}&nadawca_id=eq.5000&created_at=gte.${encodeURIComponent(czasStart)}`);
+  const okNagroda = wynik && typeof wynik === 'object' && po && po.rabat === wynik.rabat && Array.isArray(wiad) && wiad.some(w => String(w.tresc).includes('Robot Polecony'));
+  record('gość', 'czynność', 'rejestracja: nagroda dla ambasadora (rabat + wiadomość)', !!okNagroda, { note: okNagroda ? `rabat ${po.rabat}%` : `wynik ${JSON.stringify(wynik).slice(0, 80)}, wiadomości ${Array.isArray(wiad) ? wiad.length : '?'}` });
+  // obcy klubowicz (bez polecenia) nie może naliczyć nagrody
+  const obcy = await rest('rpc/nagrodz_ambasadora', 'post', { p_referrer_id: amb.id }, await tokenFor('trener'));
+  record('trener', 'zabezpieczenie', 'rejestracja: nagroda tylko dla poleconego', !(obcy && typeof obcy === 'object' && 'rabat' in obcy), { note: '' });
+  // sprzątanie
+  if (Array.isArray(wiad)) for (const w of wiad) await rest(`czat_wiadomosci?id=eq.${w.id}`, 'delete');
+  if (Array.isArray(ref)) for (const r of ref) await rest(`referrals?id=eq.${r.id}`, 'delete');
+  await rest(`klienci?id=eq.${nowyId}`, 'delete');
+  await rest(`klienci?id=eq.${amb.id}`, 'patch', { rabat: amb.rabat, discount: amb.discount });
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
@@ -651,6 +727,7 @@ async function flowRegistration(browser, shotsDir) {
   await flowTrainerAttendance(browser, shotsDir);
   if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
   await flowRegistration(browser, shotsDir);
+  await flowRegistrationReferral(browser, shotsDir);
   await securityProbes();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));

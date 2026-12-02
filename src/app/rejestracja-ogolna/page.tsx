@@ -162,11 +162,8 @@ export default function GeneralRegistrationPage() {
 
     try {
       // Weryfikacja czy adres e-mail już istnieje w tabeli klienci (niewrażliwa na wielkość liter)
-      const { data: existingClientCheck } = await supabase
-        .from('klienci')
-        .select('id')
-        .ilike('E-mail', cleanEmail)
-        .maybeSingle();
+      // sprawdzenie przez funkcję w bazie (zwraca tylko tak/nie – bez odczytu cudzych profili)
+      const { data: existingClientCheck } = await supabase.rpc('czy_konto_istnieje', { p_email: cleanEmail });
 
       if (existingClientCheck) {
         setErrorMsg('Konto z tym adresem e-mail już istnieje! Przejdź do ekranu logowania.');
