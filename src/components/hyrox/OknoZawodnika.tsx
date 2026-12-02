@@ -17,6 +17,7 @@ import { authFetch } from '@/lib/authFetch';
 import PanelGarmin from './PanelGarmin';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
+import SzczegolyAktywnosci from './SzczegolyAktywnosci';
 
 type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | null; avatarUrl?: string | null };
 type Plan = { id: number; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
@@ -94,6 +95,8 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [formNotatka, setFormNotatka] = useState('');
   const [komunikat, setKomunikat] = useState<string | null>(null);
   const [odswiez, setOdswiez] = useState(0);
+  const [szczegolyId, setSzczegolyId] = useState<string | null>(null);
+  const zamknijSzczegoly = useCallback(() => setSzczegolyId(null), []);
   const [sklad, setSklad] = useState<{ data: string; dane: Record<string, any> }[]>([]);
   const [tryb, setTryb] = useState<'dzis' | 'tydzien' | 'miesiac'>('dzis');
 
@@ -403,11 +406,11 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
             <thead>
               <tr className="bg-slate-50 text-[10px] uppercase tracking-wider text-slate-500 text-left border-b border-slate-200">
                 <th className="py-2 px-3">Data</th><th className="py-2 px-3">Aktywność</th><th className="py-2 px-3">Czas</th>
-                <th className="py-2 px-3">Dystans</th><th className="py-2 px-3">Tempo</th><th className="py-2 px-3">Tętno śr. / max</th><th className="py-2 px-3">kcal</th>
+                <th className="py-2 px-3">Dystans</th><th className="py-2 px-3">Tempo</th><th className="py-2 px-3">Tętno śr. / max</th><th className="py-2 px-3">kcal</th><th className="py-2 px-3"></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
-              {lista14.length === 0 && <tr><td colSpan={7} className="p-6 text-center text-slate-400">Brak aktywności z ostatnich 14 dni.</td></tr>}
+              {lista14.length === 0 && <tr><td colSpan={8} className="p-6 text-center text-slate-400">Brak aktywności z ostatnich 14 dni.</td></tr>}
               {lista14.map(a => (
                 <tr key={a.zrodlo_id} className={a.ostatniTydzien ? 'bg-amber-50' : ''}>
                   <td className="py-2 px-3 font-mono whitespace-nowrap">{a.data}</td>
@@ -417,6 +420,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
                   <td className="py-2 px-3 font-mono">{tempoNaKm(a.czas_s, a.dystans_m)}</td>
                   <td className="py-2 px-3 font-mono">{a.tetno_sr ?? '–'} / {a.tetno_max ?? '–'}</td>
                   <td className="py-2 px-3 font-mono">{a.kalorie ?? '–'}</td>
+                  <td className="py-2 px-3"><button onClick={() => setSzczegolyId(a.zrodlo_id)} data-testid="hyrox-aktywnosc-szczegoly" className="bg-sky-900 hover:bg-sky-950 text-white font-bold px-2.5 py-1 rounded-lg cursor-pointer whitespace-nowrap">Szczegóły</button></td>
                 </tr>
               ))}
             </tbody>
@@ -504,6 +508,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
         )}
       </section>
 
+      {szczegolyId && <SzczegolyAktywnosci klientId={zawodnik.id} zrodloId={szczegolyId} onZamknij={zamknijSzczegoly} />}
       {pokazLegende && <Legenda onZamknij={() => setPokazLegende(false)} />}
     </div>
   );
