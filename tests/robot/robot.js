@@ -782,7 +782,7 @@ async function flowHyrox(browser, shotsDir) {
   const pageA = await ctxA.newPage();
   pageA.on('dialog', d => d.accept().catch(() => {}));
   const bledyA = []; attachCollectors(pageA, bledyA);
-  let okAdmin = false, okPlan = false, okLegenda = false;
+  let okAdmin = false, okPlan = false, okLegenda = false, okPlanTyg = false, notePlanTyg = '';
   try {
     await login(pageA, 'admin');
     await pageA.goto(BASE_URL + '/hyrox'); await waitForApp(pageA);
@@ -803,6 +803,15 @@ async function flowHyrox(browser, shotsDir) {
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
     await pageA.locator('[data-testid=hyrox-plik]').setInputFiles({ name: 'makrocykl-robot.png', mimeType: 'image/png', buffer: png });
     okPlan = await pageA.locator('[data-testid=hyrox-plany]').getByText('makrocykl-robot.png').first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+    // plan na najbliższy tydzień (zdjęcie) – sekcja na górze okna
+    const domyslnyOpis = await pageA.locator('[data-testid=hyrox-plan-tygodnia-opis]').inputValue().catch(() => '');
+    await pageA.locator('[data-testid=hyrox-plan-tygodnia-opis]').fill('Tydzień robota');
+    await pageA.locator('[data-testid=hyrox-plan-tygodnia-plik]').setInputFiles({ name: 'tydzien-robot.png', mimeType: 'image/png', buffer: png });
+    const tygWidoczny = await pageA.locator('[data-testid=hyrox-plan-tygodnia]').getByText('Tydzień robota').first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+    const tygNieWMakro = (await pageA.locator('[data-testid=hyrox-plany]').getByText('tydzien-robot.png').count()) === 0;
+    const [wpisTyg] = await rest(`hyrox_plany?select=rodzaj&klient_id=eq.${kid}&nazwa=eq.tydzien-robot.png`, 'get', undefined, tokA) || [];
+    okPlanTyg = tygWidoczny && tygNieWMakro && !!wpisTyg && wpisTyg.rodzaj === 'tydzien' && /^Tydzień \d\d\.\d\d – \d\d\.\d\d$/.test(domyslnyOpis);
+    notePlanTyg = `widoczny=${tygWidoczny} nieWMakro=${tygNieWMakro} rodzaj=${wpisTyg && wpisTyg.rodzaj} domyslny="${domyslnyOpis}"`;
     await pageA.getByText('? Co oznaczają te wskaźniki').click();
     okLegenda = await pageA.locator('[data-testid=hyrox-legenda]').getByText('Chronic Training Load', { exact: false }).isVisible().catch(() => false);
     await pageA.screenshot({ path: path.join(shotsDir, 'admin_hyrox_legenda.png') }).catch(() => {});
@@ -811,6 +820,7 @@ async function flowHyrox(browser, shotsDir) {
   } catch (e) { bledyA.push(e.message.slice(0, 150)); }
   record('admin', 'czynność', 'HYROX: wyszukanie zawodnika i nadanie dostępu', okAdmin, { note: bledyA.slice(0, 2).join(' | ') });
   record('admin', 'czynność', 'HYROX: dodanie planu makrocyklu (obrazek)', okPlan, { note: '' });
+  record('admin', 'czynność', 'HYROX: dodanie zdjęcia planu na najbliższy tydzień (osobno od makrocyklu)', okPlanTyg, { note: okPlanTyg ? '' : notePlanTyg });
   record('admin', 'czynność', 'HYROX: legenda wskaźników', okLegenda, { note: '' });
   // przełącznik w profilu klienta
   let okPrzel = false;
@@ -831,13 +841,17 @@ async function flowHyrox(browser, shotsDir) {
 
   // 3. klubowicz z dostępem: swoje okno, plan, dane, aktywności, DOMS
   const bledyK = []; attachCollectors(pageK, bledyK);
-  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false, okZapamietany = false;
+  let okOkno = false, okKarty = false, okAkt = false, okDoms = false, okPlanK = false, okPrzelacznik = false, okZapamietany = false, okPlanTygK = false, notePlanTygK = '';
   try {
     await pageK.goto(BASE_URL + '/hyrox'); await waitForApp(pageK);
     okOkno = await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
     okKarty = await pageK.locator('[data-testid=hyrox-karta]', { hasText: 'HRV' }).getByText('ms', { exact: false }).first().isVisible().catch(() => false);
     okAkt = (await pageK.locator('[data-testid=hyrox-aktywnosci] tbody tr.bg-amber-50').count()) > 0;
     okPlanK = await pageK.locator('[data-testid=hyrox-plany] img').first().waitFor({ state: 'visible', timeout: 20000 }).then(() => true).catch(() => false);
+    const tygK = await pageK.locator('[data-testid=hyrox-plan-tygodnia] img').first().waitFor({ state: 'visible', timeout: 20000 }).then(() => true).catch(() => false);
+    const tygKbezDodawania = (await pageK.locator('[data-testid=hyrox-plan-tygodnia-plik]').count()) === 0 && (await pageK.locator('[data-testid=hyrox-plan-tygodnia]').getByText('Usuń').count()) === 0;
+    okPlanTygK = tygK && tygKbezDodawania;
+    notePlanTygK = `zdjecie=${tygK} bezDodawaniaIUsuwania=${tygKbezDodawania}`;
     // przełącznik: Dziś / Średnia tygodnia / Średnia 30 dni
     const hrvKarta = pageK.locator('[data-testid=hyrox-karta]', { hasText: 'HRV' }).first();
     const wDzis = await hrvKarta.innerText();
@@ -866,6 +880,7 @@ async function flowHyrox(browser, shotsDir) {
   const bledyKF = bledyK.filter(b => !b.includes('favicon'));
   record('klubowicz', 'czynność', 'HYROX: własne okno, średnie i aktywności 14 dni', okOkno && okKarty && okAkt, { note: `okno ${okOkno}, karty ${okKarty}, aktywności ${okAkt} ${bledyKF.slice(0, 2).join(' | ')}` });
   record('klubowicz', 'czynność', 'HYROX: widzi swój plan', okPlanK, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX: widzi zdjęcie planu na tydzień, bez dodawania i usuwania', okPlanTygK, { note: okPlanTygK ? '' : notePlanTygK });
   record('klubowicz', 'czynność', 'HYROX: przełącznik Dziś / tydzień / 30 dni', okPrzelacznik, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapamiętany okres (osobno zawodnik i administrator)', okZapamietany, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });

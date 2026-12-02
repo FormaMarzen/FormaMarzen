@@ -102,7 +102,7 @@ export default function HyroxPage() {
         <h1 className="text-xl font-black text-sky-950 uppercase tracking-wide flex items-center gap-2">🏁 HYROX</h1>
         <p className="text-xs text-slate-500 mt-1">
           {czyAdmin
-            ? 'Panel trenera: wyszukaj zawodnika, nadaj dostęp, dodaj plan makrocyklu i przeglądaj dane z zegarka.'
+            ? 'Panel trenera: wyszukaj zawodnika, nadaj dostęp, dodaj plan na tydzień i makrocykl, przeglądaj dane z zegarka.'
             : 'Twoje przygotowanie do HYROX: plan treningowy, dane z zegarka i samopoczucie.'}
         </p>
       </div>
