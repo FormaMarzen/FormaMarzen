@@ -916,6 +916,14 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: panel łącznika dla trenera AI', panelLacznika, { note: '' });
   const mcpZly = await (await lokalnie()).post(`${BASE_URL}/api/mcp/fm_${'x'.repeat(43)}`, { data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
   record('gość', 'zabezpieczenie', 'HYROX: łącznik AI odrzuca zły klucz', mcpZly.status() === 404, { note: `status ${mcpZly.status()}` });
+  // szczegóły aktywności: przycisk przy każdym treningu, serwer wymaga logowania
+  const wierszeAkt = await pageK.locator('[data-testid=hyrox-aktywnosci] tbody tr').count();
+  const przyciskiSzcz = await pageK.locator('[data-testid=hyrox-aktywnosc-szczegoly]').count();
+  record('klubowicz', 'czynność', 'HYROX: przycisk Szczegóły przy aktywnościach', przyciskiSzcz === 0 ? wierszeAkt <= 1 : przyciskiSzcz === wierszeAkt, { note: `wiersze ${wierszeAkt}, przyciski ${przyciskiSzcz}` });
+  const szczAnon = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/aktywnosc`, { data: { klient_id: kid, id: '1' } });
+  record('gość', 'zabezpieczenie', 'HYROX: szczegóły aktywności wymagają logowania', szczAnon.status() === 401, { note: `status ${szczAnon.status()}` });
+  // skład ciała: sekcja widoczna
+  record('klubowicz', 'czynność', 'HYROX: sekcja wagi i składu ciała', await pageK.locator('[data-testid=hyrox-sklad]').isVisible().catch(() => false), { note: '' });
   // progi tętna: źródło widoczne, ręczne ustawienie tylko dla administratora
   const zrodloProgow = await pageK.locator('[data-testid=hyrox-progi-zrodlo]').isVisible().catch(() => false);
   const przyciskProgow = await pageK.locator('[data-testid=hyrox-progi-ustaw]').count();

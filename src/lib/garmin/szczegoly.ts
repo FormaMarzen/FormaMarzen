@@ -1,0 +1,196 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- odpowiedzi Garmina to dowolny JSON */
+// Pełne szczegóły jednej aktywności z Garmin Connect (na żądanie, bez zapisu w bazie):
+// podsumowanie, przebieg w czasie (tętno, tempo, wysokość, kadencja, moc), okrążenia, czas w strefach, serie siłowe.
+import 'server-only';
+import { supabaseSerwer } from '@/lib/supabaseSerwer';
+import { zaszyfruj, odszyfruj } from './szyfrowanie';
+import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
+
+const MAKS_PUNKTOW = 600;
+
+export type PozycjaPodsumowania = { etykieta: string; wartosc: string };
+export type SeriaAktywnosci = { t: number[]; tetno: (number | null)[]; tempo: (number | null)[]; wysokosc: (number | null)[]; kadencja: (number | null)[]; moc: (number | null)[]; dystans: (number | null)[] };
+export type OkrazenieAktywnosci = { nr: number; dystans_m: number | null; czas_s: number | null; tetno_sr: number | null; tetno_max: number | null; tempo_s_km: number | null; przewyzszenie_m: number | null; kadencja: number | null; moc: number | null; kcal: number | null };
+export type SeriaSilowa = { nr: number; cwiczenie: string; powtorzenia: number | null; ciezar_kg: number | null; czas_s: number | null };
+export type SzczegolyAktywnosci = {
+  zrodlo: 'garmin' | 'baza';
+  uwaga: string | null;
+  nazwa: string; typ: string; start: string | null; opis: string | null;
+  podsumowanie: PozycjaPodsumowania[];
+  seria: SeriaAktywnosci | null;
+  okrazenia: OkrazenieAktywnosci[];
+  strefy: { strefa: number; od_bpm: number | null; czas_s: number }[];
+  serie_silowe: SeriaSilowa[];
+};
+
+const liczba = (v: any): number | null => (v === null || v === undefined || v === '' || isNaN(Number(v)) ? null : Number(v));
+const zaokr = (v: any, m = 0): number | null => { const n = liczba(v); return n === null ? null : Number(n.toFixed(m)); };
+const czas = (s: number | null): string => {
+  if (s === null || s <= 0) return '–';
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = Math.round(s % 60);
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(x).padStart(2, '0')}` : `${m}:${String(x).padStart(2, '0')}`;
+};
+const tempoZPredkosci = (mps: number | null): number | null => (mps && mps > 0.3 ? Math.round(1000 / mps) : null);
+const tempoTxt = (sKm: number | null) => (sKm ? `${Math.floor(sKm / 60)}:${String(Math.round(sKm % 60) === 60 ? 59 : Math.round(sKm % 60)).padStart(2, '0')} /km` : '–');
+const plDzies = (n: number, m = 1) => n.toFixed(m).replace('.', ',');
+
+// pola podsumowania Garmina -> etykieta i sposób wyświetlenia
+const POLA: Array<[string, string, (v: number) => string]> = [
+  ['distance', 'Dystans', v => `${plDzies(v / 1000, 2)} km`],
+  ['duration', 'Czas całkowity', v => czas(v)],
+  ['movingDuration', 'Czas w ruchu', v => czas(v)],
+  ['elapsedDuration', 'Czas od startu do końca', v => czas(v)],
+  ['averageSpeed', 'Tempo średnie', v => tempoTxt(tempoZPredkosci(v))],
+  ['averageMovingSpeed', 'Tempo średnie w ruchu', v => tempoTxt(tempoZPredkosci(v))],
+  ['maxSpeed', 'Tempo najszybsze', v => tempoTxt(tempoZPredkosci(v))],
+  ['averageHR', 'Tętno średnie', v => `${Math.round(v)} bpm`],
+  ['maxHR', 'Tętno maksymalne', v => `${Math.round(v)} bpm`],
+  ['minHR', 'Tętno minimalne', v => `${Math.round(v)} bpm`],
+  ['recoveryHeartRate', 'Tętno po 2 min odpoczynku', v => `${Math.round(v)} bpm`],
+  ['calories', 'Kalorie (aktywne + spoczynkowe)', v => `${Math.round(v)} kcal`],
+  ['bmrCalories', 'Kalorie spoczynkowe', v => `${Math.round(v)} kcal`],
+  ['trainingEffect', 'Efekt treningowy – tlenowy', v => plDzies(v)],
+  ['anaerobicTrainingEffect', 'Efekt treningowy – beztlenowy', v => plDzies(v)],
+  ['activityTrainingLoad', 'Obciążenie treningowe (load)', v => `${Math.round(v)}`],
+  ['elevationGain', 'Suma podejść', v => `${Math.round(v)} m`],
+  ['elevationLoss', 'Suma zejść', v => `${Math.round(v)} m`],
+  ['minElevation', 'Wysokość min.', v => `${Math.round(v)} m`],
+  ['maxElevation', 'Wysokość max.', v => `${Math.round(v)} m`],
+  ['averageRunCadence', 'Kadencja średnia', v => `${Math.round(v)} kr/min`],
+  ['maxRunCadence', 'Kadencja maksymalna', v => `${Math.round(v)} kr/min`],
+  ['averageBikeCadence', 'Kadencja średnia (rower)', v => `${Math.round(v)} obr/min`],
+  ['strideLength', 'Długość kroku', v => `${plDzies(v / 100, 2)} m`],
+  ['groundContactTime', 'Czas kontaktu z podłożem', v => `${Math.round(v)} ms`],
+  ['verticalOscillation', 'Oscylacja pionowa', v => `${plDzies(v)} cm`],
+  ['verticalRatio', 'Współczynnik pionowy', v => `${plDzies(v)} %`],
+  ['averagePower', 'Moc średnia', v => `${Math.round(v)} W`],
+  ['maxPower', 'Moc maksymalna', v => `${Math.round(v)} W`],
+  ['normalizedPower', 'Moc znormalizowana', v => `${Math.round(v)} W`],
+  ['steps', 'Kroki', v => `${Math.round(v)}`],
+  ['averageTemperature', 'Temperatura średnia', v => `${plDzies(v)} °C`],
+  ['waterEstimated', 'Szacowana utrata płynów', v => `${Math.round(v)} ml`],
+  ['averageRespirationRate', 'Oddechy średnio', v => `${plDzies(v)} /min`],
+  ['maxRespirationRate', 'Oddechy maks.', v => `${plDzies(v)} /min`],
+  ['differenceBodyBattery', 'Zmiana Body Battery', v => `${v > 0 ? '+' : ''}${Math.round(v)}`],
+  ['totalSets', 'Serie (siłowe)', v => `${Math.round(v)}`],
+  ['activeSets', 'Serie aktywne', v => `${Math.round(v)}`],
+  ['totalExerciseReps', 'Powtórzenia łącznie', v => `${Math.round(v)}`],
+];
+
+function podsumowanieZ(s: any): PozycjaPodsumowania[] {
+  const wynik: PozycjaPodsumowania[] = [];
+  for (const [klucz, etykieta, f] of POLA) {
+    const v = liczba(s?.[klucz]);
+    if (v === null || (v === 0 && !['differenceBodyBattery'].includes(klucz))) continue;
+    if (klucz === 'distance' && v < 50) continue;
+    wynik.push({ etykieta, wartosc: f(v) });
+  }
+  if (s?.aerobicTrainingEffectMessage) wynik.push({ etykieta: 'Ocena efektu (Garmin)', wartosc: String(s.aerobicTrainingEffectMessage).replace(/_\d+$/, '').replace(/_/g, ' ').toLowerCase() });
+  return wynik;
+}
+
+// Przebieg w czasie: z „details” Garmina (metricDescriptors + activityDetailMetrics), zmniejszony do MAKS_PUNKTOW
+function seriaZ(det: any): SeriaAktywnosci | null {
+  const opisy: any[] = Array.isArray(det?.metricDescriptors) ? det.metricDescriptors : [];
+  const wiersze: any[] = Array.isArray(det?.activityDetailMetrics) ? det.activityDetailMetrics : [];
+  if (!opisy.length || !wiersze.length) return null;
+  const idx = (...klucze: string[]) => { for (const k of klucze) { const o = opisy.find(x => x?.key === k); if (o) return Number(o.metricsIndex); } return -1; };
+  const iT = idx('sumElapsedDuration', 'sumDuration'), iTs = idx('directTimestamp');
+  const iHr = idx('directHeartRate'), iV = idx('directSpeed', 'directEnhancedSpeed'), iEl = idx('directElevation', 'directEnhancedElevation');
+  const iKad = idx('directRunCadence', 'directDoubleCadence', 'directBikeCadence'), iMoc = idx('directPower'), iDyst = idx('sumDistance');
+  const krok = Math.max(1, Math.ceil(wiersze.length / MAKS_PUNKTOW));
+  const s: SeriaAktywnosci = { t: [], tetno: [], tempo: [], wysokosc: [], kadencja: [], moc: [], dystans: [] };
+  const ts0 = iTs >= 0 ? liczba(wiersze[0]?.metrics?.[iTs]) : null;
+  const pole = (m: any[], i: number) => (i >= 0 ? liczba(m[i]) : null);
+  for (let k = 0; k < wiersze.length; k += krok) {
+    const m: any[] = Array.isArray(wiersze[k]?.metrics) ? wiersze[k].metrics : [];
+    let t = pole(m, iT);
+    if (t === null && ts0 !== null) { const ts = pole(m, iTs); t = ts !== null ? (ts - ts0) / 1000 : null; }
+    if (t === null) t = k;
+    s.t.push(Math.round(t));
+    s.tetno.push(zaokr(pole(m, iHr)));
+    s.tempo.push(tempoZPredkosci(pole(m, iV)));
+    s.wysokosc.push(zaokr(pole(m, iEl), 1));
+    s.kadencja.push(zaokr(pole(m, iKad)));
+    s.moc.push(zaokr(pole(m, iMoc)));
+    s.dystans.push(zaokr(pole(m, iDyst)));
+  }
+  return s;
+}
+
+function okrazeniaZ(odc: any): OkrazenieAktywnosci[] {
+  const laps: any[] = Array.isArray(odc?.lapDTOs) ? odc.lapDTOs : [];
+  return laps.map((l, i) => ({
+    nr: Number(l.lapIndex || i + 1),
+    dystans_m: zaokr(l.distance), czas_s: zaokr(l.duration),
+    tetno_sr: zaokr(l.averageHR), tetno_max: zaokr(l.maxHR),
+    tempo_s_km: tempoZPredkosci(liczba(l.averageSpeed)),
+    przewyzszenie_m: zaokr(l.elevationGain), kadencja: zaokr(l.averageRunCadence ?? l.averageBikeCadence),
+    moc: zaokr(l.averagePower), kcal: zaokr(l.calories),
+  }));
+}
+
+function serieSiloweZ(ex: any): SeriaSilowa[] {
+  const serie: any[] = Array.isArray(ex?.exerciseSets) ? ex.exerciseSets : [];
+  const wynik: SeriaSilowa[] = [];
+  for (const s of serie) {
+    if (String(s?.setType || '').toUpperCase() === 'REST') continue;
+    const c = Array.isArray(s?.exercises) && s.exercises[0] ? s.exercises[0] : {};
+    const nazwa = String(c.name || c.category || 'ćwiczenie').replace(/_/g, ' ').toLowerCase();
+    const ciezar = liczba(s?.weight);
+    wynik.push({ nr: wynik.length + 1, cwiczenie: nazwa, powtorzenia: zaokr(s?.repetitionCount), ciezar_kg: ciezar !== null && ciezar > 0 ? Number((ciezar > 1000 ? ciezar / 1000 : ciezar).toFixed(1)) : null, czas_s: zaokr(s?.duration) });
+  }
+  return wynik;
+}
+
+// Dane zapisane w bazie (gdy Garmin nie jest połączony albo nie odpowiada)
+function zBazy(a: any, uwaga: string): SzczegolyAktywnosci {
+  const podsumowanie = podsumowanieZ({ distance: a.dystans_m, duration: a.czas_s, averageHR: a.tetno_sr, maxHR: a.tetno_max, calories: a.kalorie, activityTrainingLoad: a.dane?.training_load });
+  const okr: any[] = Array.isArray(a.odcinki) ? a.odcinki : [];
+  return {
+    zrodlo: 'baza', uwaga, nazwa: a.nazwa || 'Trening', typ: a.typ || '', start: a.start_at, opis: null, podsumowanie, seria: null,
+    okrazenia: okr.map((l: any) => ({ nr: l.nr, dystans_m: l.d || null, czas_s: l.t || null, tetno_sr: l.hr ?? null, tetno_max: null, tempo_s_km: l.d > 50 && l.t > 0 ? Math.round(l.t / (l.d / 1000)) : null, przewyzszenie_m: null, kadencja: null, moc: null, kcal: null })),
+    strefy: Array.isArray(a.dane?.zones_sec) ? a.dane.zones_sec.map((s: number, i: number) => ({ strefa: i + 1, od_bpm: null, czas_s: Number(s) || 0 })) : [],
+    serie_silowe: [],
+  };
+}
+
+export async function szczegolyAktywnosci(klientId: number, zrodloId: string): Promise<SzczegolyAktywnosci | null> {
+  const db = supabaseSerwer();
+  const { data: a } = await db.from('hyrox_aktywnosci')
+    .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, odcinki, dane')
+    .eq('klient_id', klientId).eq('zrodlo_id', zrodloId).maybeSingle();
+  if (!a) return null;
+  if (!/^\d{1,20}$/.test(zrodloId)) return zBazy(a, 'Szczegóły dostępne tylko dla treningów z Garmina.');
+  const { data: pol } = await db.from('hyrox_garmin').select('tokeny').eq('klient_id', klientId).maybeSingle();
+  if (!pol) return zBazy(a, 'Konto Garmin nie jest połączone – pokazujemy dane zapisane w aplikacji.');
+  try {
+    const { tokeny, zmienione } = await wazneTokeny(odszyfruj<GarminTokeny>(pol.tokeny));
+    if (zmienione) await db.from('hyrox_garmin').update({ tokeny: zaszyfruj(tokeny) }).eq('klient_id', klientId);
+    const at = tokeny.oauth2.access_token;
+    const [glowne, det, odc, strefy, cwicz] = await Promise.all([
+      garminGet<any>(`/activity-service/activity/${zrodloId}`, at),
+      garminGet<any>(`/activity-service/activity/${zrodloId}/details?maxChartSize=2000&maxPolylineSize=0`, at),
+      garminGet<any>(`/activity-service/activity/${zrodloId}/splits`, at),
+      garminGet<any[]>(`/activity-service/activity/${zrodloId}/hrTimeInZones`, at),
+      garminGet<any>(`/activity-service/activity/${zrodloId}/exerciseSets`, at),
+    ]);
+    if (!glowne) return zBazy(a, 'Garmin nie odpowiedział – pokazujemy dane zapisane w aplikacji.');
+    const s = glowne.summaryDTO || {};
+    return {
+      zrodlo: 'garmin', uwaga: null,
+      nazwa: String(glowne.activityName || a.nazwa || 'Trening'),
+      typ: String(glowne.activityTypeDTO?.typeKey || a.typ || ''),
+      start: a.start_at,
+      opis: glowne.description ? String(glowne.description) : null,
+      podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }),
+      seria: seriaZ(det),
+      okrazenia: okrazeniaZ(odc),
+      strefy: (Array.isArray(strefy) ? strefy : []).map((z: any) => ({ strefa: Number(z.zoneNumber), od_bpm: zaokr(z.zoneLowBoundary), czas_s: Math.round(Number(z.secsInZone) || 0) }))
+        .filter(z => z.strefa >= 1 && z.strefa <= 5).sort((x, y) => x.strefa - y.strefa),
+      serie_silowe: serieSiloweZ(cwicz),
+    };
+  } catch {
+    return zBazy(a, 'Nie udało się pobrać szczegółów z Garmina – pokazujemy dane zapisane w aplikacji.');
+  }
+}
