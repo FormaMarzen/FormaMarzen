@@ -1754,14 +1754,134 @@ async function flowHyrox(browser, shotsDir) {
   await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'delete', undefined, tokA);
 }
 
+// RLS punkt D, grupa 7 (03.12): grafik – zmiany pojedynczych zajęć (nadpisania_zajec) i stałe zapisy (automatyczne_zapisy).
+// Zajęcia jednorazowe „Brzuch ROBOT …” na dziś (zasady TEST: Brzuch – minimum 2 osoby, odwołanie 90 min przed).
+function warszawaTeraz(plusMin = 0) {
+  const d = new Date(Date.now() + plusMin * 60000);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(d).map(x => [x.type, x.value]));
+  return { y: p.year, m: p.month, d: p.day, hm: `${p.hour}:${p.minute}` };
+}
+function kluczeZajec(id, t) {
+  const cid = `j_${id}`;
+  return [`${cid}_${t.d}/${t.m}`, `${cid}_${Number(t.d)}/${Number(t.m)}`, `${cid}_${t.y}-${t.m}-${t.d}`];
+}
+async function utworzZajeciaRobota(tokA, tytul, plusMin) {
+  const t = warszawaTeraz(plusMin), dzis = warszawaTeraz(0);
+  if (`${t.y}${t.m}${t.d}` !== `${dzis.y}${dzis.m}${dzis.d}`) return null; // nie przechodzimy przez północ
+  const [z] = await rest('zajecia_jednorazowe', 'post', { title: tytul, start_time: t.hm, end_time: t.hm, trainer: 'Robot', limit_miejsc: 12, display_date: `${t.d}/${t.m}`, full_date_str: `${t.y}-${t.m}-${t.d}` }, tokA) || [];
+  return z ? { id: z.id, klucze: kluczeZajec(z.id, t), t } : null;
+}
+async function flowGrafikDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok); return Array.isArray(r) ? r : []; };
+  const dodaj = (tabela, dane, tok) => api.post(`${TEST_URL}/rest/v1/${tabela}`, { headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}), Prefer: 'return=representation' }, data: dane });
+  const odwolaj = (z, tok) => rest('rpc/odwolaj_zajecia_za_malo_osob', 'post', { p_klucze: z.klucze, p_tytul: 'Brzuch', p_start: z.t.hm, p_end: z.t.hm, p_trainer: 'Podszyty', p_limit: 99 }, tok);
+  const nadp = (z, tok) => lista(`nadpisania_zajec?select=class_key,is_odwolane,trainer&class_key=in.(${z.klucze.map(k => `"${k}"`).join(',')})`, tok || tokA);
+  const ts = Date.now();
+  const zajecia = [];
+  const A = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} A`, 30); if (A) zajecia.push(A);
+  const B = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} B`, 240); if (B) zajecia.push(B);
+  const C = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} C`, 30); if (C) zajecia.push(C);
+  const D = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} D`, 30); if (D) zajecia.push(D);
+  const E = await utworzZajeciaRobota(tokA, `Robotowe nic ${ts} E`, 30); if (E) zajecia.push(E);
+  record('admin', 'czynność', 'grafik: administrator dodaje zajęcia jednorazowe', zajecia.length === 5, { note: zajecia.length === 5 ? '' : `utworzono ${zajecia.length}/5 (północ?)` });
+  let azId = null;
+  try {
+    if (zajecia.length === 5) {
+      // C: 2 osoby zapisane (minimum), D: ręcznie przywrócone przez administratora
+      await rest('zapisy_zajec', 'post', [{ class_key: C.klucze[0], klient_id: 1, status: 'zapisany' }, { class_key: C.klucze[0], klient_id: 2, status: 'zapisany' }], tokA);
+      await rest('booking_logs', 'post', { action_type: 'CLASS_MANUAL_RESTORED', status: 'SUCCESS', reason: 'robot', rule_applied: `auto_cancel_guard_${D.klucze[0]}` }, tokA);
+
+      const rA = await odwolaj(A, tokK);
+      const nA = await nadp(A);
+      record('klubowicz', 'czynność', 'grafik: automatyczne odwołanie zajęć (za mało osób, po terminie)', rA === true && nA.length === 3 && nA.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `${JSON.stringify(rA).slice(0, 80)}, wierszy ${nA.length}` });
+      const rA2 = await odwolaj(A, tokK);
+      record('klubowicz', 'zabezpieczenie', 'grafik: odwołanie tylko raz', rA2 === false, { note: JSON.stringify(rA2).slice(0, 80) });
+      const rB = await odwolaj(B, tokK), rC = await odwolaj(C, tokK), rD = await odwolaj(D, tokK), rE = await odwolaj(E, tokK);
+      const nic = (await nadp(B)).length + (await nadp(C)).length + (await nadp(D)).length + (await nadp(E)).length;
+      record('klubowicz', 'zabezpieczenie', 'grafik: nie odwoła zajęć przed terminem, z kompletem osób, przywróconych ani bez zasady', rB === false && rC === false && rD === false && rE === false && nic === 0,
+        { note: `przed terminem ${rB}, komplet ${rC}, przywrócone ${rD}, bez zasady ${rE}, zmienionych ${nic}` });
+      const rG = await odwolaj(B, undefined);
+      record('gość', 'zabezpieczenie', 'grafik: gość nie odwołuje zajęć', rG !== true && (await nadp(B)).length === 0, { note: JSON.stringify(rG).slice(0, 80) });
+
+      // bezpośrednie zmiany
+      const iK = await dodaj('nadpisania_zajec', { class_key: B.klucze[0], start: '06:00', end: '07:00', trainer: 'Klubowicz', limit: 1, is_odwolane: true, is_usuniete: false }, tokK);
+      const iG = await dodaj('nadpisania_zajec', { class_key: B.klucze[1], start: '06:00', end: '07:00', trainer: 'Gość', limit: 1, is_odwolane: true, is_usuniete: false });
+      record('klubowicz', 'zabezpieczenie', 'grafik: klubowicz nie zmienia zajęć bezpośrednio', iK.status() >= 400, { note: `dodanie ${iK.status()}` });
+      record('gość', 'zabezpieczenie', 'grafik: gość nie zmienia zajęć', iG.status() >= 400, { note: `dodanie ${iG.status()}` });
+      await rest(`nadpisania_zajec?class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`, 'patch', { is_odwolane: false, trainer: 'Klubowicz' }, tokK);
+      await rest(`nadpisania_zajec?class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokK);
+      const nAPo = await nadp(A);
+      record('klubowicz', 'zabezpieczenie', 'grafik: klubowicz nie przywraca ani nie usuwa zmian zajęć', nAPo.length === 3 && nAPo.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `wierszy ${nAPo.length}` });
+      const gA = await lista(`nadpisania_zajec?select=class_key,is_odwolane&class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`);
+      record('gość', 'czynność', 'grafik: publiczny grafik widzi odwołane zajęcia', gA.length === 3 && gA.every(n => n.is_odwolane));
+      const iA = await dodaj('nadpisania_zajec', { class_key: E.klucze[0], start: '06:00', end: '07:00', trainer: 'Admin', limit: 5, is_odwolane: false, is_usuniete: false }, tokA);
+      record('admin', 'czynność', 'grafik: administrator zmienia zajęcia', iA.status() < 300, { note: `${iA.status()}` });
+    }
+
+    // stałe zapisy
+    const [az] = await rest('automatyczne_zapisy', 'post', { klient_id: kid, client_name: 'Robot', grafik_id: 0, class_title: `ROBOT ${ts}`, pass_expiry: 'Brak' }, tokA) || [];
+    azId = az && az.id;
+    record('admin', 'czynność', 'stałe zapisy: administrator dodaje stały zapis', !!azId);
+    if (azId) {
+      for (const [who, tok] of [['klubowicz', tokK], ['gość', undefined]]) {
+        const v = await lista(`automatyczne_zapisy?select=id&id=eq.${azId}`, tok);
+        record(who, 'zabezpieczenie', 'stałe zapisy: lista niewidoczna', v.length === 0, { note: v.length ? 'WIDAĆ' : '' });
+        const d = await dodaj('automatyczne_zapisy', { klient_id: kid, client_name: 'Podszyty', grafik_id: 0, class_title: `ROBOT ${ts} X`, pass_expiry: 'Brak' }, tok);
+        await rest(`automatyczne_zapisy?id=eq.${azId}`, 'delete', undefined, tok);
+        const jest = await lista(`automatyczne_zapisy?select=id&id=eq.${azId}`, tokA);
+        record(who, 'zabezpieczenie', 'stałe zapisy: nie dodaje ani nie usuwa', d.status() >= 400 && jest.length === 1, { note: `dodanie ${d.status()}, zostało ${jest.length}` });
+      }
+    }
+  } finally {
+    for (const z of zajecia) {
+      await rest(`nadpisania_zajec?class_key=in.(${z.klucze.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokA);
+      await rest(`zapisy_zajec?class_key=in.(${z.klucze.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    }
+    await rest(`automatyczne_zapisy?class_title=like.ROBOT ${ts}*`, 'delete', undefined, tokA);
+  }
+}
+
+// Ekran: klubowicz otwiera grafik, a strona sama odwołuje dzisiejsze zajęcia bez kompletu (przez funkcję w bazie).
+async function flowAutoOdwolanieUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const z = await utworzZajeciaRobota(tokA, `Brzuch ROBOT UI ${Date.now()}`, 30);
+  if (!z) { record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', true, { note: 'pominięte (północ)' }); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    let n = [];
+    for (let i = 0; i < 20; i++) {
+      n = await rest(`nadpisania_zajec?select=class_key,is_odwolane&class_key=in.(${z.klucze.map(k => `"${k}"`).join(',')})`, 'get', undefined, tokA) || [];
+      if (n.length) break;
+      await page.waitForTimeout(1500);
+    }
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_auto_odwolanie.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', n.length === 3 && n.every(x => x.is_odwolane), { note: `wierszy ${n.length}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await rest(`nadpisania_zajec?class_key=in.(${z.klucze.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
     if (process.env.ONLY_KOD_UI) await flowKodRabatowyUI(b, shotsDir);
+    if (process.env.ONLY_GRAFIK_UI) await flowAutoOdwolanieUI(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -1774,6 +1894,7 @@ async function flowHyrox(browser, shotsDir) {
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
     await flowKodyPoleceniaDb();
+    await flowGrafikDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1821,9 +1942,11 @@ async function flowHyrox(browser, shotsDir) {
   await flowRedukcjaDb();
   await flowOdziezSklepDb();
   await flowKodyPoleceniaDb();
+  await flowGrafikDb();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
   await flowKodRabatowyUI(browser, shotsDir);
+  await flowAutoOdwolanieUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

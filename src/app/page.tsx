@@ -1351,19 +1351,27 @@ export default function DashboardPage() {
             const activeSignups = liveDbParticipants.filter((s: any) => s.status === 'zapisany');
 
             if (activeSignups.length < minRequired) {
+              // Odwołanie przez funkcję w bazie – baza sama sprawdza termin, minimum osób i ręczne przywrócenie
+              const { data: odwolano, error: odwErr } = await supabase.rpc('odwolaj_zajecia_za_malo_osob', {
+                p_klucze: allVariantKeys, p_tytul: cls.title || '', p_start: cls.start, p_end: cls.end, p_trainer: cls.trainer, p_limit: cls.limit
+              });
+              if (odwErr?.code === 'PGRST202') {
+                // funkcji jeszcze nie ma w bazie – stary sposób
+                await supabase.from('nadpisania_zajec').delete().in('class_key', allVariantKeys);
+                const rowsToInsert = allVariantKeys.map(vKey => ({
+                  class_key: vKey,
+                  start: cls.start,
+                  end: cls.end,
+                  trainer: cls.trainer,
+                  limit: cls.limit,
+                  is_odwolane: true,
+                  is_usuniete: false
+                }));
+                await supabase.from('nadpisania_zajec').insert(rowsToInsert);
+              } else if (odwErr || odwolano !== true) {
+                continue;
+              }
               hasChanges = true;
-              
-              await supabase.from('nadpisania_zajec').delete().in('class_key', allVariantKeys);
-              const rowsToInsert = allVariantKeys.map(vKey => ({
-                class_key: vKey,
-                start: cls.start,
-                end: cls.end,
-                trainer: cls.trainer,
-                limit: cls.limit,
-                is_odwolane: true,
-                is_usuniete: false
-              }));
-              await supabase.from('nadpisania_zajec').insert(rowsToInsert);
 
               const participantIds: number[] = [];
               const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
@@ -1488,17 +1496,26 @@ export default function DashboardPage() {
           return false;
         }
 
-        await supabase.from('nadpisania_zajec').delete().in('class_key', allVariantKeys);
-        const rowsToInsert = allVariantKeys.map(vKey => ({
-          class_key: vKey,
-          start: classItem.start,
-          end: classItem.end,
-          trainer: classItem.trainer,
-          limit: classItem.limit || 12,
-          is_odwolane: true,
-          is_usuniete: false
-        }));
-        await supabase.from('nadpisania_zajec').insert(rowsToInsert);
+        // Odwołanie przez funkcję w bazie – baza sama sprawdza termin, minimum osób i ręczne przywrócenie
+        const { data: odwolano, error: odwErr } = await supabase.rpc('odwolaj_zajecia_za_malo_osob', {
+          p_klucze: allVariantKeys, p_tytul: classItem.title || '', p_start: classItem.start, p_end: classItem.end, p_trainer: classItem.trainer, p_limit: classItem.limit || 12
+        });
+        if (odwErr?.code === 'PGRST202') {
+          // funkcji jeszcze nie ma w bazie – stary sposób
+          await supabase.from('nadpisania_zajec').delete().in('class_key', allVariantKeys);
+          const rowsToInsert = allVariantKeys.map(vKey => ({
+            class_key: vKey,
+            start: classItem.start,
+            end: classItem.end,
+            trainer: classItem.trainer,
+            limit: classItem.limit || 12,
+            is_odwolane: true,
+            is_usuniete: false
+          }));
+          await supabase.from('nadpisania_zajec').insert(rowsToInsert);
+        } else if (odwErr || odwolano !== true) {
+          return false;
+        }
 
         const participantIds: number[] = [];
         const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
