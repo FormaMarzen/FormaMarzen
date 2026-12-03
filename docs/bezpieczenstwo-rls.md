@@ -183,6 +183,13 @@ Wyzwalacze `trg_odziez_zamowienia_ochrona`, `trg_orders_ochrona`: „opłacone�
 stan magazynu po zakupie portfelem zdejmuje funkcja `sklep_zdejmij_ze_stanu(zamówienie, rozmiary)` – raz na zamówienie
 (kolumna `orders.stan_zdjety_at`). Do zrobienia w grupie „klienci”: płatności portfelem (odzież, sklep) przenieść na serwer.
 
+**03.12.2026 – RLS punkt D, grupa 6 (kody rabatowe i polecenia):** `kody_rabatowe` – tylko administrator (wcześniej każdy, nawet
+niezalogowany, widział wszystkie kody i mógł zmienić ich wartość); klubowicz sprawdza wpisany kod funkcją
+`sprawdz_kod_rabatowy(kod)`, użycie zapisuje `uzyj_kodu_rabatowego(...)`. `kody_rabatowe_uzycia` – odczyt swoje, zapis administrator
+i funkcja. `referrals` – odczyt swoje (polecający albo polecony), dodanie tylko polecenia siebie (raz – ograniczenie
+`unique_referred_client`), zmiana administrator; zaliczenie po pierwszym karnecie `zalicz_polecenie(nazwa, cena)` (próg z
+`ambassador_settings`), liczba poleceń ambasadora `liczba_polecen_ambasadora(id)`. Rejestracja zapisuje polecenie po utworzeniu profilu.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

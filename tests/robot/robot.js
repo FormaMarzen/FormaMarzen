@@ -1033,6 +1033,113 @@ async function flowSklepOdziezUI(browser, shotsDir) {
   }
 }
 
+// Kody rabatowe i polecenia (program Ambasador).
+async function flowKodyPoleceniaDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [tr] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokA) || [];
+  const [ad] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.admin.email}`, 'get', undefined, tokA) || [];
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok); return Array.isArray(r) ? r : []; };
+  const dodaj = (tabela, dane, tok) => api.post(`${TEST_URL}/rest/v1/${tabela}`, { headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}), Prefer: 'return=representation' }, data: dane });
+  const kod = `ROBOT${Date.now()}`;
+  const [k] = await rest('kody_rabatowe', 'post', { kod, typ_znizki: 'procentowa', wartosc_znizki: 10, aktywny: true, limit_ogolny: 0, limit_na_osobe: 1, wszystkie_karnety: true, wszystkie_produkty: true, wykorzystano_ogolnie: 0 }, tokA) || [];
+  record('admin', 'czynność', 'kody: administrator tworzy kod', !!k);
+  if (!k || !tr || !ad) return;
+  try {
+    // --- kody
+    for (const [who, tok] of [['klubowicz', tokK], ['gość', undefined]]) {
+      const v = await lista(`kody_rabatowe?select=kod&kod=eq.${kod}`, tok);
+      record(who, 'zabezpieczenie', 'kody: lista kodów niewidoczna', v.length === 0, { note: v.length ? 'WIDAĆ KODY' : '' });
+    }
+    const spr = await rest('rpc/sprawdz_kod_rabatowy', 'post', { p_kod: kod.toLowerCase() }, tokK);
+    record('klubowicz', 'czynność', 'kody: wpisany kod jest rozpoznany', Array.isArray(spr) && spr.length === 1 && spr[0].id === k.id, { note: JSON.stringify(spr).slice(0, 120) });
+    const zly = await rest('rpc/sprawdz_kod_rabatowy', 'post', { p_kod: 'NIEMA' + kod }, tokK);
+    record('klubowicz', 'czynność', 'kody: zły kod odrzucony', Array.isArray(zly) && zly.length === 0);
+    const sprG = await rest('rpc/sprawdz_kod_rabatowy', 'post', { p_kod: kod });
+    record('gość', 'zabezpieczenie', 'kody: gość nie sprawdza kodów', !(Array.isArray(sprG) && sprG.length), { note: Array.isArray(sprG) && sprG.length ? 'BAZA POZWOLIŁA' : '' });
+    await rest(`kody_rabatowe?id=eq.${k.id}`, 'patch', { wartosc_znizki: 100 }, tokK);
+    const kK = await dodaj('kody_rabatowe', { kod: kod + 'K', typ_znizki: 'procentowa', wartosc_znizki: 100, aktywny: true }, tokK);
+    const [kPo] = await lista(`kody_rabatowe?select=wartosc_znizki&id=eq.${k.id}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'kody: klubowicz nie zmienia ani nie dodaje kodów', kPo && Number(kPo.wartosc_znizki) === 10 && kK.status() >= 400, { note: `wartość ${kPo && kPo.wartosc_znizki}, dodanie ${kK.status()}` });
+    const u1 = await rest('rpc/uzyj_kodu_rabatowego', 'post', { p_kod_id: k.id, p_klient_id: kid, p_karnet_id: null, p_transakcja_id: null }, tokK);
+    const u2 = await rest('rpc/uzyj_kodu_rabatowego', 'post', { p_kod_id: k.id, p_klient_id: tr.id, p_karnet_id: null, p_transakcja_id: null }, tokK);
+    const [kU] = await lista(`kody_rabatowe?select=wykorzystano_ogolnie&id=eq.${k.id}`, tokA);
+    record('klubowicz', 'czynność', 'kody: użycie zapisane (tylko na siebie)', u1 === true && u2 === false && kU && kU.wykorzystano_ogolnie === 1, { note: `${u1}/${u2}, licznik ${kU && kU.wykorzystano_ogolnie}` });
+    record('klubowicz', 'czynność', 'kody: widzi swoje użycie (limit na osobę)', (await lista(`kody_rabatowe_uzycia?select=id&kod_id=eq.${k.id}`, tokK)).length === 1);
+    const uzK = await dodaj('kody_rabatowe_uzycia', { kod_id: k.id, klient_id: tr.id }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'kody: nie dopisuje użyć bezpośrednio', uzK.status() >= 400, { note: uzK.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    record('gość', 'zabezpieczenie', 'kody: gość nie widzi użyć', (await lista(`kody_rabatowe_uzycia?select=id&kod_id=eq.${k.id}`)).length === 0);
+
+    // --- polecenia
+    await rest(`referrals?referred_client_id=eq.${kid}`, 'delete', undefined, tokA);
+    const poz = await rest('referrals', 'post', [
+      { referrer_id: tr.id, referred_client_id: kid, pass_name: 'robot', pass_price: 0, is_qualified: false, status: 'oczekuje_na_pierwszy_karnet' },
+      { referrer_id: tr.id, referred_client_id: ad.id, pass_name: 'robot', pass_price: 999, is_qualified: true, status: 'confirmed' },
+    ], tokA);
+    record('admin', 'czynność', 'polecenia: administrator dodaje polecenia', Array.isArray(poz) && poz.length === 2);
+    const widzi = await lista(`referrals?select=referred_client_id&referrer_id=eq.${tr.id}`, tokK);
+    record('klubowicz', 'zabezpieczenie', 'polecenia: widzi tylko swoje polecenie', widzi.length === 1 && String(widzi[0].referred_client_id) === String(kid), { note: `widzi ${widzi.length}` });
+    record('gość', 'zabezpieczenie', 'polecenia: gość nie widzi poleceń', (await lista(`referrals?select=id&referrer_id=eq.${tr.id}`)).length === 0);
+    await rest(`referrals?referred_client_id=eq.${kid}`, 'patch', { is_qualified: true, status: 'confirmed', pass_price: 999 }, tokK);
+    const [rPo] = await lista(`referrals?select=status&referred_client_id=eq.${kid}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'polecenia: nie zmienia polecenia bezpośrednio', rPo && rPo.status === 'oczekuje_na_pierwszy_karnet', { note: rPo ? rPo.status : '' });
+    const zal = await rest('rpc/zalicz_polecenie', 'post', { p_pass_name: 'Robot karnet', p_pass_price: 500 }, tokK);
+    const [rZ] = await lista(`referrals?select=status,is_qualified,pass_price&referred_client_id=eq.${kid}`, tokA);
+    const zOk = Array.isArray(zal) && zal[0] && String(zal[0].referrer_id) === String(tr.id) && zal[0].is_qualified === true && rZ && rZ.status === 'confirmed';
+    record('klubowicz', 'czynność', 'polecenia: zaliczenie po pierwszym karnecie', !!zOk, { note: JSON.stringify(zal).slice(0, 100) });
+    const zal2 = await rest('rpc/zalicz_polecenie', 'post', { p_pass_name: 'Robot karnet', p_pass_price: 1 }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'polecenia: zaliczenie tylko raz', Array.isArray(zal2) && zal2.length === 0, { note: JSON.stringify(zal2).slice(0, 80) });
+    const ile = await rest('rpc/liczba_polecen_ambasadora', 'post', { p_klient_id: tr.id }, tokK);
+    record('klubowicz', 'czynność', 'polecenia: liczba poleceń ambasadora (rabat dla poleconego)', typeof ile === 'number' && ile >= 2, { note: String(ile) });
+    const pI = await dodaj('referrals', { referrer_id: kid, referred_client_id: tr.id, status: 'confirmed', is_qualified: true }, tokK);
+    const pS = await dodaj('referrals', { referrer_id: ad.id, referred_client_id: kid, status: 'confirmed', is_qualified: true }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'polecenia: nie dopisuje cudzych ani drugiego polecenia', pI.status() >= 400 && pS.status() >= 400, { note: `${pI.status()}/${pS.status()}` });
+  } finally {
+    await rest(`kody_rabatowe_uzycia?kod_id=eq.${k.id}`, 'delete', undefined, tokA);
+    await rest(`kody_rabatowe?kod=like.${kod}*`, 'delete', undefined, tokA);
+    await rest(`referrals?pass_name=in.(robot,Robot%20karnet)`, 'delete', undefined, tokA);
+  }
+}
+
+// Ekran: klubowicz wpisuje kod rabatowy przy zakupie karnetu (kod sprawdza baza, lista kodów jest ukryta).
+async function flowKodRabatowyUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kod = `ROBOTUI${Date.now()}`;
+  const [k] = await rest('kody_rabatowe', 'post', { kod, typ_znizki: 'procentowa', wartosc_znizki: 10, aktywny: true, limit_ogolny: 0, limit_na_osobe: 1, wszystkie_karnety: true, wszystkie_produkty: true, wykorzystano_ogolnie: 0 }, tokA) || [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!k) throw new Error('nie utworzono kodu');
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.getByRole('button', { name: /KUP NOWY KARNET/ }).click();
+    const wybor = page.locator('#buy-pass-form select').first();
+    await wybor.waitFor({ timeout: 15000 });
+    const opcje = await wybor.locator('option:not([disabled])').evaluateAll(os => os.map(o => o.value).filter(Boolean));
+    let ok = false, info = '';
+    for (const v of opcje) {
+      await wybor.selectOption(v);
+      const pole = page.locator('#buy-pass-form input[placeholder="Wpisz kod"]');
+      if (!(await pole.count())) continue;
+      await pole.fill(kod);
+      await page.locator('#buy-pass-form').getByRole('button', { name: 'Zastosuj' }).click();
+      const zastosowano = page.getByText(/Zastosowano rabat: 10%/);
+      ok = await zastosowano.waitFor({ timeout: 10000 }).then(() => true).catch(() => false);
+      info = ok ? '' : ((await page.locator('#buy-pass-form').innerText()).match(/(Nieprawidłowy[^\n]*|Ten kod[^\n]*|Najpierw[^\n]*)/) || ['brak komunikatu'])[0];
+      break;
+    }
+    if (!opcje.length) info = 'brak karnetów do wyboru';
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_kod_rabatowy.png') });
+    record('klubowicz', 'czynność', 'karnet (ekran): kod rabatowy rozpoznany przy zakupie', ok, { note: info });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'karnet (ekran): kod rabatowy rozpoznany przy zakupie', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    if (k) await rest(`kody_rabatowe?id=eq.${k.id}`, 'delete', undefined, tokA);
+  }
+}
+
 async function securityProbes() {
   // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
   for (const { table, row } of ADMIN_ONLY_TABLES.filter(t => t.row)) {
@@ -1222,7 +1329,7 @@ async function flowRegistrationReferral(browser, shotsDir) {
   record('trener', 'zabezpieczenie', 'rejestracja: nagroda tylko dla poleconego', !(obcy && typeof obcy === 'object' && 'rabat' in obcy), { note: '' });
   // sprzątanie
   if (Array.isArray(wiad)) for (const w of wiad) await rest(`czat_wiadomosci?id=eq.${w.id}`, 'delete');
-  if (Array.isArray(ref)) for (const r of ref) await rest(`referrals?id=eq.${r.id}`, 'delete');
+  if (Array.isArray(ref)) for (const r of ref) await rest(`referrals?id=eq.${r.id}`, 'delete', undefined, await tokenFor('admin'));
   await rest(`klienci?id=eq.${nowyId}`, 'delete');
   await rest(`klienci?id=eq.${amb.id}`, 'patch', { rabat: amb.rabat, discount: amb.discount });
 }
@@ -1650,10 +1757,11 @@ async function flowHyrox(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
+    if (process.env.ONLY_KOD_UI) await flowKodRabatowyUI(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -1665,6 +1773,7 @@ async function flowHyrox(browser, shotsDir) {
     await flowNotificationsDb();
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
+    await flowKodyPoleceniaDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1711,8 +1820,10 @@ async function flowHyrox(browser, shotsDir) {
   await flowNotificationsDb();
   await flowRedukcjaDb();
   await flowOdziezSklepDb();
+  await flowKodyPoleceniaDb();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
+  await flowKodRabatowyUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

@@ -467,26 +467,22 @@ function RegistrationPassContent() {
         );
       }
 
-      // 4. PROGRAM AMBASADOR: WERYFIKACJA KWALIFIKACJI I NALICZENIE NAGRÓD
+      await Promise.all(databaseOperations);
+
+      // 4. PROGRAM AMBASADOR: zapis do rejestru poleceń – dopiero po utworzeniu profilu klubowicza
+      // (baza pozwala dodać tylko polecenie „samego siebie”, więc profil musi już istnieć).
       if (referrer && ambassadorSettings.is_active) {
         const isQualified = passCalc.finalPrice >= ambassadorSettings.min_pass_price;
-
-        // A. Zapis do rejestru poleceń
-        databaseOperations.push(
-          Promise.resolve(supabase.from('referrals').insert([{
-            referrer_id: referrer.id,
-            referred_client_id: newClientId,
-            pass_name: selectedPass.nazwa,
-            pass_price: passCalc.finalPrice,
-            is_qualified: isQualified,
-            status: 'confirmed'
-          }]))
-        );
-
-        // B. Nagroda dla ambasadora – liczona w bazie po zapisaniu polecenia (patrz niżej)
+        const { error: refErr } = await supabase.from('referrals').insert([{
+          referrer_id: referrer.id,
+          referred_client_id: newClientId,
+          pass_name: selectedPass.nazwa,
+          pass_price: passCalc.finalPrice,
+          is_qualified: isQualified,
+          status: 'confirmed'
+        }]);
+        if (refErr) console.error('Błąd zapisu polecenia:', refErr.message);
       }
-
-      await Promise.all(databaseOperations);
 
       // 4B. PROGRAM AMBASADOR: rabat i wiadomość dla ambasadora nalicza funkcja w bazie
       // (sprawdza, że to polecenie naprawdę istnieje i jest kwalifikowane; nie zmieniamy cudzego profilu z przeglądarki)
