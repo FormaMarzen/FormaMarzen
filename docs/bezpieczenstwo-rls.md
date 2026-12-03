@@ -206,6 +206,19 @@ Tabela `klienci` jeszcze otwarta – pojedyncze profile innych osób czytają au
 z rezerwy) i czat przy wysyłce powiadomień; to zmienią kroki B i D. Baza wiedzy: podpisy autorów przepisów
 `klienci_autorzy_przepisow()` (e-mail tylko autorów przepisów).
 
+**04.12.2026 – grupa „klienci”, krok B (automaty grafiku – etap 2, wykonanie):** każdą czynność automatów wykonuje jedna
+funkcja w bazie, która sama sprawdza warunki i robi wszystko naraz albo nic (blokada na zajęcia – ta sama co w
+`odwolaj_zajecia_za_malo_osob`): `automat_zwolnij_krzeselko`, `automat_awansuj`, `automat_odwolaj` (zwroty wejść –
+`automat_zwroc_wejscie`, karnet ilościowy jak `isQuantityPass` – `automat_karnet_ilosciowy`) oraz `automat_po_wypisie`
+(strona po wypisaniu się kogoś: najpierw odwołanie, potem awans z rezerwy). Uruchamia je serwer (`/api/automaty`, klucz
+automatów z sejfu) albo zalogowana osoba – wywołanie bez spełnionych warunków niczego nie zmienia. Funkcje zwracają treść
+powiadomień; serwer wysyła je przez `src/lib/push/doKlientow.ts` (klucz serwera), strona – przez `/api/push/send`.
+Przełącznik `automaty_ustawienia.tryb` (odczyt: `automaty_tryb()`): `obserwacja` – jak dotąd (automaty w przeglądarkach,
+serwer tylko dziennik); `wykonanie` – serwer co 5 minut, strona nie uruchamia automatów w tle, a po wypisie woła
+`automat_po_wypisie` (przy błędzie – stary sposób; baza wtedy niczego nie zmieniła). Przełączenie i powrót bez wdrażania:
+`update public.automaty_ustawienia set tryb = 'wykonanie', zmieniono = now() where id = 1;` (powrót: `'obserwacja'`).
+Po włączeniu trybu `wykonanie` przeglądarki nie zmieniają już cudzych zapisów i karnetów w automatach – warunek kroku D (RLS `klienci`).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
