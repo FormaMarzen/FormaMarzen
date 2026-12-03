@@ -131,18 +131,23 @@ async function visitPages(page, role, shotsDir) {
     const sink = [];
     // PRYWATNOŚĆ: jakie adresy e-mail klientów trafiły do przeglądarki na tej stronie
     // Dane „publiczne” w klubie (imię, nazwisko, zdjęcie – np. czat, ranking) vs pełny profil (telefon, portfel, karnety…)
-    const PUBLIC_FIELDS = new Set(['id', 'Imię', 'Nazwisko', 'E-mail', 'avatarUrl', 'last_seen']);
+    // E-mail innych osób tylko dla kont obsługi klubu (administrator, trenerzy); trener widzi też karnet, portfel i blokadę uczestników
+    const PUBLIC_FIELDS = new Set(['id', 'Imię', 'Nazwisko', 'avatarUrl', 'last_seen', 'Urodziny']);
+    const TRAINER_FIELDS = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady']);
+    const SERVICE_MAILS = new Set([ACCOUNTS.admin.email, ACCOUNTS.trener.email, 'maciejklaput@icloud.com']);
     const foreignFull = new Set();
     const foreignBasic = new Set();
     page.on('response', async r => {
-      if (!r.url().includes('/rest/v1/klienci')) return;
+      if (!r.url().includes('/rest/v1/klienci') && !r.url().includes('/rest/v1/rpc/klienci_lista')) return;
       try {
         const body = await r.json();
         (Array.isArray(body) ? body : [body]).forEach(row => {
           if (!row || typeof row !== 'object') return;
           const mail = String(row['E-mail'] || row.id || '').toLowerCase();
           if (mail === ACCOUNTS[role].email) return;
-          const extra = Object.keys(row).filter(k => !PUBLIC_FIELDS.has(k));
+          const extra = Object.keys(row).filter(k => !PUBLIC_FIELDS.has(k)
+            && !(k === 'E-mail' && SERVICE_MAILS.has(mail))
+            && !(role === 'trener' && TRAINER_FIELDS.has(k)));
           (extra.length ? foreignFull : foreignBasic).add(mail);
         });
       } catch (e) {}
@@ -169,7 +174,7 @@ async function visitPages(page, role, shotsDir) {
     const redirected = finalPath && finalPath !== p.split('?')[0];
     if (role !== 'admin') {
       record(role, 'prywatność', `${p} – brak pełnych profili innych klientów`, foreignFull.size === 0, {
-        note: [foreignFull.size ? `pełne profile ${foreignFull.size} innych osób` : '', foreignBasic.size ? `imiona/e-maile ${foreignBasic.size} osób (czat/ranking)` : ''].filter(Boolean).join('; '),
+        note: [foreignFull.size ? `pełne profile ${foreignFull.size} innych osób` : '', foreignBasic.size ? `imiona ${foreignBasic.size} osób (czat/ranking)` : ''].filter(Boolean).join('; '),
       });
     }
     record(role, 'strona', p, all.length === 0 && bodyLen > 50 && !redirected, {
@@ -1845,6 +1850,38 @@ async function flowGrafikDb() {
   }
 }
 
+// Grupa „klienci”, krok A (03.12): lista klubowiczów bez pełnych profili innych osób (funkcja klienci_lista).
+async function flowKlienciListaDb() {
+  const tokA = await tokenFor('admin'), tokT = await tokenFor('trener'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const lista = async tok => { const r = await rest('rpc/klienci_lista', 'post', {}, tok); return r; };
+  const POZWOLONE = new Set(['id', 'Imię', 'Nazwisko', 'avatarUrl', 'last_seen', 'Urodziny', 'E-mail']);
+  const TRENER = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady']);
+  const SLUZBOWE = new Set([ACCOUNTS.admin.email, ACCOUNTS.trener.email, 'maciejklaput@icloud.com']);
+  const lA = await lista(tokA), lK = await lista(tokK), lT = await lista(tokT);
+  const okA = Array.isArray(lA) && lA.length > 2 && lA.every(r => 'Numer tel.' in r);
+  record('admin', 'czynność', 'klienci: administrator widzi pełne profile', okA, { note: Array.isArray(lA) ? `${lA.length} osób` : JSON.stringify(lA).slice(0, 80) });
+  for (const [who, l, dodatkowe] of [['klubowicz', lK, new Set()], ['trener', lT, TRENER]]) {
+    if (!Array.isArray(l)) { record(who, 'zabezpieczenie', 'klienci: lista bez pełnych profili innych osób', false, { note: JSON.stringify(l).slice(0, 100) }); continue; }
+    const mojMail = ACCOUNTS[who].email;
+    const wlasny = l.find(r => String(r['E-mail'] || '').toLowerCase() === mojMail);
+    record(who, 'czynność', 'klienci: własny profil pełny', !!wlasny && 'Numer tel.' in wlasny && 'karnetyKlubowicza' in wlasny);
+    const zle = l.filter(r => r !== wlasny).filter(r => Object.keys(r).some(k => !(POZWOLONE.has(k) || dodatkowe.has(k)) || (k === 'E-mail' && !SLUZBOWE.has(String(r[k]).toLowerCase()))));
+    const imiona = l.filter(r => r !== wlasny && r['Imię'] !== undefined).length;
+    record(who, 'zabezpieczenie', 'klienci: o innych tylko imię, nazwisko, zdjęcie (bez telefonu i e-maila)', zle.length === 0 && imiona > 0, { note: zle.length ? `${zle.length} pełnych: ${Object.keys(zle[0]).slice(0, 8).join(',')}` : `${imiona} osób` });
+    const ur = l.find(r => r !== wlasny && r.Urodziny);
+    record(who, 'zabezpieczenie', 'klienci: urodziny innych bez roku', !ur || !/^(19|20)\d\d/.test(String(ur.Urodziny)), { note: ur ? String(ur.Urodziny) : 'brak danych' });
+  }
+  if (Array.isArray(lT)) {
+    const kl = lT.find(r => String(r.id) === String(kid));
+    record('trener', 'czynność', 'klienci: trener widzi karnet i portfel uczestnika (lista obecności)', !!kl && 'karnetyKlubowicza' in kl && !('Numer tel.' in kl));
+  }
+  const g = await rest('rpc/klienci_lista', 'post', {});
+  record('gość', 'zabezpieczenie', 'klienci: gość nie pobiera listy klubowiczów', !(Array.isArray(g) && g.length), { note: Array.isArray(g) ? `${g.length} osób` : '' });
+  const wybrani = await rest('rpc/klienci_lista', 'post', { p_ids: [kid] }, tokK);
+  record('klubowicz', 'czynność', 'klienci: lista wybranych osób (uczestnicy wyzwania)', Array.isArray(wybrani) && wybrani.length === 1);
+}
+
 // Ekran: klubowicz otwiera grafik, a strona sama odwołuje dzisiejsze zajęcia bez kompletu (przez funkcję w bazie).
 async function flowAutoOdwolanieUI(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -1895,6 +1932,7 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
     await flowOdziezSklepDb();
     await flowKodyPoleceniaDb();
     await flowGrafikDb();
+    await flowKlienciListaDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1943,6 +1981,7 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
   await flowOdziezSklepDb();
   await flowKodyPoleceniaDb();
   await flowGrafikDb();
+  await flowKlienciListaDb();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
   await flowKodRabatowyUI(browser, shotsDir);

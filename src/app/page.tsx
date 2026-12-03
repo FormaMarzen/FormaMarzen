@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -1995,7 +1996,8 @@ export default function DashboardPage() {
         supabase.auth.getSession(),
         fetchAllFromSupabase('trenerzy', 'id', true, 10),
         fetchAllFromSupabase('karnety', 'id', true, 10),
-        fetchAllFromSupabase('klienci', 'id', true, 50),
+        // PRYWATNOŚĆ: o innych osobach tylko imię, nazwisko, zdjęcie (trener – też karnet i portfel uczestników)
+        pobierzListeKlientow(supabase).then(lista => lista ?? fetchAllFromSupabase('klienci', 'id', true, 50)),
         fetchAllFromSupabase('ogloszenia', 'id', false, 10),
         fetchAllFromSupabase('grafik_zajec', 'id', true, 10),
         fetchAllFromSupabase('zajecia_jednorazowe', 'id', true, 50),

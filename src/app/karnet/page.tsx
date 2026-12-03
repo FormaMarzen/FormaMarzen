@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../raporty/klienci/supabase';
 import { authFetch } from '@/lib/authFetch';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -1059,7 +1060,8 @@ export default function KarnetyPage() {
 
       if (userEmail) {
         const normalizedEmail = userEmail.toLowerCase().trim();
-        const klienciData = await fetchAllFromSupabase('klienci', 'id', true, 10);
+        // PRYWATNOŚĆ: o innych osobach tylko imię, nazwisko, zdjęcie
+        const klienciData = (await pobierzListeKlientow(supabase)) ?? await fetchAllFromSupabase('klienci', 'id', true, 10);
         
         if (klienciData && klienciData.length > 0) {
           const todayDateOnly = new Date().toISOString().split('T')[0];
