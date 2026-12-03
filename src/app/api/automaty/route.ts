@@ -1,17 +1,35 @@
 // Automaty grafiku uruchamiane przez serwer (co 5 minut przez harmonogram w Supabase).
-// ETAP 1 – OBSERWACJA: planujemy decyzje i zapisujemy je w dzienniku (automaty_decyzje).
-// Nic nie jest zmieniane w zapisach, karnetach ani grafiku – automaty w przeglądarkach działają jak dotąd.
+// Planujemy decyzje (zwolnienie krzesełka, awans z rezerwy, auto-odwołanie zajęć) i zapisujemy je w dzienniku (automaty_decyzje).
+// Tryb ustawiany w bazie (automaty_ustawienia.tryb – zmiana bez wdrażania aplikacji):
+//   'obserwacja' – tylko dziennik; automaty działają w przeglądarkach jak dotąd,
+//   'wykonanie'  – serwer wykonuje decyzje funkcjami w bazie (automat_*), które same jeszcze raz sprawdzają warunki,
+//                  i wysyła powiadomienia push; przeglądarki automatów już nie uruchamiają.
 
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { zaplanuj, type DaneGrafiku } from '@/lib/automaty/planer';
+import { zaplanuj, type DaneGrafiku, type Decyzja } from '@/lib/automaty/planer';
+import { wyslijPushDoKlientow } from '@/lib/push/doKlientow';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || '',
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 );
 
-const TRYB = 'obserwacja';
+type Push = { ids: number[]; title: string; body: string };
+
+async function wykonaj(d: Decyzja, token: string): Promise<{ ok: boolean; powod?: string; push?: Push[] }> {
+  const wspolne = { p_id: d.zajecia_id, p_data: d.data_iso, p_token: token };
+  let wynik;
+  if (d.typ === 'ZWOLNIENIE_KRZESELKA') {
+    wynik = await supabase.rpc('automat_zwolnij_krzeselko', { ...wspolne, p_klient_id: d.klient_id });
+  } else if (d.typ === 'AWANS_Z_REZERWY') {
+    wynik = await supabase.rpc('automat_awansuj', { ...wspolne, p_klient_id: d.klient_id, p_w_tle: true });
+  } else {
+    wynik = await supabase.rpc('automat_odwolaj', { ...wspolne, p_po_wypisie: false });
+  }
+  if (wynik.error) return { ok: false, powod: wynik.error.message.slice(0, 200) };
+  return (wynik.data || { ok: false }) as any;
+}
 
 export async function POST(request: Request) {
   const token = request.headers.get('x-automaty-token') || '';
@@ -24,7 +42,10 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: 'Brak uprawnień' }, { status: 401 });
   }
 
-  let decyzje: unknown[] = [];
+  const { data: trybBazy } = await supabase.rpc('automaty_tryb');
+  const tryb = trybBazy === 'wykonanie' ? 'wykonanie' : 'obserwacja';
+
+  let decyzje: Decyzja[] = [];
   let blad: string | null = null;
   try {
     decyzje = zaplanuj(data as DaneGrafiku, new Date());
@@ -32,13 +53,38 @@ export async function POST(request: Request) {
     blad = String(e?.message || e).slice(0, 500);
   }
 
+  // Wykonanie po kolei (jak w przeglądarce): zwolnienia krzesełek, awanse z rezerwy, odwołania zajęć.
+  const wpisy: any[] = decyzje.map(d => ({ ...d }));
+  if (tryb === 'wykonanie' && !blad) {
+    const powiadomienia: Push[] = [];
+    for (const w of wpisy) {
+      try {
+        const r = await wykonaj(w as Decyzja, token);
+        w.wykonano = !!r.ok;
+        if (!r.ok && r.powod) w.powod = r.powod;
+        if (r.ok && Array.isArray(r.push)) powiadomienia.push(...r.push);
+      } catch (e: any) {
+        w.wykonano = false;
+        w.powod = String(e?.message || e).slice(0, 200);
+      }
+    }
+    for (const p of powiadomienia) {
+      await wyslijPushDoKlientow(p.ids || [], { title: p.title, body: p.body, url: '/' });
+    }
+  }
+
   const { error: zapisErr } = await supabase.rpc('automaty_zapisz', {
     p_token: token,
-    p_tryb: TRYB,
-    p_decyzje: decyzje,
+    p_tryb: tryb,
+    p_decyzje: wpisy,
     p_czas_ms: Date.now() - start,
     p_blad: blad,
   });
 
-  return NextResponse.json({ ok: !blad && !zapisErr, tryb: TRYB, decyzji: decyzje.length });
+  return NextResponse.json({
+    ok: !blad && !zapisErr,
+    tryb,
+    decyzji: decyzje.length,
+    wykonanych: wpisy.filter(w => w.wykonano).length,
+  });
 }

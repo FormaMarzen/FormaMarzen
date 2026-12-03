@@ -403,6 +403,8 @@ export default function DashboardPage() {
   const [countdownDateInput, setCountdownDateInput] = useState(todayStr);
   const [isSavingCountdown, setIsSavingCountdown] = useState(false);
   const isSavingCountdownRef = useRef(false);
+  // Tryb automatów grafiku (ustawiany w bazie): 'wykonanie' – automaty wykonuje serwer i baza, nie ta przeglądarka
+  const trybAutomatowRef = useRef<'obserwacja' | 'wykonanie'>('obserwacja');
   const [confirmDeleteCountdownId, setConfirmDeleteCountdownId] = useState<number | null>(null);
   const [showAllCountdowns, setShowAllCountdowns] = useState(false);
 
@@ -499,9 +501,32 @@ export default function DashboardPage() {
     return `Klubowicz #${idNum}`;
   };
 
+  // AUTOMATY PO WYPISANIU SIĘ KOGOŚ – wykonywane przez bazę (funkcja automat_po_wypisie: sama sprawdza warunki,
+  // odwołuje zajęcia przy zbyt małej liczbie osób albo przenosi z listy rezerwowej) – tylko w trybie 'wykonanie'.
+  // Zwraca null, gdy funkcji nie ma albo wystąpił błąd (baza wtedy niczego nie zmieniła) – strona robi to po staremu.
+  const automatyPoWypisie = async (classItem: any, displayDate: string, odwolanie: boolean): Promise<{ odwolano: boolean } | null> => {
+    if (trybAutomatowRef.current !== 'wykonanie' || !classItem || !displayDate) return null;
+    let d = 0, m = 0, y = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    if (displayDate.includes('/')) {
+      [d, m] = displayDate.split('/').map(Number);
+    } else if (displayDate.includes('-')) {
+      const p = displayDate.split('-').map(Number);
+      y = p[0]; m = p[1]; d = p[2];
+    }
+    if (!d || !m || !y) return null;
+    const dataIso = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const { data, error } = await supabase.rpc('automat_po_wypisie', { p_id: String(classItem.id), p_data: dataIso, p_odwolanie: odwolanie });
+    if (error || !data || !(data as any).ok) return null;
+    for (const p of ((data as any).push || []) as any[]) {
+      await sendPushNotification(p.ids || [], { title: p.title, body: p.body, url: '/' });
+    }
+    return { odwolano: !!(data as any).odwolano };
+  };
+
   // AUTOMATYCZNY AWANS Z LISTY REZERWOWEJ I WYSYŁKA PUSH
   const promoteWaitlistMember = async (classItem: any, displayDate: string, currentSignups: any[], removedUserId: number) => {
     if (!classItem) return;
+    if (await automatyPoWypisie(classItem, displayDate, false)) return;
     const classKey = `${classItem.id}_${displayDate}`;
     const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
     const allVariantKeys = getKeysVariants(classItem.id, displayDate, classYear);
@@ -1442,6 +1467,8 @@ export default function DashboardPage() {
     displayDate: string,
     currentRemainingSignups: any[]
   ) => {
+    const wBazie = await automatyPoWypisie(classItem, displayDate, true);
+    if (wBazie) return wBazie.odwolano;
     if (!classItem || classItem.isOdwołane || classItem.isUsunięte || classItem.prevent_auto_cancel || classItem.manual_restore) return false;
     
     const trainingName = (classItem.title || '').trim();
@@ -2694,32 +2721,38 @@ export default function DashboardPage() {
         };
       });
 
-      await processWaitlistCutoffs(
-        mappedSzablony,
-        mappedJednorazowe,
-        groupedZapisy,
-        nadpisaniaMap,
-        activeDashboardDays
-      );
+      // Automaty grafiku: w trybie 'wykonanie' wykonuje je serwer (co 5 minut) – przeglądarka ich nie uruchamia
+      const { data: trybAutomatow, error: trybAutomatowErr } = await supabase.rpc('automaty_tryb');
+      trybAutomatowRef.current = !trybAutomatowErr && trybAutomatow === 'wykonanie' ? 'wykonanie' : 'obserwacja';
 
-      await processWaitlistPromotions(
-        mappedSzablony,
-        mappedJednorazowe,
-        groupedZapisy,
-        nadpisaniaMap,
-        activeDashboardDays,
-        clientsByIdMap
-      );
+      if (trybAutomatowRef.current !== 'wykonanie') {
+        await processWaitlistCutoffs(
+          mappedSzablony,
+          mappedJednorazowe,
+          groupedZapisy,
+          nadpisaniaMap,
+          activeDashboardDays
+        );
 
-      await processAutoCancellations(
-        mappedSzablony,
-        mappedJednorazowe,
-        groupedZapisy,
-        nadpisaniaMap,
-        parsedRules,
-        activeDashboardDays,
-        manuallyRestoredKeysSet
-      );
+        await processWaitlistPromotions(
+          mappedSzablony,
+          mappedJednorazowe,
+          groupedZapisy,
+          nadpisaniaMap,
+          activeDashboardDays,
+          clientsByIdMap
+        );
+
+        await processAutoCancellations(
+          mappedSzablony,
+          mappedJednorazowe,
+          groupedZapisy,
+          nadpisaniaMap,
+          parsedRules,
+          activeDashboardDays,
+          manuallyRestoredKeysSet
+        );
+      }
 
       await checkAndSendTrainerReminders(
         mappedSzablony,
