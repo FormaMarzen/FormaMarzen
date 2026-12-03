@@ -10,6 +10,9 @@ import { strefyZegarka, graniceDlaTypu, strefyZSerii, strefyZOkrazen, podpisProg
 const MAKS_DNI_NA_RAZ = 10;
 const MAKS_ODCINKOW_NA_RAZ = 15;
 const MAKS_SERII_NA_RAZ = 12; // treningi przeliczane z pełnego zapisu tętna w jednym pobraniu
+const MAKS_PODSUMOWAN_NA_RAZ = 10; // treningi z ostatnich 7 dni sprawdzane pod kątem RPE / odczucia wpisanego w zegarku
+const WERSJA_POL_DNIA = 2; // dni zapisane starszą wersją pobierania są uzupełniane o nowe pola (status wytrenowania, oddech, SpO2…)
+const WERSJA_OKRAZEN = 2; // okrążenia z tętnem maksymalnym
 
 function dataWarszawa(d: Date = new Date()): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -64,6 +67,57 @@ function efIDryf(okrazenia: any[], dystansM: number, czasS: number, srHr: number
   return { ef, dryf };
 }
 
+// Wpis statusu wytrenowania z głównego urządzenia (Garmin zwraca osobny wpis dla każdego zegarka)
+function wpisUrzadzenia(mapa: any): any {
+  const wpisy: any[] = mapa && typeof mapa === 'object' ? Object.values(mapa) : [];
+  return wpisy.find(w => w?.primaryTrainingDevice) || wpisy[0] || {};
+}
+const tekst = (v: any): string | null => (v === null || v === undefined || v === '' ? null : String(v));
+
+// Tempo progowe z zegarka: Garmin podaje prędkość w m/s albo w dziesiątkach m/s (np. 0,36 = 3,6 m/s)
+function tempoProgowe(lt: any): number | null {
+  const wpisy = Array.isArray(lt) ? lt : lt ? [lt] : [];
+  for (const w of wpisy) {
+    let v = Number(w?.speed || 0);
+    if (!(v > 0)) continue;
+    if (v < 1.2) v *= 10;
+    const sKm = Math.round(1000 / v);
+    if (sKm >= 150 && sKm <= 600) return sKm;
+  }
+  return null;
+}
+function dataWpisuProgu(lt: any): string | null {
+  const wpisy = Array.isArray(lt) ? lt : lt ? [lt] : [];
+  const daty = wpisy.map(w => tekst(w?.calendarDate)).filter(Boolean) as string[];
+  return daty.length ? daty.sort().pop()!.slice(0, 10) : null;
+}
+
+function mocProgowa(bieg: any, rower: any, pop: Record<string, any>) {
+  const b = Array.isArray(bieg) ? bieg[0] : bieg;
+  const r = Array.isArray(rower) ? rower[0] : rower;
+  const mocB = calk(b?.functionalThresholdPower);
+  const wkg = liczba(b?.powerToWeight);
+  const mocR = calk(r?.functionalThresholdPower);
+  return {
+    moc_progowa_bieg_w: mocB && mocB > 0 ? mocB : pop.moc_progowa_bieg_w ?? null,
+    moc_progowa_bieg_wkg: wkg && wkg > 0 ? Number(wkg.toFixed(2)) : pop.moc_progowa_bieg_wkg ?? null,
+    moc_progowa_rower_w: mocR && mocR > 0 ? mocR : pop.moc_progowa_rower_w ?? null,
+    moc_progowa_data: tekst(b?.calendarDate ?? r?.calendarDate)?.slice(0, 10) ?? pop.moc_progowa_data ?? null,
+  };
+}
+
+function prognozyCzasow(p: any, pop: Record<string, any>) {
+  const x = Array.isArray(p) ? p[p.length - 1] : p;
+  const t = (k: string) => { const v = calk(x?.[k]); return v && v > 0 ? v : null; };
+  return {
+    prognoza_5k_s: t('time5K') ?? pop.prognoza_5k_s ?? null,
+    prognoza_10k_s: t('time10K') ?? pop.prognoza_10k_s ?? null,
+    prognoza_polmaraton_s: t('timeHalfMarathon') ?? pop.prognoza_polmaraton_s ?? null,
+    prognoza_maraton_s: t('timeMarathon') ?? pop.prognoza_maraton_s ?? null,
+    prognozy_data: tekst(x?.calendarDate)?.slice(0, 10) ?? pop.prognozy_data ?? null,
+  };
+}
+
 function czyBieg(typ: string, nazwa: string): boolean {
   return /running|run|treadmill|trail_running|track_running/.test(typ.toLowerCase()) || /\bbieg\b/.test(nazwa.toLowerCase());
 }
@@ -106,6 +160,9 @@ export type WynikPobrania = { dni: number; aktywnosci: number; zakres: string; p
 
 export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobrania> {
   const db = supabaseSerwer();
+  // dodatkowe (nieobowiązkowe) zapytania pomijamy, gdy pobieranie trwa już długo – limit serwera to 60 s
+  const start = Date.now();
+  const zostaloCzasu = (sek: number) => Date.now() - start < sek * 1000;
   const { data: pol, error } = await db.from('hyrox_garmin').select('*').eq('klient_id', klientId).maybeSingle();
   if (error) throw new Error('Błąd odczytu połączenia z Garminem.');
   if (!pol) throw new Error('Zawodnik nie ma połączonego konta Garmin.');
@@ -137,6 +194,14 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     if (dni.length < MAKS_DNI_NA_RAZ && zaladowanoOd > najstarszy) {
       for (let d = plusDni(zaladowanoOd, -1); d >= najstarszy && dni.length < MAKS_DNI_NA_RAZ; d = plusDni(d, -1)) {
         if (!dni.includes(d)) dni.push(d);
+      }
+    }
+    // dni z 30 dni zapisane starszą wersją pobierania – uzupełniamy o nowe pola (w ramach limitu dni na jedno pobranie)
+    if (dni.length < MAKS_DNI_NA_RAZ) {
+      const { data: stare } = await db.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', klientId).gte('data', najstarszy).order('data', { ascending: false });
+      for (const r of (stare || []) as any[]) {
+        if (dni.length >= MAKS_DNI_NA_RAZ) break;
+        if (Number(r.dane?.pola_v || 0) < WERSJA_POL_DNIA && !dni.includes(r.data)) dni.push(r.data);
       }
     }
     const minDzien = dni.reduce((a, b) => (a < b ? a : b), dzis);
@@ -175,10 +240,18 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
         if (p.length) nocneHr = Math.round(p.reduce((a: number, b: number) => a + b, 0) / p.length);
       }
       const gotowosc = Array.isArray(got) && got.length ? got[0] : (got && typeof got === 'object' ? got : null);
-      const urz = status?.mostRecentTrainingStatus?.latestTrainingStatusData || {};
-      const pierwszeUrz: any = Object.values(urz)[0] || {};
+      const pierwszeUrz: any = wpisUrzadzenia(status?.mostRecentTrainingStatus?.latestTrainingStatusData);
       const obc = pierwszeUrz?.acuteTrainingLoadDTO || {};
+      const bilans: any = wpisUrzadzenia(status?.mostRecentTrainingLoadBalance?.metricsTrainingLoadBalanceDTOMap);
       const hrv = hrvMapa.get(d);
+      const spozyte = calk(sum?.consumedKilocalories);
+      // makroskładniki tylko, gdy w Garmin Connect są wpisane posiłki (dziennik żywienia albo aplikacja zsynchronizowana z Garminem)
+      let makro: { b: number | null; w: number | null; t: number | null } = { b: null, w: null, t: null };
+      if (spozyte && spozyte > 0 && zostaloCzasu(25)) {
+        const zyw = await garminGet<any>(`/nutrition-service/food/logs/${d}`, at);
+        const suma = zyw?.dailyNutritionContent || zyw?.nutritionContent || zyw?.totals || zyw?.dailyNutritionTotals || null;
+        if (suma) makro = { b: calk(suma.protein), w: calk(suma.carbs ?? suma.carbohydrates), t: calk(suma.fat) };
+      }
       const nowe: Record<string, any> = {
         hrv_last_night_avg: calk(hrv?.lastNightAvg),
         hrv_5min_high: calk(hrv?.lastNight5MinHigh),
@@ -208,11 +281,31 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
         recovery_time_hours: liczba(gotowosc?.recoveryTime) !== null ? Number((Number(gotowosc.recoveryTime) / 60).toFixed(1)) : null,
         acute_load: liczba(obc.dailyTrainingLoadAcute),
         chronic_load: liczba(obc.dailyTrainingLoadChronic),
+        acwr: liczba(obc.dailyAcuteChronicWorkloadRatio) !== null ? Number(Number(obc.dailyAcuteChronicWorkloadRatio).toFixed(2)) : null,
+        acwr_status: tekst(obc.acwrStatus),
+        training_status: tekst(pierwszeUrz?.trainingStatusFeedbackPhrase) ? String(pierwszeUrz.trainingStatusFeedbackPhrase).replace(/_\d+$/, '') : null,
+        training_status_kod: calk(pierwszeUrz?.trainingStatus),
+        training_status_od: tekst(pierwszeUrz?.sinceDate)?.slice(0, 10) ?? null,
+        load_focus_aer_low: calk(bilans?.monthlyLoadAerobicLow),
+        load_focus_aer_high: calk(bilans?.monthlyLoadAerobicHigh),
+        load_focus_anaer: calk(bilans?.monthlyLoadAnaerobic),
+        load_focus_status: tekst(bilans?.trainingBalanceFeedbackPhrase),
+        hrv_baseline_low: calk(hrv?.baseline?.balancedLow),
+        hrv_baseline_high: calk(hrv?.baseline?.balancedUpper),
+        resp_sleep_avg: liczba(sdto.averageRespirationValue) !== null ? Number(Number(sdto.averageRespirationValue).toFixed(1)) : null,
+        resp_sleep_min: liczba(sdto.lowestRespirationValue) !== null ? Number(Number(sdto.lowestRespirationValue).toFixed(1)) : liczba(sum?.lowestRespirationValue),
+        spo2_avg: calk(sdto.averageSpO2Value ?? sum?.averageSpo2),
+        spo2_min: calk(sdto.lowestSpO2Value ?? sum?.lowestSpo2),
+        consumed_kcal: spozyte && spozyte > 0 ? spozyte : null,
+        consumed_protein_g: makro.b,
+        consumed_carbs_g: makro.w,
+        consumed_fat_g: makro.t,
       };
       const maCos = Object.values(nowe).some(v => v !== null);
       if (!maCos) continue;
       const scalone = { ...(poprzednie.get(d) || {}) };
       for (const [k, v] of Object.entries(nowe)) if (v !== null) scalone[k] = v;
+      scalone.pola_v = WERSJA_POL_DNIA;
       wiersze.push({ klient_id: klientId, data: d, dane: scalone, pobrano_at: new Date().toISOString() });
     }
     if (wiersze.length) {
@@ -234,6 +327,12 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
 
     // 4. progi tętna (HRmax, LTHR) – przede wszystkim wartości ustawione w zegarku
     const start42 = plusDni(dzis, -41);
+    const [prognozy, wzgorza, mocBieg, ftpRower] = await Promise.all([
+      garminGet<any>(`/metrics-service/metrics/racepredictions/latest/${displayName}`, at),
+      garminGet<any>(`/metrics-service/metrics/hillscore?calendarDate=${dzis}`, at),
+      garminGet<any>(`/biometric-service/biometric/powerToWeight/latest/${dzis}?sport=Running`, at),
+      garminGet<any>('/biometric-service/biometric/latestFunctionalThresholdPower/CYCLING', at),
+    ]);
     const [lista, lt, strefyA, vo2, wytrz, hrv28] = await Promise.all([
       garminGet<any[]>(`/activitylist-service/activities/search/activities?start=0&limit=100&startDate=${start42}`, at),
       garminGet<any>('/biometric-service/biometric/latestLactateThreshold', at),
@@ -281,7 +380,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     const daneZapisanych = new Map<string, any>((zapisane || []).map((r: any) => [r.zrodlo_id, r.dane || {}]));
     const odcinkiZapisanych = new Map<string, any[]>((zapisane || []).map((r: any) => [r.zrodlo_id, Array.isArray(r.odcinki) ? r.odcinki : []]));
     const start14 = plusDni(dzis, -13);
-    let pobranoOdcinkow = 0, pobranoSerii = 0;
+    let pobranoOdcinkow = 0, pobranoSerii = 0, pobranoPodsumowan = 0;
     const doZapisu: any[] = [];
     for (const a of aktywnosci) {
       const id = String(a.activityId || '');
@@ -296,16 +395,41 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       const srHr = a.averageHR ? Math.round(Number(a.averageHR)) : null;
       const mxHr = a.maxHR && Number(a.maxHR) <= 206 ? Math.round(Number(a.maxHR)) : null;
       let dane: Record<string, any> = { ...(daneZapisanych.get(id) || {}), typeKey: typ, data_lokalna: dataAkt, training_load: liczba(a.activityTrainingLoad) };
-      if (!zOdcinkami.has(id) && dataAkt >= start14 && pobranoOdcinkow < MAKS_ODCINKOW_NA_RAZ) {
+      // efekt treningowy, główna korzyść, kadencja, długość kroku, moc – z listy aktywności (bez dodatkowych zapytań)
+      const zListy: Record<string, any> = {
+        te_aerobic: liczba(a.aerobicTrainingEffect) !== null ? Number(Number(a.aerobicTrainingEffect).toFixed(1)) : null,
+        te_anaerobic: liczba(a.anaerobicTrainingEffect) !== null ? Number(Number(a.anaerobicTrainingEffect).toFixed(1)) : null,
+        te_label: tekst(a.trainingEffectLabel),
+        kadencja: calk(a.averageRunningCadenceInStepsPerMinute ?? a.averageBikingCadenceInRevPerMinute),
+        dlugosc_kroku_cm: calk(a.avgStrideLength),
+        moc_sr: calk(a.avgPower),
+        moc_norm: calk(a.normPower),
+      };
+      for (const [k, v] of Object.entries(zListy)) if (v !== null) dane[k] = v;
+      // RPE i odczucie wpisane w zegarku po treningu (tylko treningi z ostatnich 7 dni, dopóki nie są wpisane)
+      if (dataAkt >= plusDni(dzis, -6) && dane.rpe_zegarek == null && pobranoPodsumowan < MAKS_PODSUMOWAN_NA_RAZ && zostaloCzasu(35)) {
+        pobranoPodsumowan++;
+        const g = await garminGet<any>(`/activity-service/activity/${id}`, at);
+        const sd = g?.summaryDTO || {};
+        const rpe = liczba(sd.directWorkoutRpe), feel = liczba(sd.directWorkoutFeel);
+        if (rpe !== null && rpe > 0) dane.rpe_zegarek = Number((rpe > 10 ? rpe / 10 : rpe).toFixed(1));
+        if (feel !== null) dane.odczucie_zegarek = Math.round(feel);
+      }
+      const okrStare = Number(dane.okrazenia_v || 0) < WERSJA_OKRAZEN;
+      // nowe treningi: zawsze; zapisane starszą wersją (bez tętna maks. na okrążeniach): tylko gdy starcza czasu
+      if ((!zOdcinkami.has(id) || (okrStare && zostaloCzasu(30))) && dataAkt >= start14 && pobranoOdcinkow < MAKS_ODCINKOW_NA_RAZ) {
         pobranoOdcinkow++;
         const odc = await garminGet<any>(`/activity-service/activity/${id}/splits`, at);
         const laps = Array.isArray(odc?.lapDTOs) ? odc.lapDTOs : [];
         const okr = laps.map((l: any, i: number) => ({
           nr: Number(l.lapIndex || i + 1), d: Math.round(Number(l.distance || 0)), t: Math.round(Number(l.duration || 0)),
           hr: l.averageHR ? Math.round(Number(l.averageHR)) : null,
+          hrMax: l.maxHR ? Math.round(Number(l.maxHR)) : null,
         }));
-        const { ef, dryf } = czyBieg(typ, nazwa) ? efIDryf(okr, dyst, czas, srHr) : { ef: null, dryf: null };
-        dane = { ...dane, ef, dryf_proc: dryf };
+        if (odc || !zOdcinkami.has(id)) {
+          const { ef, dryf } = czyBieg(typ, nazwa) ? efIDryf(okr, dyst, czas, srHr) : { ef: null, dryf: null };
+          dane = { ...dane, ef, dryf_proc: dryf, ...(odc ? { okrazenia_v: WERSJA_OKRAZEN } : {}) };
+        }
         if (okr.length) { doZapisu.push({ id, odcinki: okr }); odcinkiZapisanych.set(id, okr); }
       }
       // czas w strefach według obecnych stref z zegarka dla tego sportu – z pełnego zapisu tętna,
@@ -315,7 +439,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       const zSerii = dane.zones_zrodlo === 'tetno' || dane.zones_zrodlo === 'brak_serii';
       if (srHr && srHr > 60 && czas > 0 && (dane.progi !== pod || !zSerii || !Array.isArray(dane.zones_sec))) {
         let gotowe = false;
-        if (pobranoSerii < MAKS_SERII_NA_RAZ) {
+        if (pobranoSerii < MAKS_SERII_NA_RAZ && zostaloCzasu(45)) {
           pobranoSerii++;
           const det = await garminGet<any>(`/activity-service/activity/${id}/details?maxChartSize=4000&maxPolylineSize=0`, at);
           const z = strefyZSerii(det, p);
@@ -398,6 +522,14 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       avg_running_economy: sr(efy, 3) ?? daneProf.avg_running_economy ?? null,
       avg_cardiac_drift_pct: sr(dryfy, 1) ?? daneProf.avg_cardiac_drift_pct ?? null,
       zone_distribution_6w: strefy6.some(z => z > 0) ? strefy6 : daneProf.zone_distribution_6w ?? null,
+      // próg i wydolność z zegarka
+      tempo_progowe_s_km: tempoProgowe(lt) ?? daneProf.tempo_progowe_s_km ?? null,
+      prog_data: dataWpisuProgu(lt) ?? daneProf.prog_data ?? null,
+      ...mocProgowa(mocBieg, ftpRower, daneProf),
+      ...prognozyCzasow(prognozy, daneProf),
+      hill_score: calk(wzgorza?.overallScore ?? (Array.isArray(wzgorza?.hillScoreDTOList) ? wzgorza.hillScoreDTOList.slice(-1)[0]?.overallScore : null)) ?? daneProf.hill_score ?? null,
+      hill_score_sila: calk(wzgorza?.strengthScore) ?? daneProf.hill_score_sila ?? null,
+      hill_score_wytrzymalosc: calk(wzgorza?.enduranceScore) ?? daneProf.hill_score_wytrzymalosc ?? null,
     };
     await db.from('hyrox_profil').upsert([{ klient_id: klientId, dane: nowyProfil, pobrano_at: new Date().toISOString() }], { onConflict: 'klient_id' });
 

@@ -56,6 +56,11 @@ const ocena = (v: any): string | null => {
   return OCENY[k] || k.replace(/_/g, ' ').toLowerCase();
 };
 
+const KORZYSCI: Record<string, string> = {
+  AEROBIC_BASE: 'baza tlenowa', TEMPO: 'tempo', LACTATE_THRESHOLD: 'próg', VO2MAX: 'VO2max',
+  ANAEROBIC_CAPACITY: 'wydolność beztlenowa', SPEED: 'szybkość', RECOVERY: 'regeneracja', NO_BENEFIT: 'brak efektu',
+};
+
 // pola podsumowania Garmina -> etykieta i sposób wyświetlenia
 const POLA: Array<[string, string, (v: number) => string]> = [
   ['distance', 'Dystans', v => `${plDzies(v / 1000, 2)} km`],
@@ -111,11 +116,17 @@ function podsumowanieZ(s: any, typ = ''): PozycjaPodsumowania[] {
   const oT = ocena(s?.aerobicTrainingEffectMessage), oB = ocena(s?.anaerobicTrainingEffectMessage);
   if (oT) wynik.push({ etykieta: 'Ocena efektu tlenowego (Garmin)', wartosc: oT });
   if (oB && oB !== 'brak efektu') wynik.push({ etykieta: 'Ocena efektu beztlenowego (Garmin)', wartosc: oB });
+  const korzysc = s?.trainingEffectLabel ? KORZYSCI[String(s.trainingEffectLabel).toUpperCase()] || String(s.trainingEffectLabel).replace(/_/g, ' ').toLowerCase() : null;
+  if (korzysc) wynik.push({ etykieta: 'Główna korzyść (Garmin)', wartosc: korzysc });
+  // RPE i odczucie wpisane w zegarku po treningu (Garmin zapisuje RPE ×10, odczucie 0–100)
+  const rpe = liczba(s?.directWorkoutRpe), feel = liczba(s?.directWorkoutFeel);
+  if (rpe !== null && rpe > 0) wynik.push({ etykieta: 'RPE z zegarka (1–10)', wartosc: plDzies(rpe > 10 ? rpe / 10 : rpe, 0) });
+  if (feel !== null) wynik.push({ etykieta: 'Odczucie z zegarka', wartosc: `${Math.round(feel)}/100 (${feel <= 12 ? 'bardzo słabo' : feel <= 37 ? 'słabo' : feel <= 62 ? 'normalnie' : feel <= 87 ? 'dobrze' : 'bardzo dobrze'})` });
   return wynik;
 }
 
 // Przebieg w czasie: z „details” Garmina (metricDescriptors + activityDetailMetrics), zmniejszony do MAKS_PUNKTOW
-function seriaZ(det: any): SeriaAktywnosci | null {
+function seriaZ(det: any, maksPunktow = MAKS_PUNKTOW): SeriaAktywnosci | null {
   const opisy: any[] = Array.isArray(det?.metricDescriptors) ? det.metricDescriptors : [];
   const wiersze: any[] = Array.isArray(det?.activityDetailMetrics) ? det.activityDetailMetrics : [];
   if (!opisy.length || !wiersze.length) return null;
@@ -135,7 +146,7 @@ function seriaZ(det: any): SeriaAktywnosci | null {
   const iT = idx('sumElapsedDuration', 'sumDuration'), iTs = idx('directTimestamp');
   const iHr = idx('directHeartRate'), iV = idx('directSpeed', 'directEnhancedSpeed'), iEl = idx('directElevation', 'directEnhancedElevation');
   const iKad = idx('directRunCadence', 'directDoubleCadence', 'directBikeCadence'), iMoc = idx('directPower'), iDyst = idx('sumDistance');
-  const krok = Math.max(1, Math.ceil(wiersze.length / MAKS_PUNKTOW));
+  const krok = Math.max(1, Math.ceil(wiersze.length / maksPunktow));
   const s: SeriaAktywnosci = { t: [], tetno: [], tempo: [], predkosc: [], wysokosc: [], kadencja: [], moc: [], dystans: [] };
   const ts0 = iTs >= 0 ? liczba(wiersze[0]?.metrics?.[iTs]) : null;
   const pole = (m: any[], i: number) => (i >= 0 ? liczba(m[i]) : null);
@@ -184,17 +195,20 @@ function serieSiloweZ(ex: any): SeriaSilowa[] {
 
 // Dane zapisane w bazie (gdy Garmin nie jest połączony albo nie odpowiada)
 function zBazy(a: any, uwaga: string): SzczegolyAktywnosci {
-  const podsumowanie = podsumowanieZ({ distance: a.dystans_m, duration: a.czas_s, averageHR: a.tetno_sr, maxHR: a.tetno_max, calories: a.kalorie, activityTrainingLoad: a.dane?.training_load }, a.typ || '');
+  const podsumowanie = podsumowanieZ({ distance: a.dystans_m, duration: a.czas_s, averageHR: a.tetno_sr, maxHR: a.tetno_max, calories: a.kalorie, activityTrainingLoad: a.dane?.training_load,
+    trainingEffect: a.dane?.te_aerobic, anaerobicTrainingEffect: a.dane?.te_anaerobic, trainingEffectLabel: a.dane?.te_label,
+    directWorkoutRpe: a.dane?.rpe_zegarek, directWorkoutFeel: a.dane?.odczucie_zegarek, averageRunCadence: a.dane?.kadencja, averagePower: a.dane?.moc_sr }, a.typ || '');
   const okr: any[] = Array.isArray(a.odcinki) ? a.odcinki : [];
   return {
     zrodlo: 'baza', uwaga, nazwa: a.nazwa || 'Trening', typ: a.typ || '', start: a.start_at, opis: null, podsumowanie, seria: null,
-    okrazenia: okr.map((l: any) => ({ nr: l.nr, dystans_m: l.d || null, czas_s: l.t || null, tetno_sr: l.hr ?? null, tetno_max: null, tempo_s_km: l.d > 50 && l.t > 0 ? Math.round(l.t / (l.d / 1000)) : null, predkosc_kmh: l.d > 50 && l.t > 0 ? Number(((l.d / l.t) * 3.6).toFixed(1)) : null, przewyzszenie_m: null, kadencja: null, moc: null, kcal: null })),
+    okrazenia: okr.map((l: any) => ({ nr: l.nr, dystans_m: l.d || null, czas_s: l.t || null, tetno_sr: l.hr ?? null, tetno_max: l.hrMax ?? null, tempo_s_km: l.d > 50 && l.t > 0 ? Math.round(l.t / (l.d / 1000)) : null, predkosc_kmh: l.d > 50 && l.t > 0 ? Number(((l.d / l.t) * 3.6).toFixed(1)) : null, przewyzszenie_m: null, kadencja: null, moc: null, kcal: null })),
     strefy: Array.isArray(a.dane?.zones_sec) ? a.dane.zones_sec.map((s: number, i: number) => ({ strefa: i + 1, od_bpm: null, czas_s: Number(s) || 0 })) : [],
     serie_silowe: [],
   };
 }
 
-export async function szczegolyAktywnosci(klientId: number, zrodloId: string): Promise<SzczegolyAktywnosci | null> {
+// maksPunktow: ile punktów przebiegu zwrócić (ekran: 600; trener AI: więcej, by mieć tętno co kilka sekund)
+export async function szczegolyAktywnosci(klientId: number, zrodloId: string, maksPunktow = MAKS_PUNKTOW): Promise<SzczegolyAktywnosci | null> {
   const db = supabaseSerwer();
   const { data: a } = await db.from('hyrox_aktywnosci')
     .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, odcinki, dane')
@@ -231,7 +245,7 @@ export async function szczegolyAktywnosci(klientId: number, zrodloId: string): P
       start: a.start_at,
       opis: glowne.description ? String(glowne.description) : null,
       podsumowanie: podsumowanieZ({ ...s, activityTrainingLoad: s.activityTrainingLoad ?? a.dane?.training_load }, typ),
-      seria: seriaZ(det),
+      seria: seriaZ(det, maksPunktow),
       okrazenia: okrazeniaZ(odc),
       strefy: strefyObecne || (Array.isArray(strefy) ? strefy : []).map((z: any) => ({ strefa: Number(z.zoneNumber), od_bpm: zaokr(z.zoneLowBoundary), czas_s: Math.round(Number(z.secsInZone) || 0) }))
         .filter(z => z.strefa >= 1 && z.strefa <= 5).sort((x, y) => x.strefa - y.strefa),

@@ -46,7 +46,7 @@ export type AktywnoscEksport = {
   data: string; godzina: string; nazwa: string; typ: string;
   czas_s: number | null; dystans_m: number | null; tetno_sr: number | null; tetno_max: number | null; kalorie: number | null;
   training_load: number | null; ef: number | null; dryf_proc: number | null; zones_sec: number[] | null; zones_opis: string;
-  okrazenia: { nr: number; d: number; t: number; hr: number | null }[];
+  okrazenia: { nr: number; d: number; t: number; hr: number | null; hrMax?: number | null }[];
 };
 
 export type TydzienEksport = {
@@ -262,9 +262,9 @@ export function eksportExcel(t: TydzienEksport): { nazwa: string; bajty: Uint8Ar
   if (!t.aktywnosci.length) tr.push(['Brak treningów w tym tygodniu']);
 
   // 4. Okrążenia
-  const ok: Komorka[][] = [[N('Data'), N('Trening'), N('Okrążenie'), N('Dystans (m)'), N('Czas'), N('Tempo / prędkość'), N('Tętno śr.')]];
+  const ok: Komorka[][] = [[N('Data'), N('Trening'), N('Okrążenie'), N('Dystans (m)'), N('Czas'), N('Tempo / prędkość'), N('Tętno śr.'), N('Tętno max')]];
   for (const x of t.aktywnosci) for (const o of x.okrazenia) {
-    ok.push([x.data, x.nazwa, o.nr, o.d || null, formatCzasu(o.t || null), tempoLubPredkosc({ ...x, czas_s: o.t, dystans_m: o.d }), o.hr]);
+    ok.push([x.data, x.nazwa, o.nr, o.d || null, formatCzasu(o.t || null), tempoLubPredkosc({ ...x, czas_s: o.t, dystans_m: o.d }), o.hr, o.hrMax ?? null]);
   }
   if (ok.length === 1) ok.push(['Brak zapisanych okrążeń w tym tygodniu']);
 
@@ -278,7 +278,7 @@ export function eksportExcel(t: TydzienEksport): { nazwa: string; bajty: Uint8Ar
     { nazwa: 'Podsumowanie', wiersze: p, szerokosci: [44, 18, 18, 26, 10, 10] },
     { nazwa: 'Dni', wiersze: dniW, szerokosci: [12, 13, ...KOLUMNY_DNI.map(() => 13), 9, 9, 9, 9, 9, 40], zamrozWierszy: 1 },
     { nazwa: 'Treningi', wiersze: tr, szerokosci: [12, 8, 30, 20, 10, 11, 14, 9, 9, 8, 12, 8, 12, 8, 8, 8, 8, 8, 24], zamrozWierszy: 1 },
-    { nazwa: 'Okrążenia', wiersze: ok, szerokosci: [12, 30, 10, 12, 10, 16, 10], zamrozWierszy: 1 },
+    { nazwa: 'Okrążenia', wiersze: ok, szerokosci: [12, 30, 10, 12, 10, 16, 10, 10], zamrozWierszy: 1 },
     { nazwa: 'Skład ciała', wiersze: skl, szerokosci: [12, ...polaSkl.map(() => 16), 34], zamrozWierszy: 1 },
   ];
   return { nazwa: nazwaPliku(t, 'xlsx'), bajty: skoroszyt(arkusze) };
