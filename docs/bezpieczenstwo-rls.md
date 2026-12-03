@@ -203,7 +203,8 @@ pobierają listę klubowiczów funkcją `klienci_lista(numery)` (`src/lib/klienc
 każdy – pełny własny profil, o innych tylko numer, imię, nazwisko, zdjęcie, „ostatnio online” i dzień/miesiąc urodzin;
 e-mail tylko kont obsługi (administrator, trenerzy); trener dodatkowo karnety, portfel i blokadę (lista uczestników zajęć).
 Tabela `klienci` jeszcze otwarta – pojedyncze profile innych osób czytają automaty w przeglądarce (zwroty wejść, awans
-z rezerwy) i czat przy wysyłce powiadomień; to zmienią kroki B i D.
+z rezerwy) i czat przy wysyłce powiadomień; to zmienią kroki B i D. Baza wiedzy: podpisy autorów przepisów
+`klienci_autorzy_przepisow()` (e-mail tylko autorów przepisów).
 
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
