@@ -4,10 +4,12 @@
 
 import { dniTygodniaGrafiku, warszawaNaMs } from './czas';
 
-export type Decyzja =
+// zajecia_id i data_iso – do wykonania decyzji przez funkcje w bazie (automat_*)
+type Termin = { zajecia_id: string; data_iso: string };
+export type Decyzja = Termin & (
   | { typ: 'ZWOLNIENIE_KRZESELKA'; class_key: string; klient_id: number; tytul: string; data: string; start: string; cutoff_min: number; minut_do_startu: number }
   | { typ: 'AWANS_Z_REZERWY'; class_key: string; klient_id: number; zapis_id: number | null; tytul: string; data: string; start: string; minut_do_startu: number }
-  | { typ: 'AUTO_ODWOLANIE'; class_key: string; tytul: string; data: string; start: string; zapisanych: number; minimum: number; uczestnicy: number[]; minut_do_startu: number };
+  | { typ: 'AUTO_ODWOLANIE'; class_key: string; tytul: string; data: string; start: string; zapisanych: number; minimum: number; uczestnicy: number[]; minut_do_startu: number });
 
 export type DaneGrafiku = {
   szablony: any[];          // grafik_zajec
@@ -159,7 +161,7 @@ export function zaplanuj(dane: DaneGrafiku, teraz: Date = new Date()): Decyzja[]
       for (const w of rezerwa) {
         const cutoff = w.waitlist_cutoff_minutes ?? 30;
         if (diff <= cutoff && diff >= 0) {
-          decyzje.push({ typ: 'ZWOLNIENIE_KRZESELKA', class_key: cls.classKey, klient_id: Number(w.klient_id || w.id), tytul: cls.title, data: col.date, start: cls.start, cutoff_min: cutoff, minut_do_startu: Math.round(diff) });
+          decyzje.push({ typ: 'ZWOLNIENIE_KRZESELKA', zajecia_id: String(cls.id), data_iso: col.isoDate, class_key: cls.classKey, klient_id: Number(w.klient_id || w.id), tytul: cls.title, data: col.date, start: cls.start, cutoff_min: cutoff, minut_do_startu: Math.round(diff) });
         }
       }
     }
@@ -182,7 +184,7 @@ export function zaplanuj(dane: DaneGrafiku, teraz: Date = new Date()): Decyzja[]
         for (const u of kolejka.slice(0, limit - glowna.length)) {
           const cutoff = u.waitlist_cutoff_minutes ?? 30;
           if (diff > cutoff) {
-            decyzje.push({ typ: 'AWANS_Z_REZERWY', class_key: cls.classKey, klient_id: Number(u.klient_id || u.id), zapis_id: u.zapis_id ?? null, tytul: cls.title, data: col.date, start: cls.start, minut_do_startu: Math.round(diff) });
+            decyzje.push({ typ: 'AWANS_Z_REZERWY', zajecia_id: String(cls.id), data_iso: col.isoDate, class_key: cls.classKey, klient_id: Number(u.klient_id || u.id), zapis_id: u.zapis_id ?? null, tytul: cls.title, data: col.date, start: cls.start, minut_do_startu: Math.round(diff) });
             u.status = 'zapisany'; // jak w aplikacji – wpływa na liczenie w kroku 3
           }
         }
@@ -221,7 +223,7 @@ export function zaplanuj(dane: DaneGrafiku, teraz: Date = new Date()): Decyzja[]
       const aktywniWBazie = zBazy.filter((z: any) => z.status === 'zapisany');
       if (aktywniWBazie.length < minimum) {
         decyzje.push({
-          typ: 'AUTO_ODWOLANIE', class_key: cls.classKey, tytul: cls.title, data: col.date, start: cls.start,
+          typ: 'AUTO_ODWOLANIE', zajecia_id: String(cls.id), data_iso: col.isoDate, class_key: cls.classKey, tytul: cls.title, data: col.date, start: cls.start,
           zapisanych: aktywniWBazie.length, minimum, uczestnicy: zBazy.map((z: any) => Number(z.klient_id)), minut_do_startu: Math.round(diff),
         });
       }
