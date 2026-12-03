@@ -711,6 +711,145 @@ async function flowNotificationsDb() {
   await rest(`powiadomienia?tytul=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
 }
 
+// Wyzwanie redukcji (Analiza formy): pomiary ciała widzi właściciel, administrator i uczestnicy
+// tej samej edycji – tylko u osób z włączonym „pokaż pomiary”. Ranking działa dla wszystkich uczestników.
+async function flowRedukcjaDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [inny] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`) || [];
+  if (!inny) { record('admin', 'czynność', 'redukcja: brak drugiego klienta w TEST', false, { skipped: true }); return; }
+  const oid = inny.id;
+  const znak = `${stamp()} robot-redukcja`;
+  const dzis = new Date().toISOString().slice(0, 10);
+  const za30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok); return Array.isArray(r) ? r : []; };
+  const nowaEdycja = async (nazwa) => {
+    const r = await rest('klub_redukcja_edycje', 'post', { nazwa, data_start: dzis, data_koniec: za30, status: 'zapisy', min_uczestnikow: 1, wpisowe_kwota: 30 }, tokA);
+    return Array.isArray(r) && r[0] ? r[0].id : null;
+  };
+  const ed = await nowaEdycja(znak);
+  const ed2 = await nowaEdycja(`${znak} 2`);
+  record('admin', 'czynność', 'redukcja: administrator tworzy edycję', !!ed && !!ed2);
+  if (!ed || !ed2) return;
+  try {
+    // edycje – klubowicz i gość nie zmieniają ani nie dodają
+    const edK = await rest('klub_redukcja_edycje', 'post', { nazwa: `${znak} k`, data_start: dzis, data_koniec: za30, status: 'aktywne' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie tworzy edycji', !(Array.isArray(edK) && edK.length), { note: Array.isArray(edK) && edK.length ? 'BAZA POZWOLIŁA' : '' });
+    await rest(`klub_redukcja_edycje?id=eq.${ed}`, 'patch', { nazwa: 'zmienione przez klubowicza' }, tokK);
+    const [e1] = await lista(`klub_redukcja_edycje?select=nazwa&id=eq.${ed}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie zmienia edycji', e1 && e1.nazwa === znak, { note: e1 && e1.nazwa === znak ? '' : 'NAZWA ZMIENIONA' });
+    record('gość', 'czynność', 'redukcja: lista edycji widoczna', (await lista(`klub_redukcja_edycje?select=id&id=eq.${ed}`)).length === 1);
+
+    // zapis do wyzwania
+    const opcje = { headers: { Authorization: `Bearer ${tokK}`, Prefer: 'resolution=merge-duplicates,return=representation' } };
+    const joinK = await api.post(`${TEST_URL}/rest/v1/klub_redukcja_uczestnicy?on_conflict=edycja_id,klient_id`, { ...opcje, data: { edycja_id: ed, klient_id: kid, oplacone: true, metoda_platnosci: 'gotowka', punkty_calkowite: 99, pokaz_pomiary: true } });
+    record('klubowicz', 'czynność', 'redukcja: klubowicz zapisuje się do wyzwania', joinK.status() < 300, { note: joinK.status() < 300 ? '' : `status ${joinK.status()}` });
+    const [mojW] = await lista(`klub_redukcja_uczestnicy?select=id,oplacone,punkty_calkowite&edycja_id=eq.${ed}&klient_id=eq.${kid}`, tokA);
+    const czysty = mojW && mojW.oplacone === false && Number(mojW.punkty_calkowite) === 0;
+    record('klubowicz', 'zabezpieczenie', 'redukcja: przy zapisie nie da się wpisać „opłacone” ani punktów', !!czysty, { note: czysty ? '' : JSON.stringify(mojW) });
+    const joinInny = await api.post(`${TEST_URL}/rest/v1/klub_redukcja_uczestnicy`, { headers: { Authorization: `Bearer ${tokK}` }, data: { edycja_id: ed, klient_id: oid, metoda_platnosci: 'gotowka' } });
+    record('klubowicz', 'zabezpieczenie', 'redukcja: nie można zapisać innej osoby', joinInny.status() >= 400, { note: joinInny.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+
+    // płatność z portfela (strona pobiera portfel, potem zapisuje „opłacone”) – dalej działa
+    const joinP = await api.post(`${TEST_URL}/rest/v1/klub_redukcja_uczestnicy?on_conflict=edycja_id,klient_id`, { ...opcje, data: { edycja_id: ed2, klient_id: kid, oplacone: true, metoda_platnosci: 'portfel', pokaz_pomiary: true } });
+    const [wP] = await lista(`klub_redukcja_uczestnicy?select=oplacone&edycja_id=eq.${ed2}&klient_id=eq.${kid}`, tokA);
+    record('klubowicz', 'czynność', 'redukcja: zapis z płatnością z portfela jest opłacony', joinP.status() < 300 && wP && wP.oplacone === true, { note: `status ${joinP.status()}` });
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed2}&klient_id=eq.${kid}`, 'delete', undefined, tokA);
+
+    // administrator dopisuje drugą osobę (pomiary ukryte) i wpisuje pomiary
+    const insA = await rest('klub_redukcja_uczestnicy', 'post', [{ edycja_id: ed, klient_id: oid, metoda_platnosci: 'gotowka', pokaz_pomiary: false }, { edycja_id: ed2, klient_id: oid, metoda_platnosci: 'gotowka', pokaz_pomiary: true }], tokA);
+    record('admin', 'czynność', 'redukcja: administrator dodaje uczestnika', Array.isArray(insA) && insA.length === 2);
+    const pomiar = (e, k, etap, waga) => ({ edycja_id: e, klient_id: k, etap, data_pomiaru: dzis, waga_kg: waga, fat_proc: 30, muscle_kg: 30, visceral_level: 8 });
+    const pomA = await rest('klub_redukcja_pomiary', 'post', [pomiar(ed, kid, 'start', 80), pomiar(ed, kid, 'koniec', 76), pomiar(ed, oid, 'start', 90), pomiar(ed, oid, 'koniec', 81), pomiar(ed2, oid, 'start', 70)], tokA);
+    record('admin', 'czynność', 'redukcja: administrator wpisuje pomiary', Array.isArray(pomA) && pomA.length === 5, { note: Array.isArray(pomA) ? '' : JSON.stringify(pomA).slice(0, 120) });
+    const pomK = await api.post(`${TEST_URL}/rest/v1/klub_redukcja_pomiary`, { headers: { Authorization: `Bearer ${tokK}` }, data: pomiar(ed2, kid, 'start', 50) });
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie wpisuje pomiarów', pomK.status() >= 400, { note: pomK.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    await rest(`klub_redukcja_pomiary?edycja_id=eq.${ed}&klient_id=eq.${oid}&etap=eq.koniec`, 'patch', { waga_kg: 1 }, tokK);
+    const [pk] = await lista(`klub_redukcja_pomiary?select=waga_kg&edycja_id=eq.${ed}&klient_id=eq.${oid}&etap=eq.koniec`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie zmienia cudzych pomiarów', pk && Number(pk.waga_kg) === 81, { note: pk && Number(pk.waga_kg) === 81 ? '' : 'POMIAR ZMIENIONY' });
+
+    // widoczność pomiarów
+    const qOwn = `klub_redukcja_pomiary?select=id&edycja_id=eq.${ed}&klient_id=eq.${kid}`;
+    const qInny = `klub_redukcja_pomiary?select=id&edycja_id=eq.${ed}&klient_id=eq.${oid}`;
+    record('klubowicz', 'czynność', 'redukcja: klubowicz widzi swoje pomiary', (await lista(qOwn, tokK)).length === 2);
+    const ukryte = (await lista(qInny, tokK)).length;
+    record('klubowicz', 'zabezpieczenie', 'redukcja: ukryte pomiary innej osoby niewidoczne', ukryte === 0, { note: ukryte ? 'WIDAĆ UKRYTE POMIARY' : '' });
+    record('admin', 'czynność', 'redukcja: administrator widzi wszystkie pomiary', (await lista(qInny, tokA)).length === 2);
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed}&klient_id=eq.${oid}`, 'patch', { pokaz_pomiary: true }, tokA);
+    record('klubowicz', 'czynność', 'redukcja: udostępnione pomiary współuczestnika widoczne', (await lista(qInny, tokK)).length === 2);
+    const obca = (await lista(`klub_redukcja_pomiary?select=id&edycja_id=eq.${ed2}`, tokK)).length;
+    record('klubowicz', 'zabezpieczenie', 'redukcja: pomiary z edycji, w której nie bierze udziału, niewidoczne', obca === 0, { note: obca ? 'WIDAĆ POMIARY' : '' });
+    const gPom = (await lista(qOwn)).length, gUcz = (await lista(`klub_redukcja_uczestnicy?select=id&edycja_id=eq.${ed}`)).length;
+    record('gość', 'zabezpieczenie', 'redukcja: gość nie widzi pomiarów ani uczestników', gPom === 0 && gUcz === 0, { note: gPom || gUcz ? 'WIDAĆ DANE' : '' });
+
+    // zmiany w wierszach uczestników
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed}&klient_id=eq.${oid}`, 'patch', { pokaz_pomiary: false }, tokK);
+    const [wInny] = await lista(`klub_redukcja_uczestnicy?select=pokaz_pomiary&edycja_id=eq.${ed}&klient_id=eq.${oid}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'redukcja: nie zmienia cudzego wiersza', wInny && wInny.pokaz_pomiary === true, { note: wInny && wInny.pokaz_pomiary === true ? '' : 'ZMIENIONO CUDZY WIERSZ' });
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed}&klient_id=eq.${kid}`, 'patch', { pokaz_pomiary: false, oplacone: true, punkty_calkowite: 500, brak_pomiaru_koncowego: true }, tokK);
+    const [wMoj] = await lista(`klub_redukcja_uczestnicy?select=pokaz_pomiary,oplacone,punkty_calkowite,brak_pomiaru_koncowego&edycja_id=eq.${ed}&klient_id=eq.${kid}`, tokA);
+    record('klubowicz', 'czynność', 'redukcja: klubowicz ukrywa swoje pomiary', wMoj && wMoj.pokaz_pomiary === false);
+    const nieZmienione = wMoj && wMoj.oplacone === false && Number(wMoj.punkty_calkowite) === 0 && wMoj.brak_pomiaru_koncowego === false;
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie zmienia „opłacone”, punktów ani statusu pomiaru', !!nieZmienione, { note: nieZmienione ? '' : JSON.stringify(wMoj) });
+    const delK = await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed}&klient_id=eq.${oid}`, 'delete', undefined, tokK);
+    record('klubowicz', 'zabezpieczenie', 'redukcja: klubowicz nie usuwa uczestników', (await lista(qInny.replace('klub_redukcja_pomiary', 'klub_redukcja_uczestnicy'), tokA)).length === 1, { note: `status ${delK}` });
+
+    // ranking: punkty wszystkich, także przy ukrytych pomiarach
+    const wyniki = await rest('rpc/redukcja_wyniki', 'post', { p_edycja_id: ed }, tokK);
+    const wOk = Array.isArray(wyniki) && wyniki.length === 2 && wyniki.every(w => w.ma_start && w.ma_koniec && Number(w.punkty) !== 0) && wyniki.every(w => !('waga_kg' in w));
+    record('klubowicz', 'czynność', 'redukcja: ranking ma punkty wszystkich uczestników (bez wagi)', wOk, { note: wOk ? '' : JSON.stringify(wyniki).slice(0, 160) });
+    const wG = await rest('rpc/redukcja_wyniki', 'post', { p_edycja_id: ed });
+    record('gość', 'zabezpieczenie', 'redukcja: gość nie pobiera wyników', !(Array.isArray(wG) && wG.length), { note: Array.isArray(wG) && wG.length ? 'BAZA POZWOLIŁA' : '' });
+
+    // automatyczne „aktywne” po opłaceniu minimum
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed}&klient_id=eq.${kid}`, 'patch', { oplacone: true }, tokA);
+    await rest('rpc/redukcja_aktualizuj_statusy', 'post', {}, tokK);
+    const [e2] = await lista(`klub_redukcja_edycje?select=status&id=eq.${ed}`, tokA);
+    record('klubowicz', 'czynność', 'redukcja: wyzwanie startuje samo po opłaceniu minimum', e2 && e2.status === 'aktywne', { note: e2 ? e2.status : '' });
+  } finally {
+    await rest(`klub_redukcja_edycje?nazwa=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
+  }
+}
+
+// Ekran rankingu wyzwania redukcji: punkty osoby z ukrytymi pomiarami nadal są w rankingu.
+async function flowRedukcjaUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const [inny] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`) || [];
+  if (!inny) return;
+  const znak = `${stamp()} robot-redukcja-ekran`;
+  const dzis = new Date().toISOString().slice(0, 10);
+  const za30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const [ed] = await rest('klub_redukcja_edycje', 'post', { nazwa: znak, data_start: dzis, data_koniec: za30, status: 'aktywne', min_uczestnikow: 1 }, tokA) || [];
+  if (!ed) { record('klubowicz', 'czynność', 'redukcja (ekran): przygotowanie', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest('klub_redukcja_uczestnicy', 'post', [
+      { edycja_id: ed.id, klient_id: kid, oplacone: true, metoda_platnosci: 'gotowka', pokaz_pomiary: true },
+      { edycja_id: ed.id, klient_id: inny.id, oplacone: true, metoda_platnosci: 'gotowka', pokaz_pomiary: false },
+    ], tokA);
+    const pomiar = (k, etap, waga) => ({ edycja_id: ed.id, klient_id: k, etap, data_pomiaru: dzis, waga_kg: waga, fat_proc: 30, muscle_kg: 30, visceral_level: 8 });
+    await rest('klub_redukcja_pomiary', 'post', [pomiar(kid, 'start', 80), pomiar(kid, 'koniec', 76), pomiar(inny.id, 'start', 90), pomiar(inny.id, 'koniec', 81)], tokA);
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/analiza-formy');
+    await waitForApp(page);
+    await page.getByRole('button', { name: /3\. Redukcja/ }).click();
+    await page.locator('select').filter({ hasText: znak }).selectOption(String(ed.id));
+    const tabela = page.locator('table').filter({ hasText: 'Punkty Procentowe' });
+    await tabela.getByText('10 pkt').waitFor({ timeout: 20000 }).catch(() => {});
+    const tekst = await tabela.innerText().catch(() => '');
+    await tabela.screenshot({ path: path.join(shotsDir, 'klubowicz_redukcja_ranking.png') }).catch(() => {});
+    const ok = tekst.includes('10 pkt') && tekst.includes('5 pkt') && tekst.includes('Ukryte') && !tekst.includes('90 ➔ 81');
+    record('klubowicz', 'czynność', 'redukcja (ekran): ranking z punktami osoby z ukrytymi pomiarami', ok, { note: ok ? '' : tekst.replace(/\s+/g, ' ').slice(0, 200) });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'redukcja (ekran): ranking z punktami osoby z ukrytymi pomiarami', false, { note: e.message.slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`klub_redukcja_edycje?id=eq.${ed.id}`, 'delete', undefined, tokA);
+  }
+}
+
 async function securityProbes() {
   // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
   for (const { table, row } of ADMIN_ONLY_TABLES.filter(t => t.row)) {
@@ -1328,11 +1467,19 @@ async function flowHyrox(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
+  if (process.env.ONLY_REDUKCJA_UI) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowRedukcjaUI(b, shotsDir);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_API) {
     // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
     await securityProbes();
     await flowRecipes();
     await flowNotificationsDb();
+    await flowRedukcjaDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1377,6 +1524,8 @@ async function flowHyrox(browser, shotsDir) {
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();
+  await flowRedukcjaDb();
+  await flowRedukcjaUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

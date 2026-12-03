@@ -166,6 +166,14 @@ administrator i serwer; `powiadomienia` – zalogowany może dodać, czyta tylko
 czytają już urządzeń administratorów – wysyłają `sendToAdmins`, a serwer (`/api/push/send`, klucz service role) sam je wyszukuje
 i zapisuje historię (`src/lib/powiadomAdministratorow.ts`).
 
+**03.12.2026 – RLS punkt D, grupa 4 (wyzwanie redukcji):** `klub_redukcja_edycje` – odczyt wszyscy, zapis administrator;
+automatyczny status (zapisy → aktywne, aktywne → zakończone dzień po końcu) przez funkcję `redukcja_aktualizuj_statusy()`.
+`klub_redukcja_uczestnicy` – odczyt zalogowani, zapis do wyzwania tylko siebie, zmiana tylko swojego wiersza, usunięcie
+administrator; wyzwalacz `trg_redukcja_uczestnicy_ochrona` nie pozwala klubowiczowi zmienić „opłacone” (poza płatnością
+z portfela), punktów ani „brak pomiaru końcowego”. `klub_redukcja_pomiary` – odczyt: swoje, administrator, uczestnik tej samej
+edycji u osób z „pokaż pomiary”; zapis administrator. Ranking i podium biorą punkty z funkcji `redukcja_wyniki(edycja)` (bez wagi).
+Do zrobienia w grupie „klienci”: płatność wpisowego z portfela przenieść na serwer (dziś portfel pobiera przeglądarka).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
