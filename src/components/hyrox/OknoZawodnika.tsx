@@ -3,7 +3,7 @@
 
 // HYROX – okno jednego zawodnika (widok administratora i samego zawodnika)
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   WSKAZNIKI_DZIENNE, LEGENDA_DZIENNA, LEGENDA_MODEL,
@@ -154,19 +154,27 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   };
 
   // zapamiętany okres: osobno wybór administratora i wybór zawodnika
+  const wybranoRecznie = useRef(false);
   useEffect(() => {
     let anulowano = false;
+    wybranoRecznie.current = false; // inny zawodnik -> wczytujemy jego zapamiętany wybór
     (async () => {
       const { data } = await supabase.from('hyrox_zawodnicy').select('widok_admin, widok_zawodnik').eq('klient_id', zawodnik.id).maybeSingle();
       const w = data ? (czyAdmin ? data.widok_admin : data.widok_zawodnik) : null;
-      if (!anulowano && (w === 'dzis' || w === 'tydzien' || w === 'miesiac')) setTryb(w);
+      // nie nadpisujemy wyboru, jeśli ktoś zdążył już kliknąć przed wczytaniem
+      if (!anulowano && !wybranoRecznie.current && (w === 'dzis' || w === 'tydzien' || w === 'miesiac')) setTryb(w);
     })();
     return () => { anulowano = true; };
   }, [supabase, zawodnik.id, czyAdmin]);
 
+  // zapisy wyboru idą do bazy po kolei – przy szybkim klikaniu ostatnie kliknięcie zawsze wygrywa
+  const kolejkaZapisu = useRef<Promise<unknown>>(Promise.resolve());
   const zmienTryb = (k: 'dzis' | 'tydzien' | 'miesiac') => {
+    wybranoRecznie.current = true;
     setTryb(k);
-    supabase.rpc('hyrox_ustaw_widok', { p_klient_id: zawodnik.id, p_rola: czyAdmin ? 'admin' : 'zawodnik', p_widok: k }).then(() => {});
+    kolejkaZapisu.current = kolejkaZapisu.current
+      .then(() => supabase.rpc('hyrox_ustaw_widok', { p_klient_id: zawodnik.id, p_rola: czyAdmin ? 'admin' : 'zawodnik', p_widok: k }))
+      .catch(() => null);
   };
 
   const tydzien = useMemo(() => ostatniTydzien(), []);
