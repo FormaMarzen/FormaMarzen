@@ -190,6 +190,14 @@ i funkcja. `referrals` – odczyt swoje (polecający albo polecony), dodanie tyl
 `unique_referred_client`), zmiana administrator; zaliczenie po pierwszym karnecie `zalicz_polecenie(nazwa, cena)` (próg z
 `ambassador_settings`), liczba poleceń ambasadora `liczba_polecen_ambasadora(id)`. Rejestracja zapisuje polecenie po utworzeniu profilu.
 
+**03.12.2026 – RLS punkt D, grupa 7 (grafik):** `nadpisania_zajec` – odczyt wszyscy (publiczny grafik, kalendarz), zapis tylko
+administrator (wcześniej każdy, nawet niezalogowany, mógł zmienić, odwołać albo usunąć dowolne zajęcia). Automatyczne odwołanie
+zajęć przy zbyt małej liczbie osób (przeglądarka każdej osoby) – funkcja `odwolaj_zajecia_za_malo_osob(klucze, ...)`: baza sama
+sprawdza termin i minimum z `club_booking_rules`, ręczne przywrócenie i wcześniejsze odwołanie; gdy warunki nie są spełnione, strona
+nic nie robi (bez zwrotów wejść). Klucze zajęć jednorazowych mają postać `j_<id>_<data>`. `automatyczne_zapisy` – tylko administrator.
+Uwaga na później: `booking_logs` (zapis dla każdego zalogowanego) – wpis „przywrócone ręcznie” mógłby dodać klubowicz; do poprawy
+przy przenoszeniu automatów na serwer.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
