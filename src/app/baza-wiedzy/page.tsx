@@ -1072,10 +1072,18 @@ export default function BazaWiedzyPage() {
       srednia: sredniaOsobista,
     };
 
+    // Każda osoba ma jedną własną ocenę przepisu (może ją zmienić); średnia liczy się ze wszystkich ocen.
+    let bladZapisu: string | null = null;
     try {
-      await supabase.from("oceny_przepisow").upsert(payload, { onConflict: "przepis_id,user_email" });
+      const { error } = await supabase.from("oceny_przepisow").upsert(payload, { onConflict: "przepis_id,user_email" });
+      if (error) bladZapisu = error.message;
     } catch (e) {
-      console.warn("Zapis w Supabase niedostępny, używam pamięci lokalnej.");
+      bladZapisu = e instanceof Error ? e.message : "brak połączenia";
+    }
+    if (bladZapisu) {
+      setIsSavingRating(false);
+      alert("Nie udało się zapisać oceny: " + bladZapisu);
+      return;
     }
 
     setOcenyMap((prev) => {

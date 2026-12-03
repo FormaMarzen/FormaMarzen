@@ -604,7 +604,23 @@ async function flowRecipes() {
     const zmiana = await patch(`oceny_przepisow?id=eq.${ocenaId}`, { ocena_ogolna: 5, srednia: 4.3 }, tokK);
     record('klubowicz', 'czynność', 'przepisy: klubowicz zmienia swoją ocenę', zmiana);
   }
-  const cudzaOcena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: ACCOUNTS.trener.email, ocena_ogolna: 1, srednia: 1 }, tokK);
+  // Każda osoba ocenia według siebie: zapis tak jak w aplikacji (upsert po przepisie i e-mailu), dwie osoby, dwie oceny
+  const upsertOceny = async (who, ogolna) => {
+    const res = await api.post(`${TEST_URL}/rest/v1/oceny_przepisow?on_conflict=przepis_id,user_email`, {
+      headers: { Authorization: `Bearer ${await tokenFor(who)}`, Prefer: 'resolution=merge-duplicates,return=representation' },
+      data: { przepis_id: cudzyId, user_email: ACCOUNTS[who].email, ocena_czas: ogolna, ocena_latwosc: ogolna, ocena_ogolna: ogolna, srednia: ogolna },
+    });
+    return res.status();
+  };
+  const stK = await upsertOceny('klubowicz', 3);
+  const stT = await upsertOceny('trener', 5);
+  const wszystkie = (await rest(`oceny_przepisow?select=user_email,ocena_ogolna&przepis_id=eq.${cudzyId}`)) || [];
+  const mojaK = wszystkie.find(o => o.user_email === ACCOUNTS.klubowicz.email);
+  const mojaT = wszystkie.find(o => o.user_email === ACCOUNTS.trener.email);
+  const osobno = stK < 300 && stT < 300 && wszystkie.length === 2 && mojaK && Number(mojaK.ocena_ogolna) === 3 && mojaT && Number(mojaT.ocena_ogolna) === 5;
+  record('klubowicz', 'czynność', 'przepisy: każda osoba ma własną ocenę (klubowicz i trener oceniają ten sam przepis)', osobno,
+    { note: osobno ? '' : `statusy ${stK}/${stT}, ocen: ${wszystkie.length}` });
+  const cudzaOcena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: 'ktos.inny@example.com', ocena_ogolna: 1, srednia: 1 }, tokK);
   const cudzaOk = Array.isArray(cudzaOcena) && cudzaOcena.length > 0;
   record('klubowicz', 'zabezpieczenie', 'przepisy: nie można ocenić za kogoś innego', !cudzaOk, { note: cudzaOk ? 'BAZA POZWOLIŁA' : '' });
   const goscOcena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: 'gosc@example.com', ocena_ogolna: 1, srednia: 1 });
@@ -616,6 +632,32 @@ async function flowRecipes() {
     await rest(`oceny_przepisow?przepis_id=eq.${id}`, 'delete', undefined, tokA);
     await rest(`baza_przepisow?id=eq.${id}`, 'delete', undefined, tokA);
   }
+}
+
+// Ocena przepisu w aplikacji (Baza wiedzy → Przepisy → „ZAPISZ OCENĘ”) przez klubowicza.
+async function flowRecipeRatingUI(page, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const nazwa = `${stamp()} przepis do oceny`;
+  const ins = await rest('baza_przepisow', 'post', { nazwa, autor_email: ACCOUNTS.admin.email, autor_nazwa: 'Admin', opis: 'opis próbny', skladniki: 'składniki' }, tokA);
+  const id = Array.isArray(ins) && ins[0] ? ins[0].id : null;
+  if (!id) { record('klubowicz', 'czynność', 'ocena przepisu w aplikacji', false, { skipped: true, note: 'nie udało się dodać przepisu próbnego' }); return; }
+  let blad = '';
+  page.on('dialog', d => { blad = d.message(); d.accept().catch(() => {}); });
+  try {
+    await page.goto(BASE_URL + '/baza-wiedzy');
+    await waitForApp(page);
+    await page.locator('button:has-text("Przepisy")').first().click({ timeout: 10000 });
+    await page.locator(`text=${nazwa}`).first().click({ timeout: 10000 });
+    await page.locator('button:has-text("ZAPISZ OCENĘ")').first().click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_ocena_przepisu.png') }).catch(() => {});
+  } catch (e) { blad = blad || e.message.slice(0, 100); }
+  page.removeAllListeners('dialog');
+  const oceny = await rest(`oceny_przepisow?select=user_email&przepis_id=eq.${id}`);
+  const ok = Array.isArray(oceny) && oceny.length === 1 && oceny[0].user_email === ACCOUNTS.klubowicz.email;
+  record('klubowicz', 'czynność', 'ocena przepisu w aplikacji (własna ocena zapisana)', ok, { note: ok ? '' : `ocen: ${Array.isArray(oceny) ? oceny.length : '?'} ${blad}` });
+  await rest(`oceny_przepisow?przepis_id=eq.${id}`, 'delete', undefined, tokA);
+  await rest(`baza_przepisow?id=eq.${id}`, 'delete', undefined, tokA);
 }
 
 async function securityProbes() {
@@ -1263,6 +1305,7 @@ async function flowHyrox(browser, shotsDir) {
       await flowWalletTopup(page, shotsDir);
       await flowChat(page, shotsDir);
       await flowCalendarSync(page, shotsDir);
+      await flowRecipeRatingUI(page, shotsDir);
     }
     if (role === 'admin') {
       await flowAdminClients(page);
