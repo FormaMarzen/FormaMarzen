@@ -1888,6 +1888,7 @@ async function flowKlienciListaDb() {
 // Ekran: klubowicz otwiera grafik, a strona sama odwołuje dzisiejsze zajęcia bez kompletu (przez funkcję w bazie).
 async function flowAutoOdwolanieUI(browser, shotsDir) {
   const tokA = await tokenFor('admin');
+  if ((await rest('rpc/automaty_tryb', 'post', {})) === 'wykonanie') { record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', true, { note: 'pominięte (tryb wykonanie – odwołuje serwer)', skipped: true }); return; }
   const z = await utworzZajeciaRobota(tokA, `Brzuch ROBOT UI ${Date.now()}`, 30);
   if (!z) { record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', true, { note: 'pominięte (północ)' }); return; }
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
@@ -1913,16 +1914,191 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
   }
 }
 
+// Grupa „klienci”, krok B (04.12): automaty grafiku wykonywane przez funkcje w bazie (automat_*).
+// Zajęcia jednorazowe na dziś; klubowicz dostaje na czas testu karnet „ROBOT 10 wejść” (zwroty wejść), potem przywracamy karnety.
+async function flowAutomatyDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const [trener] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokA) || [];
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok || tokA); return Array.isArray(r) ? r : []; };
+  const inK = z => `(${z.klucze.map(k => `"${k}"`).join(',')})`;
+  const dataIso = z => `${z.t.y}-${z.t.m}-${z.t.d}`;
+  const rpc = (f, args, tok) => rest(`rpc/${f}`, 'post', args, tok);
+  const wejscia = async () => { const [k] = await lista(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`); return ((k && k.karnetyKlubowicza) || []).find(x => x.nazwa === 'ROBOT 10 wejść') || {}; };
+  const dzien = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', weekday: 'short' }).format(new Date());
+  if (['Sat', 'Sun'].includes(dzien)) { record('klubowicz', 'czynność', 'automaty: testy w bazie', true, { note: 'pominięte (weekend – grafik pon–pt)', skipped: true }); return; }
+
+  const tryb = await rpc('automaty_tryb', {});
+  record('gość', 'czynność', 'automaty: tryb automatów czytelny dla strony', tryb === 'obserwacja' || tryb === 'wykonanie', { note: JSON.stringify(tryb) });
+  await rest('automaty_ustawienia?id=eq.1', 'patch', { tryb: tryb === 'wykonanie' ? 'obserwacja' : 'wykonanie' }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'automaty: klubowicz nie zmienia trybu automatów', (await rpc('automaty_tryb', {})) === tryb);
+  const zlyKlucz = await (await lokalnie()).post(`${BASE_URL}/api/automaty`, { headers: { 'x-automaty-token': 'zly-klucz' } });
+  record('gość', 'zabezpieczenie', 'automaty: serwer nie uruchamia automatów bez klucza', zlyKlucz.status() === 401, { note: `${zlyKlucz.status()}` });
+
+  const ts = Date.now();
+  const [kl] = await lista(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`);
+  const karnetyPrzed = (kl && kl.karnetyKlubowicza) || [];
+  await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [{ id: ts, nazwa: 'ROBOT 10 wejść', typKarnetu: 'Na ilość treningów', pozostaloWejsc: 5, zeroEntriesGraceUntil: '2099-01-01' }, ...karnetyPrzed] }, tokA);
+  const zajecia = [];
+  try {
+    const K = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts}`, 20);
+    const K2 = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts} B`, 240);
+    const P = await utworzZajeciaRobota(tokA, `ROBOT Awans ${ts}`, 240);
+    const O = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} O`, 30);
+    const W = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} W`, 30);
+    for (const z of [K, K2, P, O, W]) if (z) zajecia.push(z);
+    if (zajecia.length < 5 || !anna || !trener) {
+      record('admin', 'czynność', 'automaty: przygotowanie zajęć testowych', zajecia.length < 5, { note: `zajęć ${zajecia.length}/5 (północ?), anna ${!!anna}, trener ${!!trener}`, skipped: zajecia.length < 5 });
+      return;
+    }
+    await rest(`zajecia_jednorazowe?id=eq.${P.id}`, 'patch', { limit_miejsc: 1 }, tokA);
+
+    // 1. Zwolnienie krzesełka po upływie czasu gotowości (30 min)
+    await rest('zapisy_zajec', 'post', [
+      { class_key: K.klucze[0], klient_id: kid, status: 'krzesełko', waitlist_cutoff_minutes: 30 },
+      { class_key: K2.klucze[0], klient_id: kid, status: 'krzesełko', waitlist_cutoff_minutes: 30 }], tokA);
+    const rK2 = await rpc('automat_zwolnij_krzeselko', { p_id: `j_${K2.id}`, p_data: dataIso(K2), p_klient_id: kid }, tokT);
+    record('trener', 'zabezpieczenie', 'automaty: krzesełko nie zwalnia się przed czasem gotowości', rK2 && rK2.ok === false && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(K2)}`)).length === 1, { note: JSON.stringify(rK2).slice(0, 80) });
+    const rKg = await rpc('automat_zwolnij_krzeselko', { p_id: `j_${K.id}`, p_data: dataIso(K), p_klient_id: kid });
+    record('gość', 'zabezpieczenie', 'automaty: gość nie uruchamia automatów', !(rKg && rKg.ok) && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(K)}`)).length === 1, { note: JSON.stringify(rKg).slice(0, 80) });
+    const rK = await rpc('automat_zwolnij_krzeselko', { p_id: `j_${K.id}`, p_data: dataIso(K), p_klient_id: kid }, tokT);
+    const wK = await wejscia();
+    const tK = await lista(`transakcje?select=opis&klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(K.klucze[0])}`);
+    const lK = await lista(`booking_logs?select=id&action_type=eq.WAITLIST_CUTOFF_EXPIRED&payload->>class_key=eq.${encodeURIComponent(K.klucze[0])}`);
+    record('klubowicz', 'czynność', 'automaty: zwolnienie krzesełka – wypis, zwrot wejścia, historia, dziennik, powiadomienie',
+      rK && rK.ok === true && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(K)}`)).length === 0 && wK.pozostaloWejsc === 6 && wK.zeroEntriesGraceUntil === null
+        && tK.length === 1 && /^Automatyczne zwolnienie z krzesełka: ROBOT Krzesło .*Zwrócono 1 wejście\.$/.test(tK[0].opis) && lK.length === 1
+        && Array.isArray(rK.push) && rK.push[0].ids.includes(kid),
+      { note: `wynik ${JSON.stringify(rK).slice(0, 60)}, wejść ${wK.pozostaloWejsc}, historia ${tK.length}, dziennik ${lK.length}` });
+    const rKx = await rpc('automat_zwolnij_krzeselko', { p_id: `j_${K.id}`, p_data: dataIso(K), p_klient_id: kid }, tokT);
+    record('klubowicz', 'zabezpieczenie', 'automaty: zwrot wejścia za krzesełko tylko raz', rKx && rKx.ok === false && (await wejscia()).pozostaloWejsc === 6);
+
+    // 2. Awans z listy rezerwowej (limit 1 miejsce)
+    await rest('zapisy_zajec', 'post', { class_key: P.klucze[0], klient_id: anna.id, status: 'zapisany' }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: P.klucze[0], klient_id: kid, status: 'krzesełko', waitlist_cutoff_minutes: 30 }, tokA);
+    const rP1 = await rpc('automat_awansuj', { p_id: `j_${P.id}`, p_data: dataIso(P), p_klient_id: kid }, tokT);
+    record('trener', 'zabezpieczenie', 'automaty: brak awansu z rezerwy bez wolnego miejsca', rP1 && rP1.ok === false, { note: JSON.stringify(rP1).slice(0, 80) });
+    await rest(`zapisy_zajec?class_key=in.${inK(P)}&klient_id=eq.${anna.id}`, 'delete', undefined, tokA);
+    const rP = await rpc('automat_awansuj', { p_id: `j_${P.id}`, p_data: dataIso(P), p_klient_id: kid }, tokT);
+    const zP = await lista(`zapisy_zajec?select=status&class_key=in.${inK(P)}&klient_id=eq.${kid}`);
+    const tP = await lista(`transakcje?select=opis&klient_id=eq.${kid}&typ_operacji=eq.awans_z_krzesełka&class_key=eq.${encodeURIComponent(P.klucze[0])}`);
+    record('klubowicz', 'czynność', 'automaty: awans z listy rezerwowej na wolne miejsce – status, historia, powiadomienie',
+      rP && rP.ok === true && zP.length === 1 && zP[0].status === 'zapisany' && tP.length === 1 && /Automatyczny awans z listy rezerwowej/.test(tP[0].opis) && rP.push[0].ids.includes(kid),
+      { note: `wynik ${JSON.stringify(rP).slice(0, 60)}, status ${zP.map(z => z.status)}, historia ${tP.length}` });
+
+    // 3. Odwołanie zajęć przy zbyt małej liczbie osób (Brzuch: minimum 2, 90 min przed)
+    await rest('zapisy_zajec', 'post', [
+      { class_key: O.klucze[0], klient_id: kid, status: 'zapisany' },
+      { class_key: O.klucze[0], klient_id: anna.id, status: 'krzesełko' }], tokA);
+    const rO = await rpc('automat_odwolaj', { p_id: `j_${O.id}`, p_data: dataIso(O) }, tokK);
+    const nO = await lista(`nadpisania_zajec?select=is_odwolane&class_key=in.${inK(O)}`);
+    const tO = await lista(`transakcje?select=klient_id,opis&class_key=eq.${encodeURIComponent(O.klucze[0])}`);
+    const gO = await lista(`booking_logs?select=id&action_type=eq.CLASS_AUTO_CANCELLED&rule_applied=eq.${encodeURIComponent('auto_cancel_guard_' + O.klucze[0])}`);
+    record('klubowicz', 'czynność', 'automaty: odwołanie zajęć – grafik, wypisanie wszystkich, zwrot wejść, historia, powiadomienia',
+      rO && rO.ok === true && nO.length === 3 && nO.every(n => n.is_odwolane) && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(O)}`)).length === 0
+        && (await wejscia()).pozostaloWejsc === 7 && tO.length === 2 && tO.every(t => /^Automatyczne odwołanie zajęć: .*z powodu zbyt małej liczby osób \(1\/2\)\. Zwrócono 1 wejście\.$/.test(t.opis))
+        && gO.length === 1 && rO.push[0].ids.length === 2,
+      { note: `wynik ${JSON.stringify(rO).slice(0, 60)}, odwołań ${nO.length}, historia ${tO.length}, dziennik ${gO.length}` });
+    const rO2 = await rpc('automat_odwolaj', { p_id: `j_${O.id}`, p_data: dataIso(O) }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'automaty: zajęcia odwołane tylko raz (bez drugiego zwrotu)', rO2 && rO2.ok === false && (await wejscia()).pozostaloWejsc === 7);
+
+    // 4. Po wypisaniu się kogoś (strona): z kompletem – nic, poniżej minimum – odwołanie natychmiast
+    await rest('zapisy_zajec', 'post', [
+      { class_key: W.klucze[0], klient_id: kid, status: 'zapisany' },
+      { class_key: W.klucze[0], klient_id: trener.id, status: 'zapisany' }], tokA);
+    const rW1 = await rpc('automat_po_wypisie', { p_id: `j_${W.id}`, p_data: dataIso(W) }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'automaty: po wypisie – zajęcia z kompletem nie są odwoływane', rW1 && rW1.ok === true && rW1.odwolano === false && (await lista(`nadpisania_zajec?select=id&class_key=in.${inK(W)}`)).length === 0, { note: JSON.stringify(rW1).slice(0, 80) });
+    const rWg = await rpc('automat_po_wypisie', { p_id: `j_${W.id}`, p_data: dataIso(W) });
+    record('gość', 'zabezpieczenie', 'automaty: gość nie uruchamia automatu po wypisie', !(rWg && rWg.ok));
+    await rest(`zapisy_zajec?class_key=in.${inK(W)}&klient_id=eq.${trener.id}`, 'delete', undefined, tokA);
+    const rW = await rpc('automat_po_wypisie', { p_id: `j_${W.id}`, p_data: dataIso(W) }, tokK);
+    const gW = await lista(`booking_logs?select=id&action_type=eq.CLASS_AUTO_CANCELLED_ON_UNENROLL&rule_applied=eq.${encodeURIComponent('auto_cancel_guard_' + W.klucze[0])}`);
+    const tW = await lista(`transakcje?select=opis&klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(W.klucze[0])}`);
+    record('klubowicz', 'czynność', 'automaty: po wypisie – odwołanie natychmiast poniżej minimum',
+      rW && rW.odwolano === true && gW.length === 1 && tW.length === 1 && /po wypisaniu uczestnika \(pozostało: 1\/2 os\.\)/.test(tW[0].opis) && (await wejscia()).pozostaloWejsc === 8,
+      { note: `wynik ${JSON.stringify(rW).slice(0, 60)}, dziennik ${gW.length}` });
+  } finally {
+    for (const z of zajecia) {
+      await rest(`nadpisania_zajec?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
+      await rest(`zapisy_zajec?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
+      await rest(`transakcje?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    }
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: karnetyPrzed }, tokA);
+  }
+}
+
+// Ekran (tryb 'wykonanie' na TEST – przełączany ręcznie): klubowicz wypisuje się z zajęć z kompletem,
+// a baza od razu przenosi osobę z listy rezerwowej; strona nie uruchamia już automatów w tle.
+async function flowAutomatyUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const tryb = await rest('rpc/automaty_tryb', 'post', {});
+  if (tryb !== 'wykonanie') { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (tryb obserwacja)', skipped: true }); return; }
+  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+  const z = await utworzZajeciaRobota(tokA, `ROBOT Awans UI ${Date.now()}`, 240);
+  const zO = await utworzZajeciaRobota(tokA, `Brzuch ROBOT UI ${Date.now()}`, 30);
+  if (!z || !zO || !anna) { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (północ)', skipped: true }); return; }
+  const inK = x => `(${x.klucze.map(k => `"${k}"`).join(',')})`;
+  await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'patch', { limit_miejsc: 1 }, tokA);
+  await rest('zapisy_zajec', 'post', { class_key: z.klucze[0], klient_id: kid, status: 'zapisany' }, tokA);
+  await rest('zapisy_zajec', 'post', { class_key: z.klucze[0], klient_id: anna.id, status: 'krzesełko', waitlist_cutoff_minutes: 30 }, tokA);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const cancel = page.locator('button[title="Wypisz się z zajęć"]').first();
+    await cancel.waitFor({ timeout: 30000 }).catch(() => {});
+    if (await cancel.isVisible().catch(() => false)) {
+      await cancel.click();
+      await page.waitForTimeout(1500);
+      const confirm = page.locator('button:has-text("Wypisz"), button:has-text("Tak"), button:has-text("Potwierdź")').last();
+      if (await confirm.isVisible().catch(() => false)) await confirm.click().catch(() => {});
+    }
+    let a = [];
+    for (let i = 0; i < 15; i++) {
+      a = await rest(`zapisy_zajec?select=status&class_key=in.${inK(z)}&klient_id=eq.${anna.id}`, 'get', undefined, tokA) || [];
+      if (a.length && a[0].status === 'zapisany') break;
+      await page.waitForTimeout(1000);
+    }
+    const ja = await rest(`zapisy_zajec?select=id&class_key=in.${inK(z)}&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_awans_po_wypisie.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'automaty (ekran): wypis z zajęć i natychmiastowy awans osoby z rezerwy', ja.length === 0 && a.length === 1 && a[0].status === 'zapisany', { note: `mój zapis ${ja.length}, rezerwa: ${a.map(x => x.status)}` });
+    const nO = await rest(`nadpisania_zajec?select=id&class_key=in.${inK(zO)}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'zabezpieczenie', 'automaty (ekran): przeglądarka nie odwołuje zajęć sama (robi to serwer)', nO.length === 0, { note: `odwołań ${nO.length}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'automaty (ekran): wypis z zajęć i natychmiastowy awans osoby z rezerwy', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    for (const x of [z, zO]) {
+      await rest(`nadpisania_zajec?class_key=in.${inK(x)}`, 'delete', undefined, tokA);
+      await rest(`zapisy_zajec?class_key=in.${inK(x)}`, 'delete', undefined, tokA);
+      await rest(`transakcje?class_key=in.${inK(x)}`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${x.id}`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
     if (process.env.ONLY_KOD_UI) await flowKodRabatowyUI(b, shotsDir);
     if (process.env.ONLY_GRAFIK_UI) await flowAutoOdwolanieUI(b, shotsDir);
+    if (process.env.ONLY_AUTOMATY_UI) await flowAutomatyUI(b, shotsDir);
     await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
+  if (process.env.ONLY_AUTOMATY_DB) {
+    await flowAutomatyDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
@@ -1936,6 +2112,7 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
     await flowKodyPoleceniaDb();
     await flowGrafikDb();
     await flowKlienciListaDb();
+    await flowAutomatyDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1985,10 +2162,12 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
   await flowKodyPoleceniaDb();
   await flowGrafikDb();
   await flowKlienciListaDb();
+  await flowAutomatyDb();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
   await flowKodRabatowyUI(browser, shotsDir);
   await flowAutoOdwolanieUI(browser, shotsDir);
+  await flowAutomatyUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
