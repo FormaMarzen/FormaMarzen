@@ -31,17 +31,20 @@ const ACCOUNTS = {
 
 // Strony z menu każdej roli (src/app/layout.tsx)
 const PAGES = {
-  admin: ['/', '/hyrox', '/raporty/klienci', '/moje-wyniki', '/moje-zapisy?ranking=true', '/analiza-formy', '/wydarzenia', '/wyzwania',
+  admin: ['/', '/hyrox', '/raporty/klienci', '/moje-zapisy?ranking=true', '/analiza-formy', '/wydarzenia',
     '/baza-wiedzy', '/twoj-bonus', '/sklep', '/promocje', '/odziez', '/raporty/centrum', '/raporty/transakcje',
     '/raporty/zajecia-i-zapisy', '/raporty/automatyczne-zapisy', '/raporty/trenerzy', '/raporty/kalendarz',
     '/komunikacja/ogloszenia', '/komunikacja/historia-powiadomien', '/ustawienia/zajecia', '/ustawienia/zasady-zapisow',
     '/ustawienia/rodzaje-zajec', '/ustawienia/karnety', '/oferta-karnetow', '/ustawienia/kody-rabatowe',
     '/ustawienia/program-ambasador', '/ustawienia/zespol', '/regulamin'],
-  trener: ['/', '/moje-zapisy', '/moje-wyniki', '/analiza-formy', '/hyrox', '/wydarzenia', '/wyzwania', '/baza-wiedzy', '/odziez', '/sklep',
+  trener: ['/', '/moje-zapisy', '/analiza-formy', '/hyrox', '/wydarzenia', '/baza-wiedzy', '/odziez', '/sklep',
     '/oferta-karnetow', '/portfel', '/ambasador', '/promocje', '/regulamin'],
-  klubowicz: ['/', '/karnet', '/twoj-bonus', '/moje-zapisy', '/moje-wyniki', '/analiza-formy', '/hyrox', '/wydarzenia', '/wyzwania',
+  klubowicz: ['/', '/karnet', '/twoj-bonus', '/moje-zapisy', '/analiza-formy', '/hyrox', '/wydarzenia',
     '/baza-wiedzy', '/odziez', '/sklep', '/oferta-karnetow', '/portfel', '/ambasador', '/promocje', '/regulamin'],
 };
+
+// Zakładki schowane 03.12 (src/lib/funkcjeKlubu.ts): wejście z adresu ma przenieść na stronę główną
+const HIDDEN_PAGES = ['/moje-wyniki', '/wyzwania'];
 
 // Strony administratora, na które klubowicz i trener NIE powinni wejść
 const ADMIN_ONLY_PROBES = ['/raporty/klienci', '/ustawienia/karnety', '/komunikacja/ogloszenia'];
@@ -402,28 +405,16 @@ async function flowChat(page, shotsDir) {
   if (Array.isArray(rows)) for (const r of rows) await rest(`czat_wiadomosci?id=eq.${r.id}`, 'delete');
 }
 
-async function flowChallenge(page, shotsDir) {
-  const opis = `${stamp()} wyzwanie testowe`;
-  await page.goto(BASE_URL + '/wyzwania');
-  await waitForApp(page);
-  await page.locator('button:has-text("NOWE WYZWANIE")').first().click({ timeout: 15000 }).catch(() => {});
-  const search = page.locator('input[placeholder="Szukaj przeciwnika..."]');
-  await search.waitFor({ timeout: 10000 }).catch(() => {});
-  await search.fill('Anna').catch(() => {});
-  await page.waitForTimeout(1000);
-  await page.locator('text=/Anna Przykładowa/').first().click({ timeout: 5000 }).catch(() => {});
-  await page.locator('textarea[placeholder^="Dodatkowy opis"]').fill(opis).catch(() => {});
-  await page.locator('button:has-text("Wyślij")').first().click().catch(() => {});
-  await page.waitForTimeout(4000);
-  await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wyzwanie.png') }).catch(() => {});
-  const rows = await rest(`klub_wyzwania?select=id,tworca_id,przeciwnik_id&opis=eq.${encodeURIComponent(opis)}`);
-  const kid = await ownClientId();
-  const ok = Array.isArray(rows) && rows.length === 1 && String(rows[0].tworca_id) === String(kid);
-  record('klubowicz', 'czynność', 'rzucenie wyzwania innemu klubowiczowi', ok, { note: ok ? 'zapisane w bazie' : `w bazie: ${Array.isArray(rows) ? rows.length : 'błąd'}` });
-  if (Array.isArray(rows) && rows.length) {
-    const t = await tokenFor('admin');
-    for (const r of rows) await rest(`klub_wyzwania?id=eq.${r.id}`, 'delete', undefined, t);
+async function flowHiddenTabs(page, role) {
+  for (const p of HIDDEN_PAGES) {
+    await page.goto(BASE_URL + p).catch(() => {});
+    await waitForApp(page);
+    const url = new URL(page.url());
+    const ok = url.pathname === '/';
+    record(role, 'czynność', `zakładka ${p} schowana (przeniesienie na stronę główną)`, ok, { note: ok ? '' : `adres po wejściu: ${url.pathname}` });
   }
+  const inMenu = await page.locator('a[href="/moje-wyniki"], a[href="/wyzwania"]').count().catch(() => 0);
+  record(role, 'czynność', 'menu bez zakładek Wyniki i Wyzwania', inMenu === 0, { note: inMenu ? `linków w menu: ${inMenu}` : '' });
 }
 
 async function flowTrainerAttendance(browser, shotsDir) {
@@ -442,6 +433,13 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const dd = String(pick.d.getDate()).padStart(2, '0'), mm = String(pick.d.getMonth() + 1).padStart(2, '0');
   const kid = await ownClientId();
   await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
+  const tokA = await tokenFor('admin');
+  await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+  const msgOdznaki = async () => {
+    const m = await rest(`czat_wiadomosci?select=id&odbiorca_id=eq.${kid}&tresc=ilike.*odznak*`, 'get', undefined, tokA);
+    return Array.isArray(m) ? m.map(x => x.id) : [];
+  };
+  const msgPrzed = new Set(await msgOdznaki());
   const inserted = await rest('zapisy_zajec', 'post', { class_key: `${pick.c.id}_${dd}/${mm}`, klient_id: kid, status: 'zapisany', obecny: false });
   const zapisId = Array.isArray(inserted) && inserted[0] ? inserted[0].id : null;
 
@@ -481,9 +479,16 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const after = zapisId ? await rest(`zapisy_zajec?select=obecny&id=eq.${zapisId}`) : [];
   const ok = clicked && Array.isArray(after) && after[0] && after[0].obecny === true;
   record('trener', 'czynność', 'zaznaczenie obecności uczestnika', ok, { note: ok ? 'obecność zapisana w bazie' : clicked ? 'kliknięto, ale baza bez zmian' : 'nie znaleziono uczestnika w oknie zajęć' });
+  // Odznaki wyłączone 03.12: zapis i obecność nie mogą przyznać odznaki ani wysłać wiadomości o odznace
+  const odznaki = await rest(`klub_odznaki_klubowicze?select=odznaka_id&klient_id=eq.${kid}`, 'get', undefined, tokA);
+  const noweMsg = (await msgOdznaki()).filter(id => !msgPrzed.has(id));
+  const bezOdznak = Array.isArray(odznaki) && odznaki.length === 0 && noweMsg.length === 0;
+  record('trener', 'czynność', 'obecność nie przyznaje odznak i nie wysyła powiadomień o odznakach', bezOdznak,
+    { note: bezOdznak ? '' : `odznak: ${Array.isArray(odznaki) ? odznaki.length : '?'}, nowych wiadomości: ${noweMsg.length}` });
   await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
-  // Sprzątanie: odznaka „Pierwszy krok” przyznawana automatycznie przy pierwszej obecności
-  await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, await tokenFor('admin'));
+  // Sprzątanie (gdyby odznaka jednak została przyznana)
+  await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+  for (const id of noweMsg) await rest(`czat_wiadomosci?id=eq.${id}`, 'delete', undefined, tokA);
 }
 
 async function flowAdminAnnouncement(page, shotsDir) {
@@ -1168,7 +1173,6 @@ async function flowHyrox(browser, shotsDir) {
       await flowBooking(page, shotsDir);
       await flowWalletTopup(page, shotsDir);
       await flowChat(page, shotsDir);
-      await flowChallenge(page, shotsDir);
       await flowCalendarSync(page, shotsDir);
     }
     if (role === 'admin') {
@@ -1177,6 +1181,7 @@ async function flowHyrox(browser, shotsDir) {
       await flowPassHistory(page, shotsDir);
     }
     if (role === 'trener') await flowTrainerSchedule(page);
+    await flowHiddenTabs(page, role);
     await ctx.close();
   }
   await flowTrainerAttendance(browser, shotsDir);
