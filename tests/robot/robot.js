@@ -408,6 +408,8 @@ async function flowChat(page, shotsDir) {
 async function flowHiddenTabs(page, role) {
   for (const p of HIDDEN_PAGES) {
     await page.goto(BASE_URL + p).catch(() => {});
+    // przeniesienie następuje w przeglądarce po wczytaniu strony – czekamy na nie do 15 s
+    await page.waitForURL(u => new URL(u).pathname === '/', { timeout: 15000 }).catch(() => {});
     await waitForApp(page);
     const url = new URL(page.url());
     const ok = url.pathname === '/';
