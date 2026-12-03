@@ -22,8 +22,8 @@ const NARZEDZIA = [
   },
   {
     name: 'szczegoly_treningu',
-    title: 'Szczegóły treningu (okrążenia)',
-    description: 'Zwraca szczegóły jednego treningu: okrążenia (dystans, czas, tempo, tętno), strefy tętna, EF i dryf. Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox.',
+    title: 'Szczegóły treningu (okrążenia, zapis tętna)',
+    description: 'Zwraca szczegóły jednego treningu prosto z Garmina: podsumowanie (TE, główna korzyść, RPE i odczucie z zegarka, kadencja, długość kroku, moc), czas w strefach z pełnego zapisu tętna, okrążenia (tętno śr. i maks., tempo, kadencja, moc), zapis tętna co ok. 10 s oraz serie siłowe (ćwiczenie, powtórzenia, ciężar). Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'ID treningu z tabeli aktywności' } }, required: ['id'], additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
