@@ -2048,6 +2048,7 @@ async function flowAutomatyUI(browser, shotsDir) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
   try {
     const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
     await login(page, 'klubowicz');
     await page.goto(BASE_URL + '/');
     await waitForApp(page);
