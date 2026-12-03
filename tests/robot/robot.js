@@ -850,6 +850,189 @@ async function flowRedukcjaUI(browser, shotsDir) {
   }
 }
 
+// Odzież klubowa i sklep: zamówienia widzi właściciel i administrator; produkty i kampanie zmienia administrator.
+async function flowOdziezSklepDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [inny] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`) || [];
+  const znak = `${stamp()} robot-odziez`;
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok); return Array.isArray(r) ? r : []; };
+  const dodaj = (tabela, dane, tok) => api.post(`${TEST_URL}/rest/v1/${tabela}`, { headers: { ...(tok ? { Authorization: `Bearer ${tok}` } : {}), Prefer: 'return=representation' }, data: dane });
+  const za30 = new Date(Date.now() + 30 * 864e5).toISOString();
+  const [kamp] = await rest('odziez_kampanie', 'post', { tytul: znak, cena: 100, min_osob: 1, status: 'aktywny', expires_at: za30 }, tokA) || [];
+  record('admin', 'czynność', 'odzież: administrator tworzy kampanię', !!kamp);
+  const produkty = await rest('products', 'post', [
+    { name: `${znak} aktywny`, category: 'Inne', price: 10, stock: 10, is_active: true },
+    { name: `${znak} ukryty`, category: 'Inne', price: 10, stock: 10, is_active: false },
+  ], tokA);
+  const prod = Array.isArray(produkty) ? produkty.find(p => p.is_active) : null;
+  record('admin', 'czynność', 'sklep: administrator dodaje produkty', Array.isArray(produkty) && produkty.length === 2);
+  if (!kamp || !prod) return;
+  try {
+    // --- kampanie
+    const kK = await dodaj('odziez_kampanie', { tytul: `${znak} k`, status: 'aktywny' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'odzież: klubowicz nie tworzy kampanii', kK.status() >= 400, { note: kK.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    await rest(`odziez_kampanie?id=eq.${kamp.id}`, 'patch', { cena: 1 }, tokK);
+    const [kampPo] = await lista(`odziez_kampanie?select=cena&id=eq.${kamp.id}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'odzież: klubowicz nie zmienia kampanii', kampPo && Number(kampPo.cena) === 100, { note: kampPo && Number(kampPo.cena) === 100 ? '' : 'CENA ZMIENIONA' });
+    record('gość', 'czynność', 'odzież: kampanie widoczne', (await lista(`odziez_kampanie?select=id&id=eq.${kamp.id}`)).length === 1);
+
+    // --- zamówienia odzieży
+    const zam = (k, metoda, status) => ({ kampania_id: kamp.id, klient_id: k, klient_imie_nazwisko: 'Robot', klient_email: 'robot@formamarzen.test', wariant: 'MĘSKA', rozmiar: 'M', kwota: 100, metoda_platnosci: metoda, status_platnosci: status });
+    const zA = await dodaj('odziez_zamowienia', zam(kid, 'autopay', 'oplacone'), tokK);
+    const zW = await dodaj('odziez_zamowienia', zam(kid, 'wallet', 'oplacone'), tokK);
+    record('klubowicz', 'czynność', 'odzież: klubowicz składa zamówienie', zA.status() < 300 && zW.status() < 300, { note: `status ${zA.status()}/${zW.status()}` });
+    const moje = await lista(`odziez_zamowienia?select=metoda_platnosci,status_platnosci&kampania_id=eq.${kamp.id}&klient_id=eq.${kid}`, tokA);
+    const autopay = moje.find(z => z.metoda_platnosci === 'autopay'), portfel = moje.find(z => z.metoda_platnosci === 'wallet');
+    record('klubowicz', 'zabezpieczenie', 'odzież: zamówienie AutoPay nie jest od razu „opłacone”', !!autopay && autopay.status_platnosci === 'oczekuje', { note: autopay ? autopay.status_platnosci : 'brak' });
+    record('klubowicz', 'czynność', 'odzież: zamówienie z portfela jest opłacone', !!portfel && portfel.status_platnosci === 'oplacone');
+    if (inny) {
+      const zI = await dodaj('odziez_zamowienia', zam(inny.id, 'gotowka', 'oczekuje'), tokK);
+      record('klubowicz', 'zabezpieczenie', 'odzież: nie można zamówić na inną osobę', zI.status() >= 400, { note: zI.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+      await rest('odziez_zamowienia', 'post', zam(inny.id, 'gotowka', 'oplacone'), tokA);
+      const widzi = await lista(`odziez_zamowienia?select=klient_id&kampania_id=eq.${kamp.id}`, tokK);
+      record('klubowicz', 'zabezpieczenie', 'odzież: cudze zamówienia niewidoczne', widzi.length === 2 && widzi.every(z => String(z.klient_id) === String(kid)), { note: `widzi ${widzi.length}` });
+    }
+    record('admin', 'czynność', 'odzież: administrator widzi wszystkie zamówienia', (await lista(`odziez_zamowienia?select=id&kampania_id=eq.${kamp.id}`, tokA)).length === (inny ? 3 : 2));
+    record('gość', 'zabezpieczenie', 'odzież: gość nie widzi zamówień', (await lista(`odziez_zamowienia?select=id&kampania_id=eq.${kamp.id}`)).length === 0);
+    await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}&metoda_platnosci=eq.autopay`, 'patch', { status_platnosci: 'oplacone' }, tokK);
+    await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}&metoda_platnosci=eq.wallet`, 'delete', undefined, tokK);
+    const poZmianie = await lista(`odziez_zamowienia?select=metoda_platnosci,status_platnosci&kampania_id=eq.${kamp.id}&klient_id=eq.${kid}`, tokA);
+    const nieruszone = poZmianie.length === 2 && poZmianie.find(z => z.metoda_platnosci === 'autopay')?.status_platnosci === 'oczekuje';
+    record('klubowicz', 'zabezpieczenie', 'odzież: klubowicz nie zmienia ani nie usuwa zamówień', nieruszone, { note: nieruszone ? '' : JSON.stringify(poZmianie) });
+
+    // --- automaty kampanii (licznik opłaconych dla klubowicza)
+    const aut = await rest('rpc/odziez_automaty', 'post', { p_kampania_id: kamp.id }, tokK);
+    const a0 = Array.isArray(aut) ? aut[0] : null;
+    const oczek = inny ? 2 : 1;
+    record('klubowicz', 'czynność', 'odzież: licznik opłaconych i próg minimum z bazy', !!a0 && a0.oplacone === oczek && !!a0.min_osiagniete_at, { note: JSON.stringify(aut).slice(0, 160) });
+
+    // --- wyświetlenia
+    const wK = await dodaj('odziez_wyswietlenia', { klient_id: kid, kampania_id: kamp.id }, tokK);
+    record('klubowicz', 'czynność', 'odzież: zapis „obejrzane”', wK.status() < 300, { note: `status ${wK.status()}` });
+    if (inny) {
+      const wI = await dodaj('odziez_wyswietlenia', { klient_id: inny.id, kampania_id: kamp.id }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'odzież: nie zapisuje „obejrzane” za inną osobę', wI.status() >= 400, { note: wI.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    }
+
+    // --- produkty
+    const widocz = (await lista(`products?select=name&name=like.${encodeURIComponent(znak + '*')}`)).map(p => p.name);
+    record('gość', 'czynność', 'sklep: widać tylko aktywne produkty', widocz.length === 1 && widocz[0].endsWith('aktywny'), { note: widocz.join(', ') });
+    await rest(`products?id=eq.${prod.id}`, 'patch', { price: 1 }, tokK);
+    const pK = await dodaj('products', { name: `${znak} klubowicz`, category: 'Inne', price: 1, stock: 1, is_active: true }, tokK);
+    const [prodPo] = await lista(`products?select=price&id=eq.${prod.id}`, tokA);
+    record('klubowicz', 'zabezpieczenie', 'sklep: klubowicz nie zmienia ani nie dodaje produktów', prodPo && Number(prodPo.price) === 10 && pK.status() >= 400, { note: `cena ${prodPo && prodPo.price}, dodanie ${pK.status()}` });
+
+    // --- zamówienia w sklepie
+    const zamS = (email, metoda, status) => ({ customer_name: 'Robot', customer_email: email, customer_phone: '-', shipping_notes: znak, payment_method: metoda, total_amount: 20, status });
+    const [oP] = await (await dodaj('orders', zamS(ACCOUNTS.klubowicz.email, 'Portfel', 'opłacone'), tokK)).json().catch(() => []) || [];
+    record('klubowicz', 'czynność', 'sklep: klubowicz składa zamówienie (portfel)', !!oP && oP.status === 'opłacone', { note: oP ? oP.status : 'brak' });
+    if (oP) {
+      const it = await dodaj('order_items', { order_id: oP.id, product_id: prod.id, product_name: prod.name, quantity: 2, unit_price: 10 }, tokK);
+      record('klubowicz', 'czynność', 'sklep: pozycje zamówienia zapisane', it.status() < 300, { note: `status ${it.status()}` });
+      const r1 = await rest('rpc/sklep_zdejmij_ze_stanu', 'post', { p_order_id: oP.id, p_rozmiary: {} }, tokK);
+      const r2 = await rest('rpc/sklep_zdejmij_ze_stanu', 'post', { p_order_id: oP.id, p_rozmiary: {} }, tokK);
+      const [st] = await lista(`products?select=stock&id=eq.${prod.id}`, tokA);
+      record('klubowicz', 'czynność', 'sklep: stan magazynu zdjęty raz po zakupie portfelem', r1 === true && r2 === false && st && st.stock === 8, { note: `${r1}/${r2}, stan ${st && st.stock}` });
+    }
+    const [oA] = await (await dodaj('orders', zamS(ACCOUNTS.klubowicz.email, 'AutoPay', 'opłacone'), tokK)).json().catch(() => []) || [];
+    record('klubowicz', 'zabezpieczenie', 'sklep: zamówienie AutoPay nie jest od razu „opłacone”', !!oA && oA.status === 'pending', { note: oA ? oA.status : 'brak' });
+    const oObcy = await dodaj('orders', zamS('ktos.inny@formamarzen.test', 'AutoPay', 'pending'), tokK);
+    record('klubowicz', 'zabezpieczenie', 'sklep: nie można złożyć zamówienia na cudzy e-mail', oObcy.status() >= 400, { note: oObcy.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    const [oInny] = await rest('orders', 'post', zamS('ktos.inny@formamarzen.test', 'AutoPay', 'pending'), tokA) || [];
+    if (oInny) {
+      const itObcy = await dodaj('order_items', { order_id: oInny.id, product_id: prod.id, product_name: prod.name, quantity: 1, unit_price: 10 }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'sklep: nie można dopisać pozycji do cudzego zamówienia', itObcy.status() >= 400, { note: itObcy.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+    }
+    const qS = `orders?select=customer_email&shipping_notes=eq.${encodeURIComponent(znak)}`;
+    const wK2 = await lista(qS, tokK);
+    record('klubowicz', 'zabezpieczenie', 'sklep: cudze zamówienia niewidoczne', wK2.length === 2 && wK2.every(o => o.customer_email === ACCOUNTS.klubowicz.email), { note: `widzi ${wK2.length}` });
+    record('admin', 'czynność', 'sklep: administrator widzi wszystkie zamówienia', (await lista(qS, tokA)).length === 3);
+    record('gość', 'zabezpieczenie', 'sklep: gość nie widzi zamówień', (await lista(qS)).length === 0);
+    if (oA) {
+      await rest(`orders?id=eq.${oA.id}`, 'patch', { status: 'opłacone' }, tokK);
+      const [oAPo] = await lista(`orders?select=status&id=eq.${oA.id}`, tokA);
+      record('klubowicz', 'zabezpieczenie', 'sklep: klubowicz nie zmienia statusu zamówienia', oAPo && oAPo.status === 'pending', { note: oAPo ? oAPo.status : '' });
+    }
+  } finally {
+    const zamowienia = await lista(`orders?select=id&shipping_notes=eq.${encodeURIComponent(znak)}`, tokA);
+    for (const o of zamowienia) await rest(`order_items?order_id=eq.${o.id}`, 'delete', undefined, tokA);
+    await rest(`orders?shipping_notes=eq.${encodeURIComponent(znak)}`, 'delete', undefined, tokA);
+    await rest(`products?name=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
+    await rest(`odziez_wyswietlenia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    await rest(`odziez_kampanie?tytul=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
+  }
+}
+
+// Ekran: zakup w sklepie z portfela (stan magazynu schodzi) i pasek „Stan zbiórki” w Odzieży.
+async function flowSklepOdziezUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const znak = `${stamp()} robot-sklep-ekran`;
+  const [tr] = await rest(`klienci?select=id,portfel,Portfel&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokA) || [];
+  const kid = await ownClientId();
+  if (!tr) return;
+  const [prod] = await rest('products', 'post', { name: znak, category: 'Inne', price: 5, stock: 10, is_active: true, display_order: -1 }, tokA) || [];
+  const [kamp] = await rest('odziez_kampanie', 'post', { tytul: znak, cena: 100, min_osob: 3, status: 'aktywny', expires_at: new Date(Date.now() + 30 * 864e5).toISOString() }, tokA) || [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!prod || !kamp) throw new Error('przygotowanie danych');
+    // jedno opłacone zamówienie innej osoby – klubowicz-trener go nie widzi, ale licznik ma je liczyć
+    await rest('odziez_zamowienia', 'post', { kampania_id: kamp.id, klient_id: kid, klient_imie_nazwisko: 'Robot', klient_email: 'robot@formamarzen.test', wariant: 'MĘSKA', rozmiar: 'M', kwota: 100, metoda_platnosci: 'gotowka', status_platnosci: 'oplacone' }, tokA);
+    // na czas testu 100 zł w portfelu trenera (po teście wraca poprzedni stan)
+    await rest(`klienci?id=eq.${tr.id}`, 'patch', { portfel: 100, Portfel: '100.00 PLN' }, tokA);
+    const page = await ctx.newPage();
+    await login(page, 'trener');
+
+    // --- sklep
+    await page.goto(BASE_URL + '/sklep');
+    await waitForApp(page);
+    const karta = page.locator('div').filter({ hasText: znak }).filter({ has: page.getByRole('button', { name: /Do koszyka/ }) }).last();
+    await karta.getByRole('button', { name: /Do koszyka/ }).click();
+    await page.getByRole('button', { name: /Przejdź do zamówienia/ }).click();
+    await page.getByRole('button', { name: /Mój Portfel/ }).click();
+    await page.getByRole('button', { name: /Opłać z portfela/ }).click();
+    await page.getByText(/opłacone z Twojego portfela/).waitFor({ timeout: 20000 });
+    await page.screenshot({ path: path.join(shotsDir, 'trener_sklep_zakup_portfel.png') });
+    const zam = await rest(`orders?select=id,status,stan_zdjety_at&customer_email=eq.${ACCOUNTS.trener.email}&order=created_at.desc&limit=1`, 'get', undefined, tokA);
+    const [st] = await rest(`products?select=stock&id=eq.${prod.id}`, 'get', undefined, tokA) || [];
+    const ok = Array.isArray(zam) && zam[0] && zam[0].status === 'opłacone' && !!zam[0].stan_zdjety_at && st && st.stock === 9;
+    record('trener', 'czynność', 'sklep (ekran): zakup z portfela, stan magazynu zmniejszony', !!ok, { note: ok ? '' : `${JSON.stringify(zam).slice(0, 100)} stan ${st && st.stock}` });
+    if (Array.isArray(zam) && zam[0]) {
+      await rest(`order_items?order_id=eq.${zam[0].id}`, 'delete', undefined, tokA);
+      await rest(`orders?id=eq.${zam[0].id}`, 'delete', undefined, tokA);
+    }
+
+    // --- odzież: pasek „Stan zbiórki” liczy wszystkie opłacone zamówienia
+    await page.goto(BASE_URL + '/odziez');
+    await waitForApp(page);
+    const wybor = page.locator('select').filter({ hasText: znak });
+    if (await wybor.count()) await wybor.first().selectOption({ label: new RegExp(znak) }).catch(async () => {
+      const opcja = await wybor.first().locator('option', { hasText: znak }).getAttribute('value');
+      await wybor.first().selectOption(opcja);
+    });
+    const pasek = page.getByText(/Stan zbiórki/).first();
+    await pasek.waitFor({ timeout: 20000 });
+    await page.getByText(znak, { exact: false }).first().waitFor({ timeout: 10000 }).catch(() => {});
+    const tekst = await page.locator('body').innerText();
+    await page.screenshot({ path: path.join(shotsDir, 'trener_odziez_stan_zbiorki.png') });
+    const okO = tekst.includes(znak.toUpperCase()) || tekst.includes(znak) ? /1\s*\/\s*3\s*opłaconych/iu.test(tekst) : null;
+    record('trener', 'czynność', 'odzież (ekran): „Stan zbiórki” liczy opłacone zamówienia innych', okO === true, { note: okO === null ? 'kampania testowa nie wyświetlona' : (okO ? '' : (tekst.match(/Stan zbiórki[^\n]*/) || [''])[0]) });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'trener_sklep_blad.png') }).catch(() => {});
+    record('trener', 'czynność', 'sklep/odzież (ekran)', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${tr.id}`, 'patch', { portfel: tr.portfel, Portfel: tr.Portfel }, tokA);
+    if (prod) await rest(`products?id=eq.${prod.id}`, 'delete', undefined, tokA);
+    if (kamp) {
+      await rest(`odziez_wyswietlenia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+      await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+      await rest(`odziez_kampanie?id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 async function securityProbes() {
   // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
   for (const { table, row } of ADMIN_ONLY_TABLES.filter(t => t.row)) {
@@ -1467,9 +1650,10 @@ async function flowHyrox(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
-    await flowRedukcjaUI(b, shotsDir);
+    if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
+    if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -1480,6 +1664,7 @@ async function flowHyrox(browser, shotsDir) {
     await flowRecipes();
     await flowNotificationsDb();
     await flowRedukcjaDb();
+    await flowOdziezSklepDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1525,7 +1710,9 @@ async function flowHyrox(browser, shotsDir) {
   await flowRecipes();
   await flowNotificationsDb();
   await flowRedukcjaDb();
+  await flowOdziezSklepDb();
   await flowRedukcjaUI(browser, shotsDir);
+  await flowSklepOdziezUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
