@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "../raporty/klienci/supabase";
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 interface Klient {
   id: number | string;
@@ -793,7 +794,12 @@ export default function AnalizaFormyPage() {
 
         // 4. Asynchroniczne załadowanie pełnej listy klientów w tle (nie blokuje interfejsu)
         // pełne profile tylko dla administratora; pozostali – tylko imię, nazwisko i zdjęcie (np. ranking redukcji)
-        fetchAllFromSupabase('klienci', currentRole === 'admin' ? '*' : 'id, "Imię", "Nazwisko", "E-mail", "avatarUrl"', 'Nazwisko', true, 5).then((allClients) => {
+        (currentRole === 'admin'
+          ? fetchAllFromSupabase('klienci', '*', 'Nazwisko', true, 5)
+          : pobierzListeKlientow(supabase).then(lista => lista
+              ? lista.sort((a: any, b: any) => String(a.Nazwisko || '').localeCompare(String(b.Nazwisko || ''), 'pl'))
+              : fetchAllFromSupabase('klienci', 'id, "Imię", "Nazwisko", "E-mail", "avatarUrl"', 'Nazwisko', true, 5))
+        ).then((allClients) => {
           if (isMounted && allClients && allClients.length > 0) {
             const typedClients = allClients as Klient[];
             setKlienci(typedClients);
@@ -1006,10 +1012,11 @@ export default function AnalizaFormyPage() {
 
       if (participantClientIds.length > 0) {
         try {
-          const { data: dbClients, error: dbClientsErr } = await supabase
-            .from('klienci')
-            .select('*')
-            .in('id', participantClientIds);
+          // PRYWATNOŚĆ: o innych uczestnikach tylko imię, nazwisko, zdjęcie
+          const zFunkcji = await pobierzListeKlientow(supabase, participantClientIds as any[]);
+          const { data: dbClients, error: dbClientsErr } = zFunkcji
+            ? { data: zFunkcji, error: null }
+            : await supabase.from('klienci').select('*').in('id', participantClientIds);
 
           if (!dbClientsErr && dbClients) {
             dbClients.forEach((c: any) => {

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { authFetch } from '@/lib/authFetch';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
@@ -1128,10 +1129,11 @@ export default function ClubChat() {
 
       // PRYWATNOŚĆ: do listy rozmówców potrzebne są tylko imię, nazwisko, e-mail, zdjęcie i „ostatnio online”
       // (wcześniej pobierane były pełne profile wszystkich klientów: telefony, portfele, karnety…)
-      const { data: klienciData } = await (supabase.from("klienci") as any)
+      // (e-mail innych osób tylko dla kont obsługi klubu – funkcja klienci_lista)
+      const klienciData = ((await pobierzListeKlientow(supabase as any)) ?? ((await (supabase.from("klienci") as any)
         .select('id, "Imię", "Nazwisko", "E-mail", "avatarUrl", last_seen')
         .order("id", { ascending: false })
-        .limit(5000);
+        .limit(5000)).data as any[] | null))?.slice().sort((a: any, b: any) => Number(b.id) - Number(a.id));
 
       if (klienciData) {
         const enriched = klienciData.map((c: any) => ({

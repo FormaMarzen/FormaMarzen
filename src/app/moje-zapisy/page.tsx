@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -155,7 +156,8 @@ export default function MojeZapisyPage() {
         fetchAllFromSupabase('zajecia_jednorazowe', 'id', true, 20),
         fetchAllFromSupabase('nadpisania_zajec', 'id', false, 50),
         fetchAllFromSupabase('zapisy_zajec', 'id', false, 50),
-        fetchAllFromSupabase('klienci', 'id', true, 50)
+        // PRYWATNOŚĆ: o innych osobach tylko imię, nazwisko, zdjęcie
+        pobierzListeKlientow(supabase).then(lista => lista ?? fetchAllFromSupabase('klienci', 'id', true, 50))
       ]);
 
       if (rulesRes.data) {
