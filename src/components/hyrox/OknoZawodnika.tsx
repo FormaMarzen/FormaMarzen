@@ -15,6 +15,7 @@ import {
 } from '@/lib/hyrox';
 import { authFetch } from '@/lib/authFetch';
 import PanelGarmin from './PanelGarmin';
+import PanelFitatu from './PanelFitatu';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
@@ -367,6 +368,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
+      <PanelFitatu supabase={supabase} klientId={zawodnik.id} dni={dni} onPobrano={() => setOdswiez(n => n + 1)} />
 
       {/* ŁĄCZNIK DLA TRENERA AI */}
       {czyAdmin && <PanelLacznik supabase={supabase} klientId={zawodnik.id} />}
