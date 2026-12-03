@@ -544,6 +544,27 @@ export default function KarnetyPage() {
   // AUTOMATYCZNA WERYFIKACJA PIERWSZEGO KARNETU DLA PROGRAMU AMBASADOR
   const checkAndEvaluateAmbassadorReferral = async (klientId: number, passName: string, passPrice: number) => {
     try {
+      // Polecenie zalicza baza (funkcja zalicz_polecenie, próg ceny z ustawień programu Ambasador).
+      const { data: zaliczenie, error: zaliczErr } = await supabase.rpc('zalicz_polecenie', {
+        p_pass_name: passName,
+        p_pass_price: passPrice
+      });
+      if (zaliczErr?.code !== 'PGRST202') {
+        const wynik = Array.isArray(zaliczenie) ? zaliczenie[0] : null;
+        if (wynik?.is_qualified && wynik.referrer_id) {
+          const clientName = `${currentUser?.firstName || currentUser?.Imię || 'Twój polecony znajomy'} ${currentUser?.lastName || currentUser?.Nazwisko || ''}`.trim();
+          await supabase.from('czat_wiadomosci').insert([{
+            nadawca_id: SYSTEM_CHAT_ID,
+            nadawca_nazwa: 'Program Ambasador',
+            odbiorca_id: wynik.referrer_id,
+            tresc: `🎉 Świetna wiadomość! Twój polecony znajomy (${clientName}) zakupił swój pierwszy karnet: "${passName}" za ${passPrice.toFixed(2)} PLN. Polecenie zostało pomyślnie zaliczone do Twoich nagród Ambasadora!`,
+            przeczytana: false,
+            created_at: new Date().toISOString()
+          }]);
+        }
+        return;
+      }
+
       const { data: pendingRef } = await supabase
         .from('referrals')
         .select('id, referrer_id')
@@ -609,11 +630,17 @@ export default function KarnetyPage() {
       return;
     }
 
-    const { data, error } = await supabase
-      .from('kody_rabatowe')
-      .select('*')
-      .ilike('kod', discountCodeInput.trim())
-      .maybeSingle();
+    // Kod sprawdza baza (funkcja sprawdz_kod_rabatowy) – klubowicz nie widzi listy wszystkich kodów.
+    let { data, error } = await supabase
+      .rpc('sprawdz_kod_rabatowy', { p_kod: discountCodeInput.trim() })
+      .maybeSingle<any>();
+    if (error?.code === 'PGRST202') {
+      ({ data, error } = await supabase
+        .from('kody_rabatowe')
+        .select('*')
+        .ilike('kod', discountCodeInput.trim())
+        .maybeSingle());
+    }
 
     if (error || !data) {
       setDiscountCodeStatus({ type: 'error', message: 'Nieprawidłowy lub nieistniejący kod' });
@@ -690,6 +717,17 @@ export default function KarnetyPage() {
   };
 
   const incrementCodeUsage = async (codeId: string, klientId: number, karnetId: number | null, transakcjaId: number | null) => {
+    // Użycie kodu zapisuje baza (funkcja uzyj_kodu_rabatowego); stary sposób tylko gdy funkcji jeszcze nie ma.
+    const { error: rpcErr } = await supabase.rpc('uzyj_kodu_rabatowego', {
+      p_kod_id: codeId,
+      p_klient_id: klientId,
+      p_karnet_id: karnetId,
+      p_transakcja_id: transakcjaId
+    });
+    if (rpcErr?.code !== 'PGRST202') {
+      if (rpcErr) console.error('Błąd zapisu użycia kodu rabatowego:', rpcErr.message);
+      return;
+    }
     const { data } = await supabase.from('kody_rabatowe').select('wykorzystano_ogolnie').eq('id', codeId).single();
     if (data) {
       await supabase.from('kody_rabatowe').update({ wykorzystano_ogolnie: (data.wykorzystano_ogolnie || 0) + 1 }).eq('id', codeId);
@@ -1439,13 +1477,20 @@ export default function KarnetyPage() {
 
             if (c.referred_by && ambassadorTiersList.length > 0) {
               try {
-                const { data: referrerQualifiedRefs } = await supabase
-                  .from('referrals')
-                  .select('id')
-                  .eq('referrer_id', c.referred_by)
-                  .eq('is_qualified', true);
-
-                const referrerRefCount = referrerQualifiedRefs ? referrerQualifiedRefs.length : 0;
+                // Liczba zaliczonych poleceń ambasadora z bazy – polecony nie widzi cudzych poleceń.
+                let referrerRefCount = 0;
+                const { data: liczbaPolecen, error: liczbaErr } = await supabase
+                  .rpc('liczba_polecen_ambasadora', { p_klient_id: c.referred_by });
+                if (liczbaErr?.code === 'PGRST202') {
+                  const { data: referrerQualifiedRefs } = await supabase
+                    .from('referrals')
+                    .select('id')
+                    .eq('referrer_id', c.referred_by)
+                    .eq('is_qualified', true);
+                  referrerRefCount = referrerQualifiedRefs ? referrerQualifiedRefs.length : 0;
+                } else {
+                  referrerRefCount = Number(liczbaPolecen) || 0;
+                }
 
                 let matchedTier = ambassadorTiersList[0];
                 for (const t of ambassadorTiersList) {

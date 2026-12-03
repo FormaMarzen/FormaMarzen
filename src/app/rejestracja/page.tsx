@@ -414,21 +414,6 @@ function FreeRegistrationContent() {
       if (referrer) {
         databaseOperations.push(
           Promise.resolve(
-            supabase.from('referrals').insert([
-              {
-                referrer_id: referrer.id,
-                referred_client_id: newClientId,
-                pass_name: 'Darmowy trening próbny',
-                pass_price: 0.00,
-                is_qualified: false,
-                status: 'oczekuje_na_pierwszy_karnet'
-              }
-            ])
-          )
-        );
-
-        databaseOperations.push(
-          Promise.resolve(
             supabase.from('czat_wiadomosci').insert([
               {
                 nadawca_id: 5000,
@@ -443,6 +428,22 @@ function FreeRegistrationContent() {
       }
 
       await Promise.all(databaseOperations);
+
+      // Polecenie zapisujemy dopiero po utworzeniu profilu klubowicza – baza pozwala dodać tylko polecenie
+      // „samego siebie”, więc profil musi już istnieć.
+      if (referrer) {
+        const { error: refErr } = await supabase.from('referrals').insert([
+          {
+            referrer_id: referrer.id,
+            referred_client_id: newClientId,
+            pass_name: 'Darmowy trening próbny',
+            pass_price: 0.00,
+            is_qualified: false,
+            status: 'oczekuje_na_pierwszy_karnet'
+          }
+        ]);
+        if (refErr) console.error('Błąd zapisu polecenia:', refErr.message);
+      }
 
       try {
         const pushTitle = 'Nowy klubowicz zarejestrowany!';
