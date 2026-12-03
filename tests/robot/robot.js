@@ -986,6 +986,31 @@ async function flowHyrox(browser, shotsDir) {
   record('gość', 'zabezpieczenie', 'HYROX: Garmin – serwer wymaga logowania', anon.status() === 401, { note: `status ${anon.status()}` });
   const cron = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin/pobierz`, { data: { klient_id: kid }, headers: { 'x-automaty-token': 'zly-klucz' } });
   record('gość', 'zabezpieczenie', 'HYROX: Garmin – harmonogram wymaga klucza', cron.status() === 401, { note: `status ${cron.status()}` });
+  // Fitatu: formularz u zawodnika (zgoda wymagana), serwer wymaga logowania, przepustki tylko dla serwera
+  let okFitatuForm = false;
+  try {
+    okFitatuForm = await pageK.locator('[data-testid=hyrox-fitatu-formularz]').isVisible().catch(() => false);
+    okFitatuForm = okFitatuForm && await pageK.locator('[data-testid=hyrox-fitatu-polacz]').isDisabled();
+  } catch (e) { /* niżej */ }
+  record('klubowicz', 'czynność', 'HYROX: formularz Fitatu (zgoda wymagana)', okFitatuForm, { note: '' });
+  const fitAnon = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/fitatu`, { data: { akcja: 'pobierz', klient_id: kid } });
+  record('gość', 'zabezpieczenie', 'HYROX: Fitatu – serwer wymaga logowania', fitAnon.status() === 401, { note: `status ${fitAnon.status()}` });
+  // pozostałe sprawdzenia wymagają klucza serwera (lokalnie zwykle go brak)
+  const stanSerweraF = await (await (await lokalnie()).get(`${BASE_URL}/api/status-serwera`)).json().catch(() => ({}));
+  if (stanSerweraF.klucz_serwera === 'dziala' && anna) {
+    const fitObcy = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/fitatu`, { data: { akcja: 'pobierz', klient_id: anna.id }, headers: { Authorization: `Bearer ${tokK}` } });
+    record('klubowicz', 'zabezpieczenie', 'HYROX: Fitatu – nie połączy cudzego konta', fitObcy.status() === 403, { note: `status ${fitObcy.status()}` });
+  }
+  if (stanSerweraF.klucz_serwera === 'dziala') {
+  const fitZle = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/fitatu`, { data: { akcja: 'polacz', klient_id: kid, email: 'robot@example.com', haslo: 'zle-haslo', zgoda: true }, headers: { Authorization: `Bearer ${tokK}` } });
+  const fitZleJ = await fitZle.json().catch(() => ({}));
+  const [fitStan] = [await rest('rpc/hyrox_fitatu_status', 'post', { p_klient_id: kid }, tokK)];
+  record('klubowicz', 'czynność', 'HYROX: Fitatu – błędne logowanie daje czytelny komunikat, bez zapisu', fitZleJ.ok === false && !!fitZleJ.blad && fitStan && fitStan.polaczono === false && !('tokeny' in fitStan), { note: `status ${fitZle.status()} ${String(fitZleJ.blad || '').slice(0, 80)}` });
+  }
+  for (const [kto, tok] of [['admin', tokA], ['klubowicz', tokK], ['gość', undefined]]) {
+    const r = await rest('hyrox_fitatu?select=klient_id,tokeny&limit=5', 'get', undefined, tok);
+    record(kto, 'zabezpieczenie', 'HYROX: przepustki Fitatu tylko dla serwera', Array.isArray(r) ? r.length === 0 : true, { note: Array.isArray(r) ? `${r.length}` : '' });
+  }
   // łącznik dla trenera AI: panel w oknie zawodnika, zły klucz odrzucony, tabela kluczy niedostępna z aplikacji
   const panelLacznika = await pageK.locator('[data-testid=hyrox-lacznik]').count();
   record('klubowicz', 'zabezpieczenie', 'HYROX: łącznik AI niewidoczny dla klubowicza', panelLacznika === 0, { note: `paneli ${panelLacznika}` });

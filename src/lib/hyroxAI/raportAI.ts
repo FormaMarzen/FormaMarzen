@@ -70,6 +70,14 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     linie.push(`| ${w.nazwa} | ${formatWartosci(w, srD[w.klucz] ?? null)} | ${formatWartosci(w, srT[w.klucz] ?? null)} | ${formatWartosci(w, srM[w.klucz] ?? null)} | ${pod} |`);
   }
   if (ost?.dane?.hrv_status) linie.push(`Status HRV (ostatni dzień): ${ost.dane.hrv_status}${ost.dane.hrv_baseline_low != null ? ` • norma HRV (baseline): ${n(ost.dane.hrv_baseline_low)}–${n(ost.dane.hrv_baseline_high)} ms` : ''}${ost.dane.hrv_weekly_avg != null ? ` • średnia HRV 7 dni (Garmin): ${n(ost.dane.hrv_weekly_avg)} ms` : ''}.`);
+  // jedzenie z Fitatu: średnia tygodnia (nd–sb) i 30 dni – tylko dni z wpisami
+  const zJedzeniem = (okres: { od: string; do: string }) => wOkresie(wszystkie, okres).filter(d => typeof d.dane?.fitatu_kcal === 'number' && d.dane.fitatu_kcal > 0);
+  const srJ = (lista: DzienHyrox[], k: string) => (lista.length ? lista.reduce((a, d) => a + Number(d.dane[k] || 0), 0) / lista.length : null);
+  const jT = zJedzeniem(tydz), jM = zJedzeniem(mies);
+  if (jT.length || jM.length) {
+    const opis = (l: DzienHyrox[]) => (l.length ? `${n(srJ(l, 'fitatu_kcal'))} kcal, B ${n(srJ(l, 'fitatu_bialko_g'))} g / W ${n(srJ(l, 'fitatu_wegle_g'))} g / T ${n(srJ(l, 'fitatu_tluszcz_g'))} g (dni z wpisami: ${l.length})` : 'brak wpisów');
+    linie.push(`Jedzenie (Fitatu) – średnia tygodnia: ${opis(jT)}; średnia 30 dni: ${opis(jM)}.`);
+  }
   // ostatni dzień, w którym zegarek podał status wytrenowania
   const zeStatusem = [...zDanymi].reverse().find(d => d.dane?.training_status);
   if (zeStatusem) {
@@ -88,14 +96,18 @@ export async function raportDlaAI(klientId: number): Promise<string> {
   linie.push(`Strefy tętna – tydzień: ${strefy(st)}; 30 dni: ${strefy(sm)}; 6 tygodni: ${strefy(s6)}.`);
 
   linie.push('', '## 3. Dzień po dniu (30 dni)',
-    'Kolumny: HRV (ms, noc) • Śr. HRV 7d i norma (baseline) • Status HRV • Sen • Wynik snu • RHR • BB max • Gotowość • Stres • Acute/Chronic load • ACWR • Status wytrenowania • Oddech w nocy śr/min (/min) • SpO2 w nocy śr/min (%) • kcal spożyte (B/W/T g – jeśli posiłki są w Garmin Connect) • DOMS • RPE',
+    'Kolumny: HRV (ms, noc) • Śr. HRV 7d i norma (baseline) • Status HRV • Sen • Wynik snu • RHR • BB max • Gotowość • Stres • Acute/Chronic load • ACWR • Status wytrenowania • Oddech w nocy śr/min (/min) • SpO2 w nocy śr/min (%) • kcal spożyte (B/W/T g – z Fitatu, oznaczone „F”, albo z Garmin Connect) • DOMS • RPE',
     '| Data | HRV | HRV 7d (norma) | Status HRV | Sen | Wynik snu | RHR | BB max | Gotowość | Stres | Acute/Chronic | ACWR | Status wytrenowania | Oddech | SpO2 | kcal spożyte (B/W/T) | DOMS | RPE |',
     '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
   for (const d of wOkresie(wszystkie, { od, do: dzis })) {
     const x = d.dane || {};
     const norma = x.hrv_baseline_low != null ? ` (${n(x.hrv_baseline_low)}–${n(x.hrv_baseline_high)})` : '';
-    const makro = x.consumed_protein_g != null || x.consumed_carbs_g != null || x.consumed_fat_g != null ? ` (${n(x.consumed_protein_g)}/${n(x.consumed_carbs_g)}/${n(x.consumed_fat_g)})` : '';
-    linie.push(`| ${d.data} | ${n(x.hrv_last_night_avg)} | ${n(x.hrv_weekly_avg)}${norma} | ${x.hrv_status ?? '–'} | ${x.sleep_total_sec ? formatGodzMin(x.sleep_total_sec) : '–'} | ${n(x.sleep_score)} | ${n(x.resting_hr)} | ${n(x.body_battery_high)} | ${n(x.training_readiness)} | ${n(x.stress_avg)} | ${para(x.acute_load, x.chronic_load)} | ${n(x.acwr, 2)} | ${x.training_status ? statusPL(x.training_status) : '–'} | ${para(x.resp_sleep_avg, x.resp_sleep_min, 1)} | ${para(x.spo2_avg, x.spo2_min)} | ${x.consumed_kcal != null ? `${n(x.consumed_kcal)}${makro}` : '–'} | ${n(x.doms)} | ${n(x.rpe)} |`);
+    // jedzenie: najpierw Fitatu (dziennik posiłków), inaczej Garmin Connect
+    const zFitatu = x.fitatu_kcal != null;
+    const kcalJ = zFitatu ? x.fitatu_kcal : x.consumed_kcal;
+    const [bJ, wJ, tJ] = zFitatu ? [x.fitatu_bialko_g, x.fitatu_wegle_g, x.fitatu_tluszcz_g] : [x.consumed_protein_g, x.consumed_carbs_g, x.consumed_fat_g];
+    const makro = bJ != null || wJ != null || tJ != null ? ` (${n(bJ)}/${n(wJ)}/${n(tJ)})` : '';
+    linie.push(`| ${d.data} | ${n(x.hrv_last_night_avg)} | ${n(x.hrv_weekly_avg)}${norma} | ${x.hrv_status ?? '–'} | ${x.sleep_total_sec ? formatGodzMin(x.sleep_total_sec) : '–'} | ${n(x.sleep_score)} | ${n(x.resting_hr)} | ${n(x.body_battery_high)} | ${n(x.training_readiness)} | ${n(x.stress_avg)} | ${para(x.acute_load, x.chronic_load)} | ${n(x.acwr, 2)} | ${x.training_status ? statusPL(x.training_status) : '–'} | ${para(x.resp_sleep_avg, x.resp_sleep_min, 1)} | ${para(x.spo2_avg, x.spo2_min)} | ${kcalJ != null ? `${n(kcalJ)}${makro}${zFitatu ? ' F' : ''}` : '–'} | ${n(x.doms)} | ${n(x.rpe)} |`);
   }
 
   linie.push('', '## 4. Aktywności – ostatnie 14 dni (✱ = ostatni tydzień)',

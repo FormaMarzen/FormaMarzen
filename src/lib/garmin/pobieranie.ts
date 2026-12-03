@@ -3,6 +3,7 @@
 // Logika odczytu pól jak w Hybrid Coach; zapis do: hyrox_dane_dzienne, hyrox_aktywnosci, hyrox_profil.
 import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
+import { pobierzFitatu } from '@/lib/fitatu/pobieranie';
 import { zaszyfruj, odszyfruj } from './szyfrowanie';
 import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
 import { strefyZegarka, graniceDlaTypu, strefyZSerii, strefyZOkrazen, podpisProgow, type Progi } from './strefy';
@@ -537,6 +538,11 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     await db.from('hyrox_garmin').update({
       ostatnie_pobranie_at: new Date().toISOString(), ostatni_blad: null, zaladowano_od: zaladowanoOd,
     }).eq('klient_id', klientId);
+    // dziennik posiłków z Fitatu (gdy połączony) – przy okazji pobrania z Garmina; błąd Fitatu nie psuje pobrania z Garmina
+    if (zostaloCzasu(45)) {
+      const { data: fit } = await db.from('hyrox_fitatu').select('klient_id').eq('klient_id', klientId).maybeSingle();
+      if (fit) await pobierzFitatu(klientId, { limitMs: Math.max(3000, 50000 - (Date.now() - start)) }).catch(() => null);
+    }
     return { dni: wiersze.length, aktywnosci: aktywnosci.length, zakres: `${minDzien} – ${dzis}`, pierwszePobranieZakonczone: zaladowanoOd <= najstarszy };
   } catch (e: any) {
     const opis = String(e?.message || e).slice(0, 300);
