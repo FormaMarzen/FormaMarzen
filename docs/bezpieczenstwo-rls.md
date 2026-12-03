@@ -153,6 +153,14 @@ przepisy i oceny (`baza_przepisow`, `oceny_przepisow`), powiadomienia (`powiadom
 rabaty i polecenia (`kody_rabatowe*`, `referrals`), grafik (`nadpisania_zajec`, `automatyczne_zapisy`),
 na końcu `klienci`, `zapisy_zajec`, `transakcje`, `autopay_transakcje`.
 
+**03.12.2026 – zakładki schowane:** „Wyniki klubowiczów / Moje wyniki” i „Wyzwania i Odznaki” (`src/lib/funkcjeKlubu.ts`);
+naliczanie odznak wyłączone (wyzwalacze `trg_auto_pierwszy_krok`, `trg_sprawdz_odznaki_zapisy`, `trg_sprawdz_odznaki_wyzwanie`).
+
+**03.12.2026 – RLS punkt D, grupa 2:** `baza_przepisow` – odczyt wszyscy, dodanie tylko jako autor (własny e-mail),
+zmiana autor albo administrator, usunięcie administrator; „Zgłoś błąd” przez funkcję `zglos_blad_przepisu(id)` (każdy zalogowany).
+`oceny_przepisow` – odczyt wszyscy, dodanie / zmiana tylko własnej oceny, usunięcie administrator.
+Robot: `ONLY_API=1` – szybki przebieg samych sprawdzeń bazy (bez przeglądarki).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

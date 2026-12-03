@@ -893,7 +893,12 @@ export default function BazaWiedzyPage() {
   };
 
   const handleZglosBlad = async (id: number) => {
-    const { error } = await supabase.from("baza_przepisow").update({ do_weryfikacji: true }).eq("id", id);
+    // Zgłoszenie błędu może wysłać każdy zalogowany – przez funkcję w bazie, bo cudzego przepisu nie wolno zmieniać.
+    let { error } = await supabase.rpc("zglos_blad_przepisu", { p_id: id });
+    if (error?.code === "PGRST202") {
+      // funkcji jeszcze nie ma w bazie (chwila między wdrożeniem aplikacji a zmianą w bazie) – dawny sposób
+      ({ error } = await supabase.from("baza_przepisow").update({ do_weryfikacji: true }).eq("id", id));
+    }
 
     if (!error) {
       alert("Zgłoszono błąd w przepisie. Otrzymał on status 'Do weryfikacji' i został przeniesiony na górę listy.");
