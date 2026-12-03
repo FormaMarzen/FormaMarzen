@@ -8,6 +8,7 @@
 --          e-mail tylko kont administratora i trenerów (potrzebny do czatu z obsługą i przypomnień dla trenera);
 --   trener dodatkowo widzi to, co pokazuje lista uczestników zajęć: karnety, portfel, blokada zapisów.
 -- Tabela klienci zostaje na razie bez zmian (ochrona profili – krok D).
+-- Baza wiedzy: podpisy autorów przepisów – funkcja klienci_autorzy_przepisow().
 -- Cofnięcie: supabase/rollback/20261203220000_klienci_a_lista_publiczna.sql
 
 create or replace function public.klienci_urodziny_bez_roku(p text)
@@ -67,3 +68,20 @@ as $$
 $$;
 revoke all on function public.klienci_lista(bigint[]) from public, anon;
 grant execute on function public.klienci_lista(bigint[]) to authenticated;
+
+-- Baza wiedzy: imię i nazwisko autorów przepisów (przepis ma e-mail autora) – bez e-maili pozostałych klubowiczów.
+create or replace function public.klienci_autorzy_przepisow()
+returns table (mail text, id bigint, imie text, nazwisko text)
+language sql
+stable
+security definer
+set search_path to ''
+as $$
+  select lower(trim(k."E-mail")), k.id, k."Imię", k."Nazwisko"
+    from public.klienci k
+   where auth.uid() is not null
+     and lower(trim(coalesce(k."E-mail", ''))) in (
+           select lower(trim(p.autor_email)) from public.baza_przepisow p where coalesce(p.autor_email, '') <> '');
+$$;
+revoke all on function public.klienci_autorzy_przepisow() from public, anon;
+grant execute on function public.klienci_autorzy_przepisow() to authenticated;

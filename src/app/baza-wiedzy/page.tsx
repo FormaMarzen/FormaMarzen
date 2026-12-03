@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { supabase } from "../raporty/klienci/supabase";
 import { authFetch } from '@/lib/authFetch';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 interface Suplement {
   id: number;
@@ -221,11 +222,14 @@ export default function BazaWiedzyPage() {
         ocenyRes,
         sugRes,
       ] = await Promise.all([
-        supabase
-          .from("klienci")
-          .select('id, "Imię", "Nazwisko", "E-mail"') // PRYWATNOŚĆ: tylko imiona do podpisów autorów
-          .order("id", { ascending: false })
-          .limit(3000),
+        // PRYWATNOŚĆ: tylko imiona (e-mail innych osób – tylko autorów przepisów, funkcja klienci_autorzy_przepisow)
+        pobierzListeKlientow(supabase as any).then(async (lista) => lista
+          ? { data: lista }
+          : await supabase
+              .from("klienci")
+              .select('id, "Imię", "Nazwisko", "E-mail"')
+              .order("id", { ascending: false })
+              .limit(3000)),
         supabase
           .from("suplementy")
           .select("*")
@@ -294,6 +298,17 @@ export default function BazaWiedzyPage() {
               currentFullName = full;
             }
           }
+        });
+      }
+
+      // podpisy autorów przepisów (imię i nazwisko po e-mailu z przepisu)
+      const { data: autorzy } = await supabase.rpc("klienci_autorzy_przepisow");
+      if (Array.isArray(autorzy)) {
+        autorzy.forEach((a: any) => {
+          const full = `${a.imie || ""} ${a.nazwisko || ""}`.trim();
+          const mail = String(a.mail || "").toLowerCase().trim();
+          if (mail && full && !newKlienciMap[mail]) newKlienciMap[mail] = full;
+          if (mail && a.id != null && newKlienciIdMap[mail] === undefined) newKlienciIdMap[mail] = Number(a.id);
         });
       }
 
