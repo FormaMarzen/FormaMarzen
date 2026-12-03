@@ -1878,6 +1878,9 @@ async function flowKlienciListaDb() {
   }
   const g = await rest('rpc/klienci_lista', 'post', {});
   record('gość', 'zabezpieczenie', 'klienci: gość nie pobiera listy klubowiczów', !(Array.isArray(g) && g.length), { note: Array.isArray(g) ? `${g.length} osób` : '' });
+  const autorzy = await rest('rpc/klienci_autorzy_przepisow', 'post', {}, tokK);
+  const maileAutorow = new Set(((await rest('baza_przepisow?select=autor_email', 'get', undefined, tokK)) || []).map(p => String(p.autor_email || '').toLowerCase().trim()).filter(Boolean));
+  record('klubowicz', 'zabezpieczenie', 'klienci: Baza wiedzy – e-maile tylko autorów przepisów', Array.isArray(autorzy) && autorzy.every(a => maileAutorow.has(a.mail)), { note: Array.isArray(autorzy) ? `${autorzy.length} autorów` : JSON.stringify(autorzy).slice(0, 80) });
   const wybrani = await rest('rpc/klienci_lista', 'post', { p_ids: [kid] }, tokK);
   record('klubowicz', 'czynność', 'klienci: lista wybranych osób (uczestnicy wyzwania)', Array.isArray(wybrani) && wybrani.length === 1);
 }
