@@ -839,7 +839,7 @@ async function flowRedukcjaUI(browser, shotsDir) {
     const tabela = page.locator('table').filter({ hasText: 'Punkty Procentowe' });
     await tabela.getByText('10 pkt').waitFor({ timeout: 20000 }).catch(() => {});
     const tekst = await tabela.innerText().catch(() => '');
-    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_redukcja_ranking.png'), fullPage: false });
+    await tabela.screenshot({ path: path.join(shotsDir, 'klubowicz_redukcja_ranking.png') }).catch(() => {});
     const ok = tekst.includes('10 pkt') && tekst.includes('5 pkt') && tekst.includes('Ukryte') && !tekst.includes('90 ➔ 81');
     record('klubowicz', 'czynność', 'redukcja (ekran): ranking z punktami osoby z ukrytymi pomiarami', ok, { note: ok ? '' : tekst.replace(/\s+/g, ' ').slice(0, 200) });
   } catch (e) {
