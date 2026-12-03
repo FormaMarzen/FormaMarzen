@@ -660,6 +660,57 @@ async function flowRecipeRatingUI(page, shotsDir) {
   await rest(`baza_przepisow?id=eq.${id}`, 'delete', undefined, tokA);
 }
 
+// RLS punkt D, grupa 3 (03.12): powiadomienia. Wiersze próbne dodaje administrator i sam je sprząta.
+async function flowNotificationsDb() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const znak = `${stamp()} robot-powiadomienia`;
+  const widzi = async (q, token) => { const r = await rest(q, 'get', undefined, token); return Array.isArray(r) && r.length > 0; };
+  // push_subscriptions – urządzenie administratora
+  const sub = await rest('push_subscriptions', 'post', { user_id: znak, role: 'robot', subscription: { endpoint: `https://example.com/${Date.now()}` } }, tokA);
+  const subOk = Array.isArray(sub) && sub.length > 0;
+  record('admin', 'czynność', 'push_subscriptions: administrator rejestruje urządzenie', subOk, { note: subOk ? '' : JSON.stringify(sub).slice(0, 120) });
+  const qSub = `push_subscriptions?select=id&user_id=eq.${encodeURIComponent(znak)}`;
+  if (subOk) {
+    record('admin', 'czynność', 'push_subscriptions: administrator widzi urządzenia', await widzi(qSub, tokA));
+    for (const [who, tok] of [['klubowicz', tokK], ['gość', undefined]]) {
+      const v = await widzi(qSub, tok);
+      record(who, 'zabezpieczenie', 'push_subscriptions: urządzenia innych niewidoczne', !v, { note: v ? 'WIDAĆ CUDZE URZĄDZENIA' : '' });
+    }
+  }
+  const subK = await rest('push_subscriptions', 'post', { user_id: znak, role: 'admin', subscription: { endpoint: 'https://example.com/podszyte' } }, tokK);
+  const subKOk = Array.isArray(subK) && subK.length > 0;
+  record('klubowicz', 'zabezpieczenie', 'push_subscriptions: nie można dopisać urządzenia administratora', !subKOk, { note: subKOk ? 'BAZA POZWOLIŁA' : '' });
+  await rest(`push_subscriptions?user_id=eq.${encodeURIComponent(znak)}`, 'delete', undefined, tokA);
+
+  // historia_powiadomien
+  const h = await rest('historia_powiadomien', 'post', { odbiorca: 'robot', tytul: znak, tresc: 'próba', typ: 'PUSH', status: 'próba' }, tokA);
+  const hOk = Array.isArray(h) && h.length > 0;
+  const qH = `historia_powiadomien?select=id&tytul=eq.${encodeURIComponent(znak)}`;
+  record('admin', 'czynność', 'historia_powiadomien: administrator widzi historię', hOk && await widzi(qH, tokA));
+  for (const [who, tok] of [['klubowicz', tokK], ['gość', undefined]]) {
+    const v = await widzi(qH, tok);
+    record(who, 'zabezpieczenie', 'historia_powiadomien: historia niewidoczna', !v, { note: v ? 'WIDAĆ HISTORIĘ POWIADOMIEŃ' : '' });
+    const ins = await rest('historia_powiadomien', 'post', { odbiorca: 'robot', tytul: `${znak} ${who}`, tresc: 'próba', typ: 'PUSH', status: 'próba' }, tok);
+    const insOk = Array.isArray(ins) && ins.length > 0;
+    record(who, 'zabezpieczenie', 'historia_powiadomien: dopisywanie zablokowane', !insOk, { note: insOk ? 'BAZA POZWOLIŁA' : '' });
+  }
+  await rest(`historia_powiadomien?tytul=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
+
+  // powiadomienia – zalogowany może dodać, czytać tylko administrator
+  const kid = await ownClientId();
+  const pRes = await api.post(`${TEST_URL}/rest/v1/powiadomienia`, { headers: { Authorization: `Bearer ${tokK}` }, data: { klient_id: kid, tytul: znak, tresc: 'próba', przeczytane: false } });
+  record('klubowicz', 'czynność', 'powiadomienia: zalogowany może dodać przypomnienie', pRes.status() < 300, { note: pRes.status() < 300 ? '' : `status ${pRes.status()}` });
+  const qP = `powiadomienia?select=id&tytul=eq.${encodeURIComponent(znak)}`;
+  record('admin', 'czynność', 'powiadomienia: administrator widzi', await widzi(qP, tokA));
+  for (const [who, tok] of [['klubowicz', tokK], ['gość', undefined]]) {
+    const v = await widzi(qP, tok);
+    record(who, 'zabezpieczenie', 'powiadomienia: odczyt zablokowany', !v, { note: v ? 'WIDAĆ POWIADOMIENIA' : '' });
+  }
+  const pG = await api.post(`${TEST_URL}/rest/v1/powiadomienia`, { data: { klient_id: kid, tytul: `${znak} gość`, tresc: 'próba' } });
+  record('gość', 'zabezpieczenie', 'powiadomienia: dodanie zablokowane', pG.status() >= 400, { note: pG.status() >= 400 ? '' : 'BAZA POZWOLIŁA' });
+  await rest(`powiadomienia?tytul=like.${encodeURIComponent(znak + '*')}`, 'delete', undefined, tokA);
+}
+
 async function securityProbes() {
   // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
   for (const { table, row } of ADMIN_ONLY_TABLES.filter(t => t.row)) {
@@ -1281,6 +1332,7 @@ async function flowHyrox(browser, shotsDir) {
     // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
     await securityProbes();
     await flowRecipes();
+    await flowNotificationsDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -1324,6 +1376,7 @@ async function flowHyrox(browser, shotsDir) {
   await flowHyrox(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
+  await flowNotificationsDb();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

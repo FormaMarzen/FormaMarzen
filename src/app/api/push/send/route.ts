@@ -128,10 +128,23 @@ export async function POST(request: Request) {
         .select('*')
         .or('role.eq.admin,user_id.eq.maciejklaput@gmail.com');
 
+      const przedAdminami = targetsToSend.length;
       if (adminSubs && adminSubs.length > 0) {
         for (const row of adminSubs) {
           addTargetDevice(row.subscription || row, 'Administrator', null);
         }
+      }
+      // brak urządzeń administratora – zostawiamy ślad w historii powiadomień (jak dawniej robiły strony rejestracji)
+      if (targetsToSend.length === przedAdminami) {
+        logEntries.push({
+          odbiorca: 'Administratorzy (0 urządz.)',
+          odbiorca_id: null,
+          tytul: tytulPowiadomienia,
+          tresc: trescPowiadomienia,
+          typ: typPowiadomienia,
+          status: 'Brak aktywnych urządzeń',
+          created_at: new Date().toISOString(),
+        });
       }
 
       // B. (Usunięte) Wyszukiwanie administratorów w tabeli klienci.

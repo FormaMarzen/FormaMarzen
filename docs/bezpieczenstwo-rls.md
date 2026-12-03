@@ -161,6 +161,11 @@ zmiana autor albo administrator, usunięcie administrator; „Zgłoś błąd” 
 `oceny_przepisow` – odczyt wszyscy, dodanie / zmiana tylko własnej oceny, usunięcie administrator.
 Robot: `ONLY_API=1` – szybki przebieg samych sprawdzeń bazy (bez przeglądarki).
 
+**03.12.2026 – RLS punkt D, grupa 3:** `push_subscriptions` (urządzenia administratora) i `historia_powiadomien` – tylko
+administrator i serwer; `powiadomienia` – zalogowany może dodać, czyta tylko administrator. Strony rejestracji i czat nie
+czytają już urządzeń administratorów – wysyłają `sendToAdmins`, a serwer (`/api/push/send`, klucz service role) sam je wyszukuje
+i zapisuje historię (`src/lib/powiadomAdministratorow.ts`).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

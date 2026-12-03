@@ -884,7 +884,8 @@ export default function ClubChat() {
       });
       const finalSubscriptions = Array.from(uniqueSubsMap.values());
 
-      if (finalSubscriptions.length === 0) return;
+      // Do administratora: serwer sam dołącza urządzenia administratorów (tabela push_subscriptions jest dostępna tylko dla serwera)
+      if (finalSubscriptions.length === 0 && !isTargetAdmin) return;
 
       const previewText = messageText.length > 80 ? `${messageText.slice(0, 77)}...` : messageText;
       const targetUrl = customUrl || (senderId ? `/?chat_user=${senderId}` : "/");
@@ -893,6 +894,7 @@ export default function ClubChat() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isTargetAdmin ? { sendToAdmins: true } : {}),
           subscriptions: finalSubscriptions,
           payload: {
             title: `Wiadomość od: ${senderName}`,

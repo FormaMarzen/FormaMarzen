@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { supabase } from '../raporty/klienci/supabase';
-import { authFetch } from '@/lib/authFetch';
+import { powiadomAdministratorow } from '@/lib/powiadomAdministratorow';
 
 interface RegulationItem {
   id: string;
@@ -93,48 +93,7 @@ export default function GeneralRegistrationPage() {
   };
 
   const sendPushToAdmins = async (title: string, body: string, url: string = '/raporty/klienci') => {
-    try {
-      const { data: adminSubs } = await supabase
-        .from('push_subscriptions')
-        .select('subscription')
-        .eq('role', 'admin');
-
-      const subscriptions = (adminSubs || [])
-        .map(s => {
-          if (!s.subscription) return null;
-          try {
-            return typeof s.subscription === 'string' ? JSON.parse(s.subscription) : s.subscription;
-          } catch (e) {
-            return null;
-          }
-        })
-        .filter(Boolean);
-
-      if (subscriptions.length > 0) {
-        authFetch('/api/push/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sendToAdmins: true,
-            subscriptions,
-            payload: { title, body, url }
-          })
-        }).catch(e => console.error('Błąd fetch /api/push/send:', e));
-      }
-
-      await supabase.from('historia_powiadomien').insert([
-        {
-          odbiorca: `Administratorzy (${subscriptions.length} urządz.)`,
-          odbiorca_id: null,
-          tytul: title,
-          tresc: body,
-          typ: 'PUSH',
-          status: subscriptions.length > 0 ? 'Wysłano' : 'Brak aktywnych urządzeń'
-        }
-      ]);
-    } catch (pushErr) {
-      console.error('Błąd podczas wysyłania powiadomienia push do administratora:', pushErr);
-    }
+    powiadomAdministratorow(title, body, url);
   };
 
   const handleRegisterAndLogin = async (e: React.FormEvent) => {
