@@ -8,6 +8,7 @@ import "./globals.css";
 import AuthGuard from "../components/AuthGuard";
 import { supabase } from "./raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from "@/lib/admin";
+import { ZAKLADKA_WYNIKI, ZAKLADKA_WYZWANIA } from "@/lib/funkcjeKlubu";
 import ClubChat from "../components/ClubChat";
 
 function urlBase64ToUint8Array(base64String: string) {
@@ -1048,11 +1049,15 @@ export default function RootLayout({
     }
   ];
 
-  const activeMenuSections = appRole === 'admin' 
+  // Zakładki schowane włącznikami w src/lib/funkcjeKlubu.ts
+  const zakladkaWidoczna = (href: string) =>
+    (href !== '/moje-wyniki' || ZAKLADKA_WYNIKI) && (href !== '/wyzwania' || ZAKLADKA_WYZWANIA);
+  const activeMenuSections = (appRole === 'admin' 
     ? adminMenuSections 
     : appRole === 'trener' 
       ? trenerMenuSections 
-      : klientMenuSections;
+      : klientMenuSections
+  ).map(sekcja => ({ ...sekcja, items: sekcja.items.filter(item => zakladkaWidoczna(item.href)) }));
 
   const hasAnyBadgeInMenu = useMemo(() => {
     return (
@@ -1267,7 +1272,9 @@ export default function RootLayout({
       setHasUnreadOdziez(unreadOdziez);
 
       let unreadWyzwania = false;
-      if (role === 'admin') {
+      if (!ZAKLADKA_WYZWANIA) {
+        // zakładka schowana – nie sprawdzamy wyzwań
+      } else if (role === 'admin') {
         const { data: adminChallenges } = await supabase
           .from('klub_wyzwania')
           .select('id')
