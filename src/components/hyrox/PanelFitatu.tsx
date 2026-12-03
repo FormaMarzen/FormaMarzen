@@ -38,7 +38,20 @@ export default function PanelFitatu({ supabase, klientId, dni, onPobrano }: {
     return () => { anulowano = true; };
   }, [supabase, klientId, licznik]);
 
-  const ostatnie = useMemo(() => [...dni].filter(d => typeof d.dane?.fitatu_kcal === 'number').sort((a, b) => b.data.localeCompare(a.data)).slice(0, 7), [dni]);
+  // 7 ostatnich dni z posiłkami widoczne od razu, starsze – rozwijana lista
+  const zPosilkami = useMemo(() => [...dni].filter(d => typeof d.dane?.fitatu_kcal === 'number').sort((a, b) => b.data.localeCompare(a.data)), [dni]);
+  const ostatnie = zPosilkami.slice(0, 7);
+  const starsze = zPosilkami.slice(7);
+  const [pokazStarsze, setPokazStarsze] = useState(false);
+  const wiersz = (d: DzienHyrox) => (
+    <tr key={d.data}>
+      <td className="py-1 pr-3 font-mono">{d.data}</td>
+      <td className="py-1 pr-3 font-bold">{n(d.dane.fitatu_kcal)}</td>
+      <td className="py-1 pr-3">{n(d.dane.fitatu_bialko_g)}</td>
+      <td className="py-1 pr-3">{n(d.dane.fitatu_wegle_g)}</td>
+      <td className="py-1 pr-3">{n(d.dane.fitatu_tluszcz_g)}</td>
+    </tr>
+  );
 
   const wyslij = async (cialo: Record<string, unknown>, opisPracy: string) => {
     setPraca(opisPracy);
@@ -114,17 +127,16 @@ export default function PanelFitatu({ supabase, klientId, dni, onPobrano }: {
               <table className="w-full min-w-[420px]" data-testid="hyrox-fitatu-dni">
                 <thead><tr className="text-[10px] uppercase tracking-wider text-slate-500 text-left"><th className="py-1 pr-3">Dzień</th><th className="py-1 pr-3">kcal</th><th className="py-1 pr-3">Białko (g)</th><th className="py-1 pr-3">Węglowodany (g)</th><th className="py-1 pr-3">Tłuszcz (g)</th></tr></thead>
                 <tbody className="divide-y divide-slate-100">
-                  {ostatnie.map(d => (
-                    <tr key={d.data}>
-                      <td className="py-1 pr-3 font-mono">{d.data}</td>
-                      <td className="py-1 pr-3 font-bold">{n(d.dane.fitatu_kcal)}</td>
-                      <td className="py-1 pr-3">{n(d.dane.fitatu_bialko_g)}</td>
-                      <td className="py-1 pr-3">{n(d.dane.fitatu_wegle_g)}</td>
-                      <td className="py-1 pr-3">{n(d.dane.fitatu_tluszcz_g)}</td>
-                    </tr>
-                  ))}
+                  {ostatnie.map(wiersz)}
+                  {pokazStarsze && starsze.map(wiersz)}
                 </tbody>
               </table>
+              {starsze.length > 0 && (
+                <button onClick={() => setPokazStarsze(p => !p)} data-testid="hyrox-fitatu-starsze"
+                  className="mt-2 text-sky-800 font-bold underline cursor-pointer">
+                  {pokazStarsze ? 'Zwiń starsze dni' : `Starsze dni (${starsze.length}) ▾`}
+                </button>
+              )}
             </div>
           )}
         </div>
