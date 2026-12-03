@@ -520,6 +520,17 @@ const ADMIN_ONLY_TABLES = [
   { table: 'klub_redukcja_nagrody', row: () => ({ miejsce: 99, tytul: `${stamp()} próba` }) },
   { table: 'trenerzy', row: () => ({ imie_nazwisko: `${stamp()} próba`, email: 'proba.robot@example.com' }) },
   { table: 'ambassador_settings', row: null, patchCol: 'is_active' },
+  // RLS punkt D, grupa 1 (03.12)
+  { table: 'aktualne_promocje', row: () => ({ tytul: `${stamp()} próba`, data_od: '2099-01-01', status: 'nieaktywne' }) },
+  { table: 'cwiczenia_slownik', row: () => ({ nazwa: `${stamp()} próba`, kategoria: 'próba', jednostka: 'kg', typ: 'max' }) },
+];
+
+// Tabele tylko dla serwera (nieużywane przez aplikację): nikt z aplikacji nie może ich czytać ani zmieniać.
+const SERVER_ONLY_TABLES = [
+  { table: 'clothing_campaigns', row: () => ({ title: `${stamp()} próba`, price: 1 }) },
+  { table: 'produkty_spozywcze', row: () => ({ nazwa: `${stamp()} próba` }) },
+  { table: 'clothing_orders', row: null },
+  { table: 'clothing_user_views', row: null },
 ];
 
 async function securityProbes() {
@@ -552,6 +563,24 @@ async function securityProbes() {
       }
     } else {
       record('trener', 'czynność', 'trenerzy: trener zmienia swój telefon', false, { skipped: true, note: 'brak wiersza trenera testowego' });
+    }
+  }
+  // tabele tylko dla serwera: administrator, klubowicz i gość – brak odczytu i zapisu
+  for (const who of ['admin', 'klubowicz', 'gość']) {
+    const token = who === 'gość' ? undefined : await tokenFor(who);
+    for (const { table, row } of SERVER_ONLY_TABLES) {
+      let blocked = true;
+      if (row) {
+        const ins = await rest(table, 'post', row(), token);
+        if (Array.isArray(ins) && ins.length > 0) {
+          blocked = false;
+          await rest(`${table}?id=eq.${ins[0].id}`, 'delete', undefined, await tokenFor('admin'));
+        }
+      }
+      const odczyt = await rest(`${table}?select=*&limit=1`, 'get', undefined, token);
+      // RLS bez zasad zwraca pustą listę; przed zmianą tabela pusta też zwraca [] – dlatego liczy się próba zapisu
+      if (Array.isArray(odczyt) && odczyt.length > 0) blocked = false;
+      if (row) record(who, 'zabezpieczenie', `${table}: tylko serwer (zapis zablokowany)`, blocked, { note: blocked ? '' : 'BAZA POZWOLIŁA NA ZAPIS/ODCZYT' });
     }
   }
   const tokens = { klubowicz: await tokenFor('klubowicz'), 'gość': undefined };

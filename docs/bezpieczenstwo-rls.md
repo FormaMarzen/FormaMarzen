@@ -145,6 +145,14 @@ Tabele używane przez strony **bez logowania**: `ambassador_settings`, `ambassad
 
 **02.12.2026 – zakładka HYROX (etap 1):** tabele `hyrox_zawodnicy`, `hyrox_plany`, `hyrox_samopoczucie`, `hyrox_dane_dzienne`, `hyrox_profil`, `hyrox_aktywnosci` – administrator wszystko, zawodnik tylko swoje (po nadaniu dostępu, funkcje `czy_moj_hyrox()`, `czy_moj_hyrox_plik()`), trenerzy i goście nic; prywatny magazyn plików `hyrox-plany` (folder = numer klubowicza). Klucz serwera `SUPABASE_SERVICE_ROLE_KEY` dodany w Vercelu 02.12 (sprawdzenie: `/api/status-serwera`). Etap 2: pobieranie z Garmina (zawodnicy: sobota 20:00; właściciel: codziennie 7:30 i 21:00 + ręcznie), łącznik dla trenera AI.
 
+**03.12.2026 – RLS punkt D, grupa 1:** `aktualne_promocje`, `cwiczenia_slownik` – odczyt wszyscy, zapis tylko administrator.
+Stare, puste tabele, których aplikacja nie używa (`clothing_campaigns`, `clothing_orders`, `clothing_user_views`,
+`produkty_spozywcze`) – RLS bez zasad, czyli dostęp tylko dla serwera. Kolejne grupy punktu D (po jednej na PR):
+przepisy i oceny (`baza_przepisow`, `oceny_przepisow`), powiadomienia (`powiadomienia`, `historia_powiadomien`,
+`push_subscriptions`), wyzwanie redukcji (`klub_redukcja_*`), odzież i sklep (`odziez_*`, `orders`, `order_items`),
+rabaty i polecenia (`kody_rabatowe*`, `referrals`), grafik (`nadpisania_zajec`, `automatyczne_zapisy`),
+na końcu `klienci`, `zapisy_zajec`, `transakcje`, `autopay_transakcje`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
