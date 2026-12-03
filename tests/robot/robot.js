@@ -909,6 +909,32 @@ async function flowHyrox(browser, shotsDir) {
   record('klubowicz', 'czynność', 'HYROX: przełącznik Dziś / tydzień / 30 dni', okPrzelacznik, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapamiętany okres (osobno zawodnik i administrator)', okZapamietany, { note: '' });
   record('klubowicz', 'czynność', 'HYROX: zapis DOMS i RPE', okDoms, { note: '' });
+  // sekcja DOMS/RPE: administrator wyłącza ją zawodnikowi, zawodnik jej nie widzi i sam nie włączy
+  let okWylacz = false, noteWylacz = '';
+  try {
+    const ctxA2 = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    const pageA2 = await ctxA2.newPage();
+    await login(pageA2, 'admin');
+    await pageA2.goto(BASE_URL + '/hyrox'); await waitForApp(pageA2);
+    await pageA2.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Testowy' }).first().click({ timeout: 20000 });
+    await pageA2.getByText('Zamknij legendę').click({ timeout: 3000 }).catch(() => {});
+    await pageA2.locator('[data-testid=hyrox-samopoczucie] [data-testid=hyrox-samopoczucie-przelacz]').click({ timeout: 20000 });
+    await pageA2.locator('[data-testid=hyrox-samopoczucie-wylaczone]').waitFor({ timeout: 10000 });
+    const [z1] = await rest(`hyrox_zawodnicy?select=pokaz_samopoczucie&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    await pageK.reload(); await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
+    await pageK.waitForTimeout(2500);
+    const ukryte = (await pageK.locator('[data-testid=hyrox-samopoczucie]').count()) === 0 && (await pageK.locator('[data-testid=hyrox-samopoczucie-wylaczone]').count()) === 0 && (await pageK.locator('[data-testid=hyrox-samopoczucie-przelacz]').count()) === 0;
+    await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { pokaz_samopoczucie: true }, tokK);
+    const [z2] = await rest(`hyrox_zawodnicy?select=pokaz_samopoczucie&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    await pageA2.locator('[data-testid=hyrox-samopoczucie-wylaczone] [data-testid=hyrox-samopoczucie-przelacz]').click();
+    await pageA2.locator('[data-testid=hyrox-samopoczucie]').waitFor({ timeout: 10000 });
+    const [z3] = await rest(`hyrox_zawodnicy?select=pokaz_samopoczucie&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    okWylacz = !!(z1 && z1.pokaz_samopoczucie === false && ukryte && z2 && z2.pokaz_samopoczucie === false && z3 && z3.pokaz_samopoczucie === true);
+    noteWylacz = `wyl=${z1 && z1.pokaz_samopoczucie} ukryte=${ukryte} zawodnikSamWlaczyl=${z2 && z2.pokaz_samopoczucie} wl=${z3 && z3.pokaz_samopoczucie}`;
+    await ctxA2.close();
+    await pageK.reload(); await pageK.locator('[data-testid=hyrox-okno]').waitFor({ timeout: 20000 });
+  } catch (e) { noteWylacz += ' błąd: ' + e.message.slice(0, 120); }
+  record('admin', 'czynność', 'HYROX: wyłączenie zawodnikowi sekcji DOMS/RPE (zawodnik sam nie włączy)', okWylacz, { note: okWylacz ? '' : noteWylacz });
   // Pliki od zawodnika: okienko dnia, 2 pliki
   let okPliki = false;
   try {

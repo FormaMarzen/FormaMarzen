@@ -135,6 +135,22 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const zamknijSzczegoly = useCallback(() => setSzczegolyId(null), []);
   const [sklad, setSklad] = useState<{ data: string; dane: Record<string, any> }[]>([]);
   const [tryb, setTryb] = useState<'dzis' | 'tydzien' | 'miesiac'>('dzis');
+  // sekcja DOMS/RPE: administrator może ją wyłączyć zawodnikowi (np. gdy rozmawia z trenerem AI)
+  const [pokazSamopoczucie, setPokazSamopoczucie] = useState(true);
+  useEffect(() => {
+    let anulowano = false;
+    (async () => {
+      const { data, error } = await supabase.from('hyrox_zawodnicy').select('pokaz_samopoczucie').eq('klient_id', zawodnik.id).maybeSingle();
+      if (!anulowano && !error && data && data.pokaz_samopoczucie === false) setPokazSamopoczucie(false);
+    })();
+    return () => { anulowano = true; };
+  }, [supabase, zawodnik.id]);
+  const przelaczSamopoczucie = async () => {
+    const nowa = !pokazSamopoczucie;
+    const { error } = await supabase.from('hyrox_zawodnicy').update({ pokaz_samopoczucie: nowa, updated_at: new Date().toISOString() }).eq('klient_id', zawodnik.id);
+    if (error) setKomunikat(`Nie udało się zmienić ustawienia: ${error.message}`);
+    else setPokazSamopoczucie(nowa);
+  };
 
   // zapamiętany okres: osobno wybór administratora i wybór zawodnika
   useEffect(() => {
@@ -547,9 +563,19 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {/* PLIKI I ZRZUTY OD ZAWODNIKA */}
       <PlikiZawodnika supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} />
 
-      {/* DOMS / RPE */}
+      {/* DOMS / RPE – zawodnik widzi tylko, gdy administrator nie wyłączył; administrator zawsze widzi przełącznik */}
+      {czyAdmin && !pokazSamopoczucie && (
+        <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2" data-testid="hyrox-samopoczucie-wylaczone">
+          <p className="text-xs text-slate-500"><strong className="text-sky-950">💪 DOMS i RPE dnia</strong> – sekcja wyłączona dla zawodnika (zawodnik opisuje samopoczucie trenerowi AI).</p>
+          <button onClick={przelaczSamopoczucie} data-testid="hyrox-samopoczucie-przelacz" className="bg-sky-50 border border-sky-200 text-sky-900 font-bold text-xs px-3 py-1.5 rounded-lg cursor-pointer whitespace-nowrap">Włącz zawodnikowi</button>
+        </section>
+      )}
+      {pokazSamopoczucie && (
       <section className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-samopoczucie">
-        <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">💪 DOMS i RPE dnia (wpisuje zawodnik)</h3>
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-black uppercase tracking-wider text-sky-950">💪 DOMS i RPE dnia (wpisuje zawodnik)</h3>
+          {czyAdmin && <button onClick={przelaczSamopoczucie} data-testid="hyrox-samopoczucie-przelacz" className="bg-sky-50 border border-sky-200 text-sky-900 font-bold text-[11px] px-3 py-1 rounded-lg cursor-pointer whitespace-nowrap">Wyłącz zawodnikowi</button>}
+        </div>
         <form onSubmit={zapiszSamopoczucie} className="grid grid-cols-1 md:grid-cols-5 gap-3 items-end text-xs">
           <label className="space-y-1"><span className="font-bold text-slate-600">Dzień</span>
             <input type="date" value={formData} max={dzisWarszawa()} onChange={e => setFormData(e.target.value)} className="w-full bg-sky-50/60 border border-sky-200 rounded-xl px-3 py-2" />
@@ -583,6 +609,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
           </div>
         )}
       </section>
+      )}
 
       {szczegolyId && <SzczegolyAktywnosci klientId={zawodnik.id} zrodloId={szczegolyId} onZamknij={zamknijSzczegoly} />}
       {pokazLegende && <Legenda onZamknij={() => setPokazLegende(false)} />}
