@@ -88,6 +88,12 @@ interface RedukcjaPomiar {
   visceral_level: number;
 }
 
+interface RedukcjaWynik {
+  ma_start: boolean;
+  ma_koniec: boolean;
+  punkty: number;
+}
+
 interface RedukcjaNagroda {
   id: number;
   edycja_id: number;
@@ -392,6 +398,8 @@ export default function AnalizaFormyPage() {
   const [selectedEdycjaId, setSelectedEdycjaId] = useState<number | null>(null);
   const [uczestnicyRedukcji, setUczestnicyRedukcji] = useState<RedukcjaUczestnik[]>([]);
   const [pomiaryRedukcji, setPomiaryRedukcji] = useState<RedukcjaPomiar[]>([]);
+  // Punkty i „ma start / ma finał” wszystkich uczestników – także tych, którzy ukryli pomiary.
+  const [wynikiRedukcji, setWynikiRedukcji] = useState<Record<string, RedukcjaWynik>>({});
   const [nagrodyRedukcji, setNagrodyRedukcji] = useState<RedukcjaNagroda[]>([]);
   const [isProcessingPayment, setIsProcessingPayment] = useState<boolean>(false);
   const [hasUnreadChallenge, setHasUnreadChallenge] = useState<boolean>(false);
@@ -584,10 +592,15 @@ export default function AnalizaFormyPage() {
       const paidCount = uczestnicyList.filter(u => u.oplacone).length;
 
       if (paidCount >= minRequired) {
-        await supabase
-          .from('klub_redukcja_edycje')
-          .update({ status: 'aktywne' })
-          .eq('id', edycjaId);
+        // Status zmienia baza (funkcja redukcja_aktualizuj_statusy) – klubowicz nie ma prawa
+        // zapisu do edycji. Stary sposób zostaje tylko na wypadek braku funkcji w bazie.
+        const { error: rpcErr } = await supabase.rpc('redukcja_aktualizuj_statusy');
+        if (rpcErr?.code === 'PGRST202') {
+          await supabase
+            .from('klub_redukcja_edycje')
+            .update({ status: 'aktywne' })
+            .eq('id', edycjaId);
+        }
 
         setEdycjeRedukcji(prev => prev.map(e => e.id === edycjaId ? { ...e, status: 'aktywne' } : e));
       }
@@ -599,6 +612,7 @@ export default function AnalizaFormyPage() {
     now.setHours(0, 0, 0, 0);
 
     let updatedList = [...edycje];
+    let statusyZBazy: boolean | null = null;
 
     for (let i = 0; i < updatedList.length; i++) {
       const ed = updatedList[i];
@@ -610,10 +624,17 @@ export default function AnalizaFormyPage() {
 
         if (now > graceDeadline) {
           try {
-            await supabase
-              .from('klub_redukcja_edycje')
-              .update({ status: 'zakonczone' })
-              .eq('id', ed.id);
+            // Jedno wywołanie funkcji w bazie archiwizuje wszystkie zakończone edycje.
+            if (statusyZBazy === null) {
+              const { error: rpcErr } = await supabase.rpc('redukcja_aktualizuj_statusy');
+              statusyZBazy = rpcErr?.code !== 'PGRST202';
+            }
+            if (!statusyZBazy) {
+              await supabase
+                .from('klub_redukcja_edycje')
+                .update({ status: 'zakonczone' })
+                .eq('id', ed.id);
+            }
 
             updatedList[i] = { ...ed, status: 'zakonczone' };
           } catch (err) {
@@ -931,6 +952,26 @@ export default function AnalizaFormyPage() {
     }
   };
 
+  // Wyniki z bazy (funkcja redukcja_wyniki): bez wagi i innych pomiarów, tylko punkty
+  // i informacja o pomiarze startowym/końcowym. Pusty wynik = liczymy jak dawniej z pomiarów.
+  const pobierzWynikiRedukcji = async (edycjaId: number): Promise<Record<string, RedukcjaWynik>> => {
+    try {
+      const { data, error } = await supabase.rpc('redukcja_wyniki', { p_edycja_id: edycjaId });
+      if (error || !Array.isArray(data)) return {};
+      const mapa: Record<string, RedukcjaWynik> = {};
+      (data as any[]).forEach(w => {
+        mapa[String(w.klient_id)] = {
+          ma_start: !!w.ma_start,
+          ma_koniec: !!w.ma_koniec,
+          punkty: Number(w.punkty) || 0
+        };
+      });
+      return mapa;
+    } catch {
+      return {};
+    }
+  };
+
   // POBIERANIE WYNIKÓW I OBLICZENIE TOP 3 Z OSTATNIEGO ZAKOŃCZONEGO WYZWANIA (PODIUM) Z PEŁNYMI DANYMI ZWYCIĘZCÓW
   const fetchLastFinishedPodium = async (edycje: RedukcjaEdycja[], clientsList: Klient[]) => {
     try {
@@ -945,9 +986,10 @@ export default function AnalizaFormyPage() {
 
       const lastEd = finishedEdycje[0];
 
-      const [uczestnicyRes, pomiaryRes] = await Promise.all([
+      const [uczestnicyRes, pomiaryRes, wynikiPodium] = await Promise.all([
         supabase.from('klub_redukcja_uczestnicy').select('*').eq('edycja_id', lastEd.id),
-        supabase.from('klub_redukcja_pomiary').select('*').eq('edycja_id', lastEd.id)
+        supabase.from('klub_redukcja_pomiary').select('*').eq('edycja_id', lastEd.id),
+        pobierzWynikiRedukcji(lastEd.id)
       ]);
 
       const parts = (uczestnicyRes.data || []) as RedukcjaUczestnik[];
@@ -1016,6 +1058,13 @@ export default function AnalizaFormyPage() {
           totalPkt = parseFloat((pktWaga + pktFat + pktMuscle + pktVisceral).toFixed(2)) || totalPkt;
         }
 
+        // Pomiary osób, które je ukryły, nie przychodzą z bazy – wtedy punkty z funkcji redukcja_wyniki.
+        const wynikZBazy = wynikiPodium[String(u.klient_id)];
+        const hasBothPodium = !!(sP && kP) || !!(wynikZBazy && wynikZBazy.ma_start && wynikZBazy.ma_koniec);
+        if (!(sP && kP) && wynikZBazy) {
+          totalPkt = wynikZBazy.punkty;
+        }
+
         const firstName = kObj?.Imię || (kObj as any)?.imie || '';
         const lastName = kObj?.Nazwisko || (kObj as any)?.nazwisko || '';
         const fullName = `${firstName} ${lastName}`.trim();
@@ -1031,7 +1080,7 @@ export default function AnalizaFormyPage() {
           deltaWagaKg,
           deltaFatProc,
           brakPomiaru: !!u.brak_pomiaru_koncowego,
-          hasBoth: !!(sP && kP)
+          hasBoth: hasBothPodium
         };
       })
       .filter(p => !p.brakPomiaru && p.hasBoth)
@@ -1050,11 +1099,13 @@ export default function AnalizaFormyPage() {
 
   const loadEdycjaDetails = async (edycjaId: number, optionalEdycjeList?: RedukcjaEdycja[]) => {
     try {
-      const [uczestnicyRes, pomiaryRes, nagrodyRes] = await Promise.all([
+      const [uczestnicyRes, pomiaryRes, nagrodyRes, wyniki] = await Promise.all([
         supabase.from('klub_redukcja_uczestnicy').select('*').eq('edycja_id', edycjaId),
         supabase.from('klub_redukcja_pomiary').select('*').eq('edycja_id', edycjaId),
-        supabase.from('klub_redukcja_nagrody').select('*').eq('edycja_id', edycjaId).order('miejsce', { ascending: true })
+        supabase.from('klub_redukcja_nagrody').select('*').eq('edycja_id', edycjaId).order('miejsce', { ascending: true }),
+        pobierzWynikiRedukcji(edycjaId)
       ]);
+      setWynikiRedukcji(wyniki);
 
       let loadedParticipants: RedukcjaUczestnik[] = [];
       if (uczestnicyRes?.data) {
@@ -2182,6 +2233,13 @@ export default function AnalizaFormyPage() {
         totalPkt = parseFloat((pktWaga + pktFat + pktMuscle + pktVisceral).toFixed(2)) || 0;
       }
 
+      // Uczestnik ukrył pomiary (albo oglądający nie bierze udziału) – punkty i status z bazy.
+      const wynikZBazy = wynikiRedukcji[String(uczestnik.klient_id)];
+      if (!hasBoth && wynikZBazy && wynikZBazy.ma_start && wynikZBazy.ma_koniec) {
+        hasBoth = true;
+        totalPkt = wynikZBazy.punkty;
+      }
+
       const clientRawName = klientObj ? `${klientObj.Imię || ''} ${klientObj.Nazwisko || ''}`.trim() : 'Klubowicz';
 
       return {
@@ -2208,7 +2266,7 @@ export default function AnalizaFormyPage() {
       }
       return b.totalPkt - a.totalPkt;
     });
-  }, [uczestnicyRedukcji, pomiaryRedukcji, klienci, appRole, isCurrentUserJoined]);
+  }, [uczestnicyRedukcji, pomiaryRedukcji, wynikiRedukcji, klienci, appRole, isCurrentUserJoined]);
 
   const renderTrendIndicator = (val: number, isGoodWhenLower = true, unit = "") => {
     if (val === 0 || isNaN(val) || val === null || val === undefined) {
