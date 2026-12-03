@@ -174,6 +174,15 @@ z portfela), punktów ani „brak pomiaru końcowego”. `klub_redukcja_pomiary`
 edycji u osób z „pokaż pomiary”; zapis administrator. Ranking i podium biorą punkty z funkcji `redukcja_wyniki(edycja)` (bez wagi).
 Do zrobienia w grupie „klienci”: płatność wpisowego z portfela przenieść na serwer (dziś portfel pobiera przeglądarka).
 
+**03.12.2026 – RLS punkt D, grupa 5 (odzież i sklep):** `odziez_kampanie` – odczyt wszyscy, zapis administrator; automaty
+kampanii (minimum osiągnięte → 7 dni, potem „w realizacji”) i licznik opłaconych przez funkcję `odziez_automaty(kampania)`;
+odwołanie ze zwrotem do portfeli – tylko w przeglądarce administratora. `odziez_zamowienia`, `odziez_wyswietlenia` – odczyt
+i dodanie swoich, reszta administrator. `orders`, `order_items` – odczyt i dodanie swoich (e-mail konta), zmiana administrator.
+Wyzwalacze `trg_odziez_zamowienia_ochrona`, `trg_orders_ochrona`: „opłacone” od razu tylko przy płatności portfelem.
+`products` – odczyt aktywnych wszyscy, zapis administrator (wcześniej zasada pozwalała każdemu zmieniać produkty);
+stan magazynu po zakupie portfelem zdejmuje funkcja `sklep_zdejmij_ze_stanu(zamówienie, rozmiary)` – raz na zamówienie
+(kolumna `orders.stan_zdjety_at`). Do zrobienia w grupie „klienci”: płatności portfelem (odzież, sklep) przenieść na serwer.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

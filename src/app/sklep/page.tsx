@@ -918,38 +918,51 @@ export default function ShopPage() {
           }]);
         }
 
+        // Stan magazynu zdejmuje baza (funkcja sklep_zdejmij_ze_stanu) – klubowicz nie ma prawa zmieniać produktów.
+        // Strona wylicza tylko nowe stany rozmiarów odzieży; baza przyjmie je, jeśli niczego nie zwiększają.
+        const rozmiaryPoZakupie: Record<string, string> = {};
         for (const item of cart) {
           const isClothing = item.product.category.toLowerCase().includes('odzież') || item.product.category.toLowerCase().includes('odziez');
-          const newTotalStock = Math.max(0, item.product.stock - item.quantity);
+          const bazoweRozmiary = rozmiaryPoZakupie[item.product.id] ?? item.product.available_sizes;
 
-          let updatedSizesPayload: any = item.product.available_sizes;
-
-          if (isClothing && item.selectedSize && item.product.available_sizes) {
-            const parsed = parseProductSizeStocks(item.product.available_sizes, item.product.target_gender);
+          if (isClothing && item.selectedSize && bazoweRozmiary) {
+            const parsed = parseProductSizeStocks(bazoweRozmiary, item.product.target_gender);
             const genderKey = (item.selectedGender === 'Damski' ? 'Damski' : item.selectedGender === 'Męski' ? 'Męski' : 'Unisex') as 'Męski' | 'Damski' | 'Unisex';
 
             if (parsed.isDualGender) {
               const currentStock = parsed.stocks[genderKey][item.selectedSize] ?? item.quantity;
               parsed.stocks[genderKey][item.selectedSize] = Math.max(0, currentStock - item.quantity);
-              updatedSizesPayload = JSON.stringify({
+              rozmiaryPoZakupie[item.product.id] = JSON.stringify({
                 'Męski': parsed.stocks.Męski,
                 'Damski': parsed.stocks.Damski
               });
             } else {
               const currentStock = parsed.stocks[genderKey][item.selectedSize] ?? item.quantity;
               parsed.stocks[genderKey][item.selectedSize] = Math.max(0, currentStock - item.quantity);
-              updatedSizesPayload = JSON.stringify(parsed.stocks[genderKey]);
+              rozmiaryPoZakupie[item.product.id] = JSON.stringify(parsed.stocks[genderKey]);
             }
           }
+        }
 
-          await supabase
-            .from('products')
-            .update({
-              stock: newTotalStock,
-              available_sizes: updatedSizesPayload,
-              updated_at: new Date().toISOString()
-            })
-            .eq('id', item.product.id);
+        const { error: stanErr } = await supabase.rpc('sklep_zdejmij_ze_stanu', {
+          p_order_id: orderData.id,
+          p_rozmiary: rozmiaryPoZakupie
+        });
+
+        if (stanErr?.code === 'PGRST202') {
+          // baza bez nowej funkcji – stary sposób
+          for (const item of cart) {
+            await supabase
+              .from('products')
+              .update({
+                stock: Math.max(0, item.product.stock - item.quantity),
+                available_sizes: rozmiaryPoZakupie[item.product.id] ?? item.product.available_sizes,
+                updated_at: new Date().toISOString()
+              })
+              .eq('id', item.product.id);
+          }
+        } else if (stanErr) {
+          console.warn('Nie udało się zdjąć produktów ze stanu:', stanErr.message);
         }
 
         setOrderSuccessMessage(`Zamówienie zostało pomyślnie opłacone z Twojego portfela! Nowy stan portfela: ${newWalletStr}`);

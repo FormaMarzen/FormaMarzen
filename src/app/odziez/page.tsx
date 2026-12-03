@@ -26,6 +26,10 @@ export default function OdziezPage() {
   const [selectedCampaignId, setSelectedCampaignId] = useState<string>('');
   const [campaign, setCampaign] = useState<any>(null);
   const [orders, setOrders] = useState<any[]>([]);
+  // Liczba opłaconych zamówień z bazy (funkcja odziez_automaty) – klubowicz widzi tylko swoje zamówienia,
+  // a pasek „Stan zbiórki” potrzebuje liczby wszystkich.
+  const [paidCountDb, setPaidCountDb] = useState<number | null>(null);
+  const isAdminRef = useRef(false);
   const [hasNewDropBadge, setHasNewDropBadge] = useState(false);
 
   // Modal szczegółów zarchiwizowanego dropu (podgląd wzoru)
@@ -149,7 +153,23 @@ export default function OdziezPage() {
 
     let updatedCamp = { ...camp };
 
-    if (paidOrders.length >= minOrders && !camp.min_osiagniete_at && camp.status === 'aktywny') {
+    // Automaty „minimum osiągnięte” i „w realizacji” wykonuje baza (klubowicz nie ma prawa zapisu do kampanii).
+    const { data: automaty, error: automatyErr } = await supabase.rpc('odziez_automaty', { p_kampania_id: camp.id });
+    const automatyWBazie = automatyErr?.code !== 'PGRST202';
+    const wynikAutomatow = Array.isArray(automaty) ? automaty[0] : null;
+    if (wynikAutomatow) {
+      setPaidCountDb(Number(wynikAutomatow.oplacone) || 0);
+      updatedCamp = {
+        ...updatedCamp,
+        status: wynikAutomatow.status ?? updatedCamp.status,
+        min_osiagniete_at: wynikAutomatow.min_osiagniete_at,
+        koniec_zamowien_at: wynikAutomatow.koniec_zamowien_at
+      };
+    } else {
+      setPaidCountDb(null);
+    }
+
+    if (!automatyWBazie && paidOrders.length >= minOrders && !camp.min_osiagniete_at && camp.status === 'aktywny') {
       const minOsiagniete = new Date().toISOString();
       const deadline = new Date(now + 7 * 24 * 60 * 60 * 1000).toISOString();
 
@@ -165,7 +185,7 @@ export default function OdziezPage() {
       updatedCamp.koniec_zamowien_at = deadline;
     }
 
-    if (updatedCamp.koniec_zamowien_at && now > new Date(updatedCamp.koniec_zamowien_at).getTime() && updatedCamp.status === 'aktywny') {
+    if (!automatyWBazie && updatedCamp.koniec_zamowien_at && now > new Date(updatedCamp.koniec_zamowien_at).getTime() && updatedCamp.status === 'aktywny') {
       await supabase
         .from('odziez_kampanie')
         .update({ status: 'w_realizacji' })
@@ -174,7 +194,9 @@ export default function OdziezPage() {
       updatedCamp.status = 'w_realizacji';
     }
 
-    if (now > expiresAtTime && paidOrders.length < minOrders && updatedCamp.status === 'aktywny') {
+    // Odwołanie kampanii ze zwrotem do portfeli – tylko w przeglądarce administratora (widzi wszystkie zamówienia
+    // i ma prawo zmienić ich status, więc zwrot nie wykona się dwa razy).
+    if (isAdminRef.current && now > expiresAtTime && paidOrders.length < minOrders && updatedCamp.status === 'aktywny') {
       await executeRefunds(camp.id, paidOrders);
       await supabase
         .from('odziez_kampanie')
@@ -278,6 +300,7 @@ export default function OdziezPage() {
         klientData?.Imię === 'Maciej';
 
       setIsAdmin(!!adminCheck);
+      isAdminRef.current = !!adminCheck;
 
       let userObj = null;
       if (klientData) {
@@ -970,7 +993,7 @@ export default function OdziezPage() {
   }
 
   const minRequired = campaign?.min_osob || 5;
-  const currentPaidCount = paidOrdersList.length;
+  const currentPaidCount = paidCountDb ?? paidOrdersList.length;
   const progressPercent = Math.min(100, Math.round((currentPaidCount / minRequired) * 100));
   const isTargetMet = currentPaidCount >= minRequired;
 
