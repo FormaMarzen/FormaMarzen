@@ -893,7 +893,12 @@ export default function BazaWiedzyPage() {
   };
 
   const handleZglosBlad = async (id: number) => {
-    const { error } = await supabase.from("baza_przepisow").update({ do_weryfikacji: true }).eq("id", id);
+    // Zgłoszenie błędu może wysłać każdy zalogowany – przez funkcję w bazie, bo cudzego przepisu nie wolno zmieniać.
+    let { error } = await supabase.rpc("zglos_blad_przepisu", { p_id: id });
+    if (error?.code === "PGRST202") {
+      // funkcji jeszcze nie ma w bazie (chwila między wdrożeniem aplikacji a zmianą w bazie) – dawny sposób
+      ({ error } = await supabase.from("baza_przepisow").update({ do_weryfikacji: true }).eq("id", id));
+    }
 
     if (!error) {
       alert("Zgłoszono błąd w przepisie. Otrzymał on status 'Do weryfikacji' i został przeniesiony na górę listy.");
@@ -1067,10 +1072,18 @@ export default function BazaWiedzyPage() {
       srednia: sredniaOsobista,
     };
 
+    // Każda osoba ma jedną własną ocenę przepisu (może ją zmienić); średnia liczy się ze wszystkich ocen.
+    let bladZapisu: string | null = null;
     try {
-      await supabase.from("oceny_przepisow").upsert(payload, { onConflict: "przepis_id,user_email" });
+      const { error } = await supabase.from("oceny_przepisow").upsert(payload, { onConflict: "przepis_id,user_email" });
+      if (error) bladZapisu = error.message;
     } catch (e) {
-      console.warn("Zapis w Supabase niedostępny, używam pamięci lokalnej.");
+      bladZapisu = e instanceof Error ? e.message : "brak połączenia";
+    }
+    if (bladZapisu) {
+      setIsSavingRating(false);
+      alert("Nie udało się zapisać oceny: " + bladZapisu);
+      return;
     }
 
     setOcenyMap((prev) => {

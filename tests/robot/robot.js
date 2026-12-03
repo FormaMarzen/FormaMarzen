@@ -408,6 +408,8 @@ async function flowChat(page, shotsDir) {
 async function flowHiddenTabs(page, role) {
   for (const p of HIDDEN_PAGES) {
     await page.goto(BASE_URL + p).catch(() => {});
+    // przeniesienie następuje w przeglądarce po wczytaniu strony – czekamy na nie do 15 s
+    await page.waitForURL(u => new URL(u).pathname === '/', { timeout: 15000 }).catch(() => {});
     await waitForApp(page);
     const url = new URL(page.url());
     const ok = url.pathname === '/';
@@ -537,6 +539,126 @@ const SERVER_ONLY_TABLES = [
   { table: 'clothing_orders', row: null },
   { table: 'clothing_user_views', row: null },
 ];
+
+// RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
+// Przepis „cudzy” dodaje administrator, „własny” – klubowicz. Wszystko jest sprzątane na końcu.
+async function flowRecipes() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const patch = async (q, data, token) => {
+    const res = await api.patch(`${TEST_URL}/rest/v1/${q}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Prefer: 'return=representation' }, data,
+    });
+    const body = await res.json().catch(() => null);
+    return Array.isArray(body) && body.length > 0;
+  };
+  const rpc = async (fn, args, token) => {
+    const res = await api.post(`${TEST_URL}/rest/v1/rpc/${fn}`, { headers: token ? { Authorization: `Bearer ${token}` } : {}, data: args });
+    return res.status();
+  };
+  const sprzatnij = [];
+  const cudzy = await rest('baza_przepisow', 'post', { nazwa: `${stamp()} przepis admina`, autor_email: ACCOUNTS.admin.email, autor_nazwa: 'Admin' }, tokA);
+  const cudzyId = Array.isArray(cudzy) && cudzy[0] ? cudzy[0].id : null;
+  if (cudzyId) sprzatnij.push(cudzyId);
+  record('admin', 'czynność', 'przepisy: administrator dodaje przepis', Boolean(cudzyId), { note: cudzyId ? '' : JSON.stringify(cudzy).slice(0, 120) });
+  if (!cudzyId) return;
+
+  const wlasny = await rest('baza_przepisow', 'post', { nazwa: `${stamp()} przepis klubowicza`, autor_email: ACCOUNTS.klubowicz.email, autor_nazwa: 'Klient Testowy' }, tokK);
+  const wlasnyId = Array.isArray(wlasny) && wlasny[0] ? wlasny[0].id : null;
+  if (wlasnyId) sprzatnij.push(wlasnyId);
+  record('klubowicz', 'czynność', 'przepisy: klubowicz dodaje swój przepis', Boolean(wlasnyId), { note: wlasnyId ? '' : JSON.stringify(wlasny).slice(0, 120) });
+  if (wlasnyId) {
+    const ok = await patch(`baza_przepisow?id=eq.${wlasnyId}`, { opis: 'poprawiony opis', do_usuniecia: true }, tokK);
+    record('klubowicz', 'czynność', 'przepisy: klubowicz edytuje i zgłasza do usunięcia swój przepis', ok);
+    const usuniety = await rest(`baza_przepisow?id=eq.${wlasnyId}`, 'delete', undefined, tokK);
+    const jest = await rest(`baza_przepisow?select=id&id=eq.${wlasnyId}`);
+    const zablokowane = Array.isArray(jest) && jest.length === 1;
+    record('klubowicz', 'zabezpieczenie', 'przepisy: usunięcie tylko przez administratora', zablokowane, { note: zablokowane ? '' : `BAZA POZWOLIŁA USUNĄĆ (${usuniety})` });
+  }
+  // podszycie się pod innego autora
+  const podszyty = await rest('baza_przepisow', 'post', { nazwa: `${stamp()} podszyty`, autor_email: ACCOUNTS.admin.email }, tokK);
+  const podszytyOk = Array.isArray(podszyty) && podszyty.length > 0;
+  if (podszytyOk) sprzatnij.push(podszyty[0].id);
+  record('klubowicz', 'zabezpieczenie', 'przepisy: nie można dodać przepisu jako ktoś inny', !podszytyOk, { note: podszytyOk ? 'BAZA POZWOLIŁA' : '' });
+  // cudzy przepis: edycja zablokowana, „Zgłoś błąd” działa
+  const edycjaCudzego = await patch(`baza_przepisow?id=eq.${cudzyId}`, { nazwa: 'zmienione przez klubowicza' }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'przepisy: cudzy przepis – zmiana zablokowana', !edycjaCudzego, { note: edycjaCudzego ? 'BAZA POZWOLIŁA NA ZMIANĘ' : '' });
+  const st = await rpc('zglos_blad_przepisu', { p_id: cudzyId }, tokK);
+  const [po] = (await rest(`baza_przepisow?select=do_weryfikacji&id=eq.${cudzyId}`)) || [];
+  const zgloszone = st < 300 && po && po.do_weryfikacji === true;
+  record('klubowicz', 'czynność', 'przepisy: „Zgłoś błąd” w cudzym przepisie', zgloszone, { note: zgloszone ? '' : `status ${st}` });
+  // gość
+  const gosc = await rest('baza_przepisow', 'post', { nazwa: `${stamp()} gość`, autor_email: 'gosc@example.com' });
+  const goscOk = Array.isArray(gosc) && gosc.length > 0;
+  if (goscOk) sprzatnij.push(gosc[0].id);
+  record('gość', 'zabezpieczenie', 'przepisy: dodanie zablokowane', !goscOk, { note: goscOk ? 'BAZA POZWOLIŁA' : '' });
+  const goscZgl = await rpc('zglos_blad_przepisu', { p_id: cudzyId });
+  record('gość', 'zabezpieczenie', 'przepisy: „Zgłoś błąd” tylko po zalogowaniu', goscZgl >= 400, { note: goscZgl >= 400 ? '' : `status ${goscZgl}` });
+  const goscEdycja = await patch(`baza_przepisow?id=eq.${cudzyId}`, { nazwa: 'zmienione przez gościa' });
+  record('gość', 'zabezpieczenie', 'przepisy: zmiana zablokowana', !goscEdycja, { note: goscEdycja ? 'BAZA POZWOLIŁA NA ZMIANĘ' : '' });
+
+  // oceny
+  const ocena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: ACCOUNTS.klubowicz.email, ocena_czas: 4, ocena_latwosc: 4, ocena_ogolna: 4, srednia: 4 }, tokK);
+  const ocenaId = Array.isArray(ocena) && ocena[0] ? ocena[0].id : null;
+  record('klubowicz', 'czynność', 'przepisy: klubowicz ocenia przepis', Boolean(ocenaId), { note: ocenaId ? '' : JSON.stringify(ocena).slice(0, 120) });
+  if (ocenaId) {
+    const zmiana = await patch(`oceny_przepisow?id=eq.${ocenaId}`, { ocena_ogolna: 5, srednia: 4.3 }, tokK);
+    record('klubowicz', 'czynność', 'przepisy: klubowicz zmienia swoją ocenę', zmiana);
+  }
+  // Każda osoba ocenia według siebie: zapis tak jak w aplikacji (upsert po przepisie i e-mailu), dwie osoby, dwie oceny
+  const upsertOceny = async (who, ogolna) => {
+    const res = await api.post(`${TEST_URL}/rest/v1/oceny_przepisow?on_conflict=przepis_id,user_email`, {
+      headers: { Authorization: `Bearer ${await tokenFor(who)}`, Prefer: 'resolution=merge-duplicates,return=representation' },
+      data: { przepis_id: cudzyId, user_email: ACCOUNTS[who].email, ocena_czas: ogolna, ocena_latwosc: ogolna, ocena_ogolna: ogolna, srednia: ogolna },
+    });
+    return res.status();
+  };
+  const stK = await upsertOceny('klubowicz', 3);
+  const stT = await upsertOceny('trener', 5);
+  const wszystkie = (await rest(`oceny_przepisow?select=user_email,ocena_ogolna&przepis_id=eq.${cudzyId}`)) || [];
+  const mojaK = wszystkie.find(o => o.user_email === ACCOUNTS.klubowicz.email);
+  const mojaT = wszystkie.find(o => o.user_email === ACCOUNTS.trener.email);
+  const osobno = stK < 300 && stT < 300 && wszystkie.length === 2 && mojaK && Number(mojaK.ocena_ogolna) === 3 && mojaT && Number(mojaT.ocena_ogolna) === 5;
+  record('klubowicz', 'czynność', 'przepisy: każda osoba ma własną ocenę (klubowicz i trener oceniają ten sam przepis)', osobno,
+    { note: osobno ? '' : `statusy ${stK}/${stT}, ocen: ${wszystkie.length}` });
+  const cudzaOcena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: 'ktos.inny@example.com', ocena_ogolna: 1, srednia: 1 }, tokK);
+  const cudzaOk = Array.isArray(cudzaOcena) && cudzaOcena.length > 0;
+  record('klubowicz', 'zabezpieczenie', 'przepisy: nie można ocenić za kogoś innego', !cudzaOk, { note: cudzaOk ? 'BAZA POZWOLIŁA' : '' });
+  const goscOcena = await rest('oceny_przepisow', 'post', { przepis_id: cudzyId, user_email: 'gosc@example.com', ocena_ogolna: 1, srednia: 1 });
+  const goscOcenaOk = Array.isArray(goscOcena) && goscOcena.length > 0;
+  record('gość', 'zabezpieczenie', 'przepisy: ocena zablokowana', !goscOcenaOk, { note: goscOcenaOk ? 'BAZA POZWOLIŁA' : '' });
+
+  // sprzątanie (oceny usuwa administrator, potem przepisy)
+  for (const id of sprzatnij) {
+    await rest(`oceny_przepisow?przepis_id=eq.${id}`, 'delete', undefined, tokA);
+    await rest(`baza_przepisow?id=eq.${id}`, 'delete', undefined, tokA);
+  }
+}
+
+// Ocena przepisu w aplikacji (Baza wiedzy → Przepisy → „ZAPISZ OCENĘ”) przez klubowicza.
+async function flowRecipeRatingUI(page, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const nazwa = `${stamp()} przepis do oceny`;
+  const ins = await rest('baza_przepisow', 'post', { nazwa, autor_email: ACCOUNTS.admin.email, autor_nazwa: 'Admin', opis: 'opis próbny', skladniki: 'składniki' }, tokA);
+  const id = Array.isArray(ins) && ins[0] ? ins[0].id : null;
+  if (!id) { record('klubowicz', 'czynność', 'ocena przepisu w aplikacji', false, { skipped: true, note: 'nie udało się dodać przepisu próbnego' }); return; }
+  let blad = '';
+  page.on('dialog', d => { blad = d.message(); d.accept().catch(() => {}); });
+  try {
+    await page.goto(BASE_URL + '/baza-wiedzy');
+    await waitForApp(page);
+    await page.locator('button:has-text("Przepisy")').first().click({ timeout: 10000 });
+    await page.locator(`text=${nazwa}`).first().click({ timeout: 10000 });
+    await page.locator('button:has-text("ZAPISZ OCENĘ")').first().click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_ocena_przepisu.png') }).catch(() => {});
+  } catch (e) { blad = blad || e.message.slice(0, 100); }
+  page.removeAllListeners('dialog');
+  const oceny = await rest(`oceny_przepisow?select=user_email&przepis_id=eq.${id}`);
+  const ok = Array.isArray(oceny) && oceny.length === 1 && oceny[0].user_email === ACCOUNTS.klubowicz.email;
+  record('klubowicz', 'czynność', 'ocena przepisu w aplikacji (własna ocena zapisana)', ok, { note: ok ? '' : `ocen: ${Array.isArray(oceny) ? oceny.length : '?'} ${blad}` });
+  await rest(`oceny_przepisow?przepis_id=eq.${id}`, 'delete', undefined, tokA);
+  await rest(`baza_przepisow?id=eq.${id}`, 'delete', undefined, tokA);
+}
 
 async function securityProbes() {
   // administrator nadal może zmieniać tabele administratora (dodanie i usunięcie wiersza próbnego)
@@ -1155,6 +1277,15 @@ async function flowHyrox(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
+  if (process.env.ONLY_API) {
+    // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
+    await securityProbes();
+    await flowRecipes();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    const failedApi = results.filter(r => !r.ok).length;
+    console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
+    return;
+  }
   const browser = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
   for (const role of Object.keys(ACCOUNTS)) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
@@ -1174,6 +1305,7 @@ async function flowHyrox(browser, shotsDir) {
       await flowWalletTopup(page, shotsDir);
       await flowChat(page, shotsDir);
       await flowCalendarSync(page, shotsDir);
+      await flowRecipeRatingUI(page, shotsDir);
     }
     if (role === 'admin') {
       await flowAdminClients(page);
@@ -1191,6 +1323,7 @@ async function flowHyrox(browser, shotsDir) {
   await flowHealthData(browser, shotsDir);
   await flowHyrox(browser, shotsDir);
   await securityProbes();
+  await flowRecipes();
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
