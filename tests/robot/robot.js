@@ -1655,6 +1655,8 @@ async function flowHyrox(browser, shotsDir) {
   // łącznik dla trenera AI: panel w oknie zawodnika, zły klucz odrzucony, tabela kluczy niedostępna z aplikacji
   const panelLacznika = await pageK.locator('[data-testid=hyrox-lacznik]').count();
   record('klubowicz', 'zabezpieczenie', 'HYROX: łącznik AI niewidoczny dla klubowicza', panelLacznika === 0, { note: `paneli ${panelLacznika}` });
+  const sekcjaRodzaju = await pageK.locator('[data-testid=hyrox-rodzaj-treningu]').count();
+  record('klubowicz', 'zabezpieczenie', 'HYROX: przełącznik rodzaju treningu niewidoczny dla klubowicza', sekcjaRodzaju === 0, { note: `sekcji ${sekcjaRodzaju}` });
   const lacznikK = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/lacznik`, { data: { akcja: 'utworz', klient_id: kid }, headers: { Authorization: `Bearer ${tokK}` } });
   record('klubowicz', 'zabezpieczenie', 'HYROX: klubowicz nie utworzy łącznika AI', [401, 403].includes(lacznikK.status()), { note: `status ${lacznikK.status()}` });
   const mcpZly = await (await lokalnie()).post(`${BASE_URL}/api/mcp/fm_${'x'.repeat(43)}`, { data: { jsonrpc: '2.0', id: 1, method: 'tools/list' } });
@@ -2184,6 +2186,75 @@ async function flowPortfelBonusDb() {
   }
 }
 
+async function flowHyroxRodzajUI(browser, shotsDir) {
+  // HYROX: rodzaj treningu (personalny / grupowy) – przełącznik u administratora, zapis stałych treningów, zabezpieczenia
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'czynność', 'HYROX: rodzaj treningu', false, { note: 'brak klubowiczki testowej' }); return; }
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${anna.id}`, 'get', undefined, tokA) || [];
+  const stan = async () => ((await rest(`hyrox_zawodnicy?select=rodzaj_treningu,treningi_personalne&klient_id=eq.${anna.id}`, 'get', undefined, tokA)) || [])[0] || {};
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${anna.id}`, 'patch', { aktywny: true, rodzaj_treningu: null, treningi_personalne: [] }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: anna.id, aktywny: true }, tokA);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let okWidoczne = false, okPersonalny = false, okTreningi = false, okPoPonownym = false, okGrupowy = false, uwagi = '';
+  try {
+    const page = await ctx.newPage();
+    const otworz = async () => {
+      await page.goto(BASE_URL + '/hyrox'); await waitForApp(page);
+      await page.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Przykładowa' }).first().click({ timeout: 20000 });
+      await page.locator('[data-testid=hyrox-rodzaj-treningu]').waitFor({ timeout: 20000 });
+    };
+    await login(page, 'admin');
+    await otworz();
+    okWidoczne = await page.locator('[data-testid=hyrox-rodzaj-brak]').isVisible().catch(() => false);
+    await page.locator('[data-testid=hyrox-rodzaj-personalny]').click();
+    await page.locator('[data-testid=hyrox-treningi-personalne]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);
+    okPersonalny = (await stan()).rodzaj_treningu === 'personalny';
+    await page.locator('[data-testid=hyrox-trening-dodaj]').click();
+    const w = page.locator('[data-testid=hyrox-trening-wiersz]').last();
+    await w.locator('[data-testid=hyrox-trening-dzien]').selectOption('wt');
+    await w.locator('[data-testid=hyrox-trening-start]').fill('18:00');
+    await w.locator('[data-testid=hyrox-trening-koniec]').fill('19:00');
+    await page.locator('[data-testid=hyrox-trening-dodaj]').click();
+    const w2 = page.locator('[data-testid=hyrox-trening-wiersz]').last();
+    await w2.locator('[data-testid=hyrox-trening-dzien]').selectOption('pon');
+    await w2.locator('[data-testid=hyrox-trening-start]').fill('07:00');
+    await page.locator('[data-testid=hyrox-trening-zapisz]').click();
+    await page.locator('[data-testid=hyrox-rodzaj-komunikat]', { hasText: 'Zapisano treningi' }).waitFor({ timeout: 10000 });
+    const t = (await stan()).treningi_personalne || [];
+    okTreningi = JSON.stringify(t) === JSON.stringify([{ dzien: 'pon', start: '07:00', koniec: null }, { dzien: 'wt', start: '18:00', koniec: '19:00' }]);
+    if (!okTreningi) uwagi += ` treningi=${JSON.stringify(t)}`;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_rodzaj_personalny.png') }).catch(() => {});
+    // po ponownym otwarciu – zapisane wartości wracają
+    await otworz();
+    await page.locator('[data-testid=hyrox-treningi-personalne]').waitFor({ timeout: 10000 });
+    okPoPonownym = (await page.locator('[data-testid=hyrox-trening-wiersz]').count()) === 2
+      && (await page.locator('[data-testid=hyrox-trening-start]').first().inputValue()) === '07:00';
+    await page.locator('[data-testid=hyrox-rodzaj-grupowy]').click();
+    await page.locator('[data-testid=hyrox-rodzaj-grupowy-opis]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(800);
+    okGrupowy = (await stan()).rodzaj_treningu === 'grupowy' && (await page.locator('[data-testid=hyrox-treningi-personalne]').count()) === 0;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_rodzaj_grupowy.png') }).catch(() => {});
+  } catch (e) { uwagi += ` ${e.message.slice(0, 150)}`; }
+  record('admin', 'czynność', 'HYROX: sekcja „Rodzaj treningu” (nie ustawiono)', okWidoczne, { note: uwagi });
+  record('admin', 'czynność', 'HYROX: przełącznik na trening personalny zapisany', okPersonalny, { note: '' });
+  record('admin', 'czynność', 'HYROX: stałe dni i godziny treningów personalnych zapisane', okTreningi, { note: '' });
+  record('admin', 'czynność', 'HYROX: rodzaj treningu pamiętany po ponownym otwarciu', okPoPonownym, { note: '' });
+  record('admin', 'czynność', 'HYROX: przełącznik na zajęcia grupowe zapisany', okGrupowy, { note: '' });
+  // zabezpieczenia: klubowicz nie zmieni cudzego (ani niczyjego) rodzaju treningu; baza odrzuca złą wartość
+  await rest(`hyrox_zawodnicy?klient_id=eq.${anna.id}`, 'patch', { rodzaj_treningu: 'personalny' }, tokK);
+  const poK = (await stan()).rodzaj_treningu;
+  record('klubowicz', 'zabezpieczenie', 'HYROX: klubowicz nie zmieni rodzaju treningu', poK === 'grupowy', { note: poK === 'grupowy' ? '' : `ZMIENIONO na ${poK}` });
+  await rest(`hyrox_zawodnicy?klient_id=eq.${anna.id}`, 'patch', { rodzaj_treningu: 'zly' }, tokA);
+  const poZly = (await stan()).rodzaj_treningu;
+  record('admin', 'zabezpieczenie', 'HYROX: baza odrzuca nieznany rodzaj treningu', poZly === 'grupowy', { note: poZly === 'grupowy' ? '' : `zapisano ${poZly}` });
+  // przywrócenie
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${anna.id}`, 'patch', { aktywny: przed.aktywny, rodzaj_treningu: przed.rodzaj_treningu ?? null, treningi_personalne: przed.treningi_personalne ?? [] }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${anna.id}`, 'delete', undefined, tokA);
+  await ctx.close();
+}
+
 async function flowPortfelBonusUI(browser, shotsDir) {
   const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
   const tokA = await tokenFor('admin');
@@ -2235,7 +2306,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2244,6 +2315,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_AUTOMATY_UI) await flowAutomatyUI(b, shotsDir);
     if (process.env.ONLY_PORTFEL_UI) await flowPortfelBezKarnetuUI(b, shotsDir);
     if (process.env.ONLY_BONUS_UI) await flowPortfelBonusUI(b, shotsDir);
+    if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -2311,6 +2383,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowRegistrationReferral(browser, shotsDir);
   await flowHealthData(browser, shotsDir);
   await flowHyrox(browser, shotsDir);
+  await flowHyroxRodzajUI(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();

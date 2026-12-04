@@ -43,6 +43,14 @@ export function ostatniTydzien(teraz: Date = new Date()): { od: string; do: stri
   return { od: dodajDni(koniec, -6), do: koniec };
 }
 
+// Najbliższy tydzień planu (niedziela–sobota): w niedzielę – bieżący, w pozostałe dni – od najbliższej niedzieli
+export function najblizszyTydzien(teraz: Date = new Date()): { od: string; do: string } {
+  const dzis = dzisWarszawa(teraz);
+  let od = dodajDni(ostatniTydzien(teraz).do, 1);
+  if (od < dzis) od = dodajDni(od, 7);
+  return { od, do: dodajDni(od, 6) };
+}
+
 export function ostatnie30Dni(teraz: Date = new Date()): { od: string; do: string } {
   const { do: koniec } = ostatniTydzien(teraz);
   return { od: dodajDni(koniec, -29), do: koniec };

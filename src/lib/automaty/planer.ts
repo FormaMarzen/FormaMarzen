@@ -70,7 +70,7 @@ function rozbijKlucz(classKey: string): [string, string] | null {
 
 // ---------- przygotowanie danych (jak loadData na stronie głównej) ----------
 
-function przygotuj(dane: DaneGrafiku, rokBiezacy: number) {
+export function przygotuj(dane: DaneGrafiku, rokBiezacy: number) {
   const restoredKeys = new Set<string>();
   for (const log of dane.logiPrzywrocen || []) {
     if (log.rule_applied && String(log.rule_applied).startsWith('auto_cancel_guard_')) restoredKeys.add(String(log.rule_applied).replace('auto_cancel_guard_', ''));
@@ -121,7 +121,7 @@ function przygotuj(dane: DaneGrafiku, rokBiezacy: number) {
   return { restoredKeys, szablony, jednorazowe, overrides, signups, guardKeys };
 }
 
-function zajeciaDnia(col: { key: string; date: string }, p: ReturnType<typeof przygotuj>) {
+export function zajeciaDnia(col: { key: string; date: string }, p: ReturnType<typeof przygotuj>) {
   const std = p.szablony.filter((it: any) => it.days && it.days[col.key]).map((it: any) => {
     const classKey = `${it.id}_${col.date}`;
     const o = p.overrides[classKey];
