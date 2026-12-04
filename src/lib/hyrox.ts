@@ -88,13 +88,16 @@ export const POLA_SREDNICH = [
   'sleep_awakenings', 'resting_hr', 'avg_overnight_hr', 'skin_temp_deviation_c', 'body_battery_high',
   'body_battery_low', 'body_battery_charged', 'body_battery_drained', 'total_calories_cpm', 'bmr_kcal',
   'active_calories', 'training_readiness', 'recovery_time_hours', 'stress_avg', 'stress_max', 'rest_stress_sec',
-  'acute_load', 'chronic_load', 'doms', 'rpe',
+  'acute_load', 'chronic_load', 'doms', 'rpe', 'hrv_sdnn_apple',
 ];
 
 export const WSKAZNIKI_DZIENNE: Wskaznik[] = [
   {
     klucz: 'hrv_last_night_avg', nazwa: 'HRV (noc)', jednostka: 'ms', lepiejWyzej: true,
-    podpis: s => s.hrv_5min_high != null ? `5-min max: ${zaokr(s.hrv_5min_high)} ms` : null,
+    podpis: s => [
+      s.hrv_5min_high != null ? `5-min max: ${zaokr(s.hrv_5min_high)} ms` : null,
+      s.hrv_sdnn_apple != null ? `Apple (SDNN): ${zaokr(s.hrv_sdnn_apple)} ms` : null,
+    ].filter(Boolean).join(' • ') || null,
   },
   {
     klucz: 'sleep_total_sec', nazwa: 'Sen', format: formatGodzMin, lepiejWyzej: true,

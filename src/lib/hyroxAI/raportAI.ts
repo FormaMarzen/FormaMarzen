@@ -75,6 +75,13 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     linie.push(`| ${w.nazwa} | ${formatWartosci(w, srD[w.klucz] ?? null)} | ${formatWartosci(w, srT[w.klucz] ?? null)} | ${formatWartosci(w, srM[w.klucz] ?? null)} | ${pod} |`);
   }
   if (ost?.dane?.hrv_status) linie.push(`Status HRV (ostatni dzień): ${ost.dane.hrv_status}${ost.dane.hrv_baseline_low != null ? ` • norma HRV (baseline): ${n(ost.dane.hrv_baseline_low)}–${n(ost.dane.hrv_baseline_high)} ms` : ''}${ost.dane.hrv_weekly_avg != null ? ` • średnia HRV 7 dni (Garmin): ${n(ost.dane.hrv_weekly_avg)} ms` : ''}.`);
+  // Apple Watch (Skrót na iPhonie): HRV jako SDNN (inna metoda niż Garmin), kroki, VO2max z Apple
+  const zApple = wOkresie(wszystkie, mies).filter(d => d.dane?.zrodlo_apple);
+  if (zApple.length) {
+    const srA = (lista: DzienHyrox[], k: string) => { const w = lista.map(d => d.dane?.[k]).filter(v => typeof v === 'number') as number[]; return w.length ? w.reduce((a, b) => a + b, 0) / w.length : null; };
+    const tA = wOkresie(wszystkie, tydz).filter(d => d.dane?.zrodlo_apple);
+    linie.push(`Apple Watch (Skrót na iPhonie, ${zApple.length} dni w 30): HRV SDNN noc – tydzień ${n(srA(tA, 'hrv_sdnn_apple'))} ms, 30 dni ${n(srA(zApple, 'hrv_sdnn_apple'))} ms (SDNN ≠ RMSSD z Garmina – porównuj tylko z danymi Apple) • kroki/dzień – tydzień ${n(srA(tA, 'steps'))}, 30 dni ${n(srA(zApple, 'steps'))}${pd.vo2max_apple != null ? ` • VO2max (Apple, ${pd.vo2max_apple_data}): ${n(pd.vo2max_apple, 1)}` : ''}. Sen z Apple nie ma „wyniku snu”.`);
+  }
   // jedzenie z Fitatu: średnia tygodnia (nd–sb) i 30 dni – tylko dni z wpisami
   const zJedzeniem = (okres: { od: string; do: string }) => wOkresie(wszystkie, okres).filter(d => typeof d.dane?.fitatu_kcal === 'number' && d.dane.fitatu_kcal > 0);
   const srJ = (lista: DzienHyrox[], k: string) => (lista.length ? lista.reduce((a, d) => a + Number(d.dane[k] || 0), 0) / lista.length : null);

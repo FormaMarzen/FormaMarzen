@@ -2799,6 +2799,153 @@ async function flowHyroxStrava(browser, shotsDir) {
   await ctxA.close(); await ctxK.close();
 }
 
+async function flowHyroxSkrot(browser, shotsDir) {
+  // HYROX: Apple Watch przez Skrót na iPhonie – klucz zawodnika, przyjmowanie danych z aplikacji Zdrowie, zabezpieczenia
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kId = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const proba = await rest('rpc/hyrox_skrot_status', 'post', { p_klient_id: kId }, tokA);
+  if (!proba || typeof proba !== 'object' || !('aktywny' in proba)) { record('admin', 'czynność', 'HYROX Skrót: tabela i funkcje w bazie', false, { note: JSON.stringify(proba).slice(0, 120) }); return; }
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${kId}`, 'get', undefined, tokA) || [];
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: true }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: kId, aktywny: true }, tokA);
+  await rest('rpc/hyrox_skrot_wylacz', 'post', { p_klient_id: kId }, tokA);
+  const [profilPrzed] = await rest(`hyrox_profil?select=*&klient_id=eq.${kId}`, 'get', undefined, tokA) || [];
+  const DNI = ['2025-01-05', '2025-01-06', '2025-01-07'];
+  await rest(`hyrox_dane_dzienne?klient_id=eq.${kId}&data=in.(${DNI.join(',')})`, 'delete', undefined, tokA);
+  await rest('hyrox_dane_dzienne', 'post', { klient_id: kId, data: '2025-01-07', dane: { doms: 3 } }, tokA);
+  const lokalne = await require('playwright').request.newContext({ maxRedirects: 0 }); // bez pośrednika sieci (aplikacja działa lokalnie)
+  const wyslij = async (klucz, dane, wNaglowku = true) => {
+    const r = await lokalne.post(`${BASE_URL}/api/hyrox/skrot/dane`, {
+      headers: { 'Content-Type': 'application/json', ...(klucz && wNaglowku ? { 'x-klucz': klucz } : {}) },
+      data: klucz && !wNaglowku ? { ...dane, klucz } : dane,
+    });
+    return { status: r.status(), json: await r.json().catch(() => ({})) };
+  };
+  // dane tak, jak wysyła je Skrót (polskie daty z iPhone'a, liczby z przecinkiem i spacją)
+  const ZDROWIE = {
+    tetno_spoczynkowe: '6 sty 2025 o 00:00;6 sty 2025 o 23:59;57\n7 sty 2025 o 00:00;7 sty 2025 o 10:00;55',
+    hrv: ['6 sty 2025 o 23:30;6 sty 2025 o 23:31;41', '7 sty 2025 o 03:00;7 sty 2025 o 03:01;49'],
+    sen: ['6 sty 2025 o 23:00;7 sty 2025 o 01:00;Podstawowy', '7 sty 2025 o 01:00;7 sty 2025 o 02:00;Głęboki', '7 sty 2025 o 02:00;7 sty 2025 o 02:10;Czuwanie',
+      '7 sty 2025 o 02:10;7 sty 2025 o 04:00;Podstawowy', '7 sty 2025 o 04:00;7 sty 2025 o 05:00;REM', '6 sty 2025 o 22:45;7 sty 2025 o 05:30;W łóżku'].join('\n'),
+    kroki: '5 sty 2025 o 00:00;6 sty 2025 o 00:00;8 120\n6 sty 2025 o 00:00;7 sty 2025 o 00:00;10 004',
+    aktywna_energia: '6 sty 2025 o 00:00;7 sty 2025 o 00:00;612,5',
+    spoczynkowa_energia: '6 sty 2025 o 00:00;7 sty 2025 o 00:00;1 710',
+    vo2max: '7 sty 2025 o 09:00;7 sty 2025 o 09:00;46,2',
+  };
+  const ok = { ukryty: false, admin: false, klucz: false, widzi: false, bezKlucza: false, zlyKlucz: false, zapis: false, dane: false, scalone: false, profil: false, wTresci: false, diagnostyka: false, nowyKlucz: false, wylacz: false, ukrytyPo: false };
+  let uwagi = '', klucz = '';
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // zawodnik bez włączonego Skrótu – panelu nie ma
+    const pk = await ctxK.newPage();
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
+    await pk.locator('[data-testid=hyrox-garmin]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    await pk.waitForTimeout(1500);
+    ok.ukryty = (await pk.locator('[data-testid=hyrox-skrot]').count()) === 0;
+
+    // admin włącza Skrót i dostaje klucz (widoczny raz)
+    const pa = await ctxA.newPage();
+    pa.on('dialog', d => d.accept().catch(() => {}));
+    await login(pa, 'admin');
+    await pa.goto(`${BASE_URL}/hyrox?zawodnik=${kId}`); await waitForApp(pa);
+    const panelA = pa.locator('[data-testid=hyrox-skrot]');
+    await panelA.waitFor({ timeout: 20000 });
+    ok.admin = (await panelA.locator('[data-testid=hyrox-skrot-wylaczony]').count()) === 1;
+    await panelA.locator('[data-testid=hyrox-skrot-utworz]').click();
+    await panelA.locator('[data-testid=hyrox-skrot-klucz]').waitFor({ timeout: 15000 });
+    klucz = (await panelA.locator('[data-testid=hyrox-skrot-klucz]').innerText()).trim();
+    await panelA.locator('[data-testid=hyrox-skrot-aktywny]').waitFor({ timeout: 10000 }).catch(() => {});
+    ok.klucz = /^fm_sk_[A-Za-z0-9_-]{30,}$/.test(klucz) && (await panelA.locator('[data-testid=hyrox-skrot-aktywny]').count()) === 1;
+    await pa.screenshot({ path: path.join(shotsDir, 'hyrox-skrot-admin.png'), fullPage: false }).catch(() => {});
+
+    // zawodnik widzi panel (bez klucza)
+    await pk.reload(); await waitForApp(pk);
+    await pk.locator('[data-testid=hyrox-skrot]').waitFor({ timeout: 20000 }).catch(() => {});
+    ok.widzi = (await pk.locator('[data-testid=hyrox-skrot-aktywny]').count()) === 1 && (await pk.locator('[data-testid=hyrox-skrot-klucz]').count()) === 0
+      && (await pk.locator('[data-testid=hyrox-skrot-diagnostyka]').count()) === 0;
+
+    // telefon wysyła dane
+    const bez = await wyslij('', ZDROWIE);
+    const zly = await wyslij('fm_sk_zlyKluczZlyKluczZlyKluczZlyKlucz', ZDROWIE);
+    ok.bezKlucza = bez.status === 401;
+    ok.zlyKlucz = zly.status === 401 && /klucz/i.test(zly.json.komunikat || '');
+    const w = await wyslij(klucz, ZDROWIE);
+    ok.zapis = w.status === 200 && w.json.ok === true && w.json.dni === 3 && /zapisano 3 dni/.test(w.json.komunikat || '');
+    if (!ok.zapis) uwagi += ` zapis=${JSON.stringify(w).slice(0, 300)}`;
+    const wiersze = await rest(`hyrox_dane_dzienne?select=data,dane&klient_id=eq.${kId}&data=in.(${DNI.join(',')})&order=data`, 'get', undefined, tokK) || [];
+    const d = Object.fromEntries(wiersze.map(r => [r.data, r.dane || {}]));
+    const d6 = d['2025-01-06'] || {}, d7 = d['2025-01-07'] || {};
+    ok.dane = d['2025-01-05']?.steps === 8120 && d6.steps === 10004 && d6.resting_hr === 57 && d6.active_calories === 613 && d6.bmr_kcal === 1710 && d6.total_calories_cpm === 2323
+      && d7.resting_hr === 55 && d7.hrv_sdnn_apple === 45 && d7.sleep_total_sec === 21000 && d7.sleep_deep_sec === 3600 && d7.sleep_rem_sec === 3600
+      && d7.sleep_awakenings === 1 && d7.vo2max_apple === 46.2 && d7.zrodlo_apple === true;
+    ok.scalone = d7.doms === 3;
+    if (!ok.dane || !ok.scalone) uwagi += ` dane=${JSON.stringify(d).slice(0, 400)}`;
+    const [prof] = await rest(`hyrox_profil?select=dane&klient_id=eq.${kId}`, 'get', undefined, tokK) || [];
+    ok.profil = prof?.dane?.vo2max_apple === 46.2 && prof?.dane?.vo2max_apple_data === '2025-01-07';
+    const wT = await wyslij(klucz, { kroki: '5 sty 2025 o 00:00;6 sty 2025 o 00:00;8200' }, false);
+    ok.wTresci = wT.status === 200 && wT.json.dni === 1;
+
+    // admin: diagnostyka przesłań (bez klucza w zapisie)
+    const st = await rest('rpc/hyrox_skrot_status', 'post', { p_klient_id: kId }, tokA);
+    const stK = await rest('rpc/hyrox_skrot_status', 'post', { p_klient_id: kId }, tokK);
+    ok.diagnostyka = Array.isArray(st?.przeslania) && st.przeslania.length === 2 && !JSON.stringify(st).includes(klucz) && /Głęboki/.test(st.przeslania[1].surowe || '')
+      && stK?.aktywny === true && stK.przeslania == null && !!stK.ostatnie_dane_at;
+
+    // nowy klucz – stary przestaje działać
+    await pa.reload(); await waitForApp(pa);
+    await pa.locator('[data-testid=hyrox-skrot-aktywny]').waitFor({ timeout: 20000 });
+    await pa.locator('[data-testid=hyrox-skrot] [data-testid=hyrox-skrot-utworz]').click();
+    await pa.locator('[data-testid=hyrox-skrot-klucz]').waitFor({ timeout: 15000 });
+    const klucz2 = (await pa.locator('[data-testid=hyrox-skrot-klucz]').innerText()).trim();
+    ok.nowyKlucz = klucz2 !== klucz && (await wyslij(klucz, { kroki: '' })).status === 401 && (await wyslij(klucz2, { kroki: '' })).status === 200;
+
+    // wyłączenie – klucz nie działa, zawodnik nie widzi panelu
+    await pa.locator('[data-testid=hyrox-skrot-wylacz]').click();
+    await pa.locator('[data-testid=hyrox-skrot-wylaczony]').waitFor({ timeout: 15000 });
+    ok.wylacz = (await wyslij(klucz2, { kroki: '' })).status === 401;
+    await pk.reload(); await waitForApp(pk);
+    await pk.locator('[data-testid=hyrox-garmin]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    await pk.waitForTimeout(1500);
+    ok.ukrytyPo = (await pk.locator('[data-testid=hyrox-skrot]').count()) === 0;
+  } catch (e) { uwagi += ` ${e.message.slice(0, 200)}`; }
+  record('klubowicz', 'czynność', 'HYROX Skrót: panel ukryty, dopóki admin nie włączy', ok.ukryty, { note: uwagi });
+  record('admin', 'czynność', 'HYROX Skrót: admin włącza i dostaje klucz (widoczny raz)', ok.admin && ok.klucz, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Skrót: zawodnik widzi panel bez klucza i bez diagnostyki', ok.widzi, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Skrót: dane z iPhone’a zapisane (tętno, HRV, sen z fazami, kroki, kcal, VO2max)', ok.zapis && ok.dane && ok.profil, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Skrót: dane dopisane do dnia (DOMS zostaje)', ok.scalone, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Skrót: klucz także w treści zapytania', ok.wTresci, { note: '' });
+  record('admin', 'czynność', 'HYROX Skrót: diagnostyka przesłań tylko u admina, bez klucza', ok.diagnostyka, { note: '' });
+  record('admin', 'czynność', 'HYROX Skrót: nowy klucz – stary nie działa', ok.nowyKlucz, { note: '' });
+  record('admin', 'czynność', 'HYROX Skrót: wyłączenie – klucz nie działa, panel znika u zawodnika', ok.wylacz && ok.ukrytyPo, { note: '' });
+  record('gość', 'zabezpieczenie', 'HYROX Skrót: bez klucza i ze złym kluczem – odrzucone', ok.bezKlucza && ok.zlyKlucz, { note: '' });
+
+  // zabezpieczenia
+  const cudzyStatus = anna ? await rest('rpc/hyrox_skrot_status', 'post', { p_klient_id: anna.id }, tokK) : null;
+  const cudzyKlucz = anna ? await rest('rpc/hyrox_skrot_utworz', 'post', { p_klient_id: anna.id }, tokK) : null;
+  const trenerKlucz = await rest('rpc/hyrox_skrot_utworz', 'post', { p_klient_id: kId }, tokT);
+  const goscKlucz = await rest('rpc/hyrox_skrot_utworz', 'post', { p_klient_id: kId });
+  const nieKlucz = (v) => !(typeof v === 'string' && v.startsWith('fm_sk_'));
+  record('klubowicz', 'zabezpieczenie', 'HYROX Skrót: klucz tylko dla siebie (zawodnik) albo od admina', cudzyStatus === null && nieKlucz(cudzyKlucz) && nieKlucz(trenerKlucz) && nieKlucz(goscKlucz),
+    { note: JSON.stringify([cudzyStatus, cudzyKlucz, trenerKlucz, goscKlucz]).slice(0, 160) });
+  const tabK = await rest('hyrox_skrot?select=*', 'get', undefined, tokK);
+  const tabA = await rest('hyrox_skrot?select=*', 'get', undefined, tokA);
+  const logA = await rest('hyrox_skrot_log?select=*', 'get', undefined, tokA);
+  record('klubowicz', 'zabezpieczenie', 'HYROX Skrót: klucze i przesłania niedostępne z aplikacji (nawet dla admina)',
+    Array.isArray(tabK) && tabK.length === 0 && Array.isArray(tabA) && tabA.length === 0 && Array.isArray(logA) && logA.length === 0, { note: JSON.stringify([tabK, tabA, logA]).slice(0, 120) });
+
+  await lokalne.dispose();
+  await rest('rpc/hyrox_skrot_wylacz', 'post', { p_klient_id: kId }, tokA);
+  await rest(`hyrox_dane_dzienne?klient_id=eq.${kId}&data=in.(${DNI.join(',')})`, 'delete', undefined, tokA);
+  if (profilPrzed) await rest(`hyrox_profil?klient_id=eq.${kId}`, 'patch', { dane: profilPrzed.dane }, tokA);
+  else await rest(`hyrox_profil?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: przed.aktywny }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  await ctxA.close(); await ctxK.close();
+}
+
 async function flowPortfelBonusUI(browser, shotsDir) {
   const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
   const tokA = await tokenFor('admin');
@@ -2850,7 +2997,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2863,6 +3010,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
+    if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -2945,6 +3093,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHyroxZawody(browser, shotsDir);
   await flowHyroxListaStartowa(browser, shotsDir);
   await flowHyroxStrava(browser, shotsDir);
+  await flowHyroxSkrot(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();
