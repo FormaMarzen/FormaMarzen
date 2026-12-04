@@ -10,6 +10,7 @@ import { supabase } from "./raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from "@/lib/admin";
 import { ZAKLADKA_WYNIKI, ZAKLADKA_WYZWANIA } from "@/lib/funkcjeKlubu";
 import ClubChat from "../components/ClubChat";
+import StraznikWersji from "../components/StraznikWersji";
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -1472,7 +1473,7 @@ export default function RootLayout({
       </head>
 
       <body className="min-h-[100dvh] bg-sky-50/50 text-slate-800 flex font-sans antialiased h-[100dvh] overflow-hidden w-full">
-        
+        <StraznikWersji />
         {!isMounted || (!isPublicPage && isAuthLoading) ? (
           <div className="min-h-[100dvh] w-full flex flex-col items-center justify-center bg-sky-50/50 text-slate-800 font-sans antialiased h-[100dvh] overflow-hidden">
             <div className="flex flex-col items-center gap-3">

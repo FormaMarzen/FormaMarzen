@@ -2227,6 +2227,62 @@ async function flowOdwolanieUI(browser, shotsDir) {
   }
 }
 
+// Ochrona przed starą wersją aplikacji (05.12): strażnik usuwania zapisów + adres wersji do samo-odświeżania.
+async function flowStraznikZapisow() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const ts = Date.now();
+  const Z = await utworzZajeciaRobota(tokA, `ROBOT Strażnik ${ts}`, 60);
+  if (!Z || !anna) { record('klubowicz', 'zabezpieczenie', 'strażnik zapisów: przygotowanie', true, { note: 'pominięte (północ)', skipped: true }); return; }
+  const inK = `(${Z.klucze.map(k => `"${k}"`).join(',')})`;
+  const annaZapis = async () => (await rest(`zapisy_zajec?select=id,status&class_key=in.${inK}&klient_id=eq.${anna.id}`, 'get', undefined, tokA)) || [];
+  const dodaj = (klient, status = 'zapisany') => rest('zapisy_zajec', 'post', { class_key: Z.klucze[0], klient_id: klient, status, ...(status === 'krzesełko' ? { waitlist_cutoff_minutes: 30 } : {}) }, tokA);
+  const usunAnne = tok => rest(`zapisy_zajec?class_key=in.${inK}&klient_id=eq.${anna.id}`, 'delete', undefined, tok);
+  try {
+    // 1. stara wersja: klubowicz usuwa wszystkich z nieodwołanych zajęć – cudzy zapis zostaje, własny znika, jest wpis w dzienniku
+    await dodaj(anna.id); await dodaj(kid);
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokK);
+    const po = (await rest(`zapisy_zajec?select=klient_id&class_key=in.${inK}`, 'get', undefined, tokA)) || [];
+    const log = (await rest(`booking_logs?select=id&action_type=eq.STALE_CLIENT_DELETE_BLOCKED&payload->>class_key=eq.${encodeURIComponent(Z.klucze[0])}`, 'get', undefined, tokA)) || [];
+    record('klubowicz', 'zabezpieczenie', 'strażnik zapisów: stara wersja nie wypisze innych z nieodwołanych zajęć (własny zapis usuwa)',
+      po.length === 1 && po[0].klient_id === anna.id && log.length === 1, { note: `zostało ${po.map(x => x.klient_id)}, dziennik ${log.length}` });
+
+    // 2. gość też nie
+    await usunAnne(undefined);
+    record('gość', 'zabezpieczenie', 'strażnik zapisów: gość nie usuwa cudzych zapisów', (await annaZapis()).length === 1);
+
+    // 3. cudze krzesełko (lista rezerwowa) – klubowicz może usunąć (zwalnianie po czasie gotowości)
+    await rest(`zapisy_zajec?class_key=in.${inK}&klient_id=eq.${anna.id}`, 'patch', { status: 'krzesełko', waitlist_cutoff_minutes: 30 }, tokA);
+    await usunAnne(tokK);
+    record('klubowicz', 'czynność', 'strażnik zapisów: zwolnienie cudzego krzesełka działa jak dotąd', (await annaZapis()).length === 0);
+
+    // 4. trener i administrator – jak dotąd
+    await dodaj(anna.id); await usunAnne(tokT);
+    const t = (await annaZapis()).length;
+    await dodaj(anna.id); await usunAnne(tokA);
+    record('trener', 'czynność', 'strażnik zapisów: trener i administrator wypisują jak dotąd', t === 0 && (await annaZapis()).length === 0, { note: `trener ${t}` });
+
+    // 5. zajęcia oficjalnie odwołane – klubowicz (nowa wersja po odwołaniu) usuwa wszystkich
+    await dodaj(anna.id);
+    await rest('rpc/odwolaj_zajecia_za_malo_osob', 'post', { p_klucze: Z.klucze, p_tytul: '', p_start: Z.t.hm, p_end: Z.t.hm, p_trainer: 'Robot', p_limit: 12 }, tokA);
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokK);
+    record('klubowicz', 'czynność', 'strażnik zapisów: po oficjalnym odwołaniu wypisanie uczestników działa', (await annaZapis()).length === 0);
+
+    // 6. adres wersji (samo-odświeżanie po wdrożeniu)
+    const w = await (await lokalnie()).get(`${BASE_URL}/api/wersja`);
+    const j = await w.json().catch(() => ({}));
+    record('gość', 'czynność', 'nowa wersja: adres /api/wersja podaje wersję aplikacji (bez pamięci podręcznej)',
+      w.status() === 200 && typeof j.wersja === 'string' && j.wersja.length > 0 && /no-store/.test(w.headers()['cache-control'] || ''), { note: JSON.stringify(j) });
+  } catch (e) {
+    record('klubowicz', 'zabezpieczenie', 'strażnik zapisów', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`nadpisania_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${Z.id}`, 'delete', undefined, tokA);
+  }
+}
+
 // Komunikat u admina na stronie głównej: klubowicz bez aktywnego karnetu, ale ze środkami w portfelu.
 async function flowPortfelBezKarnetuUI(browser, shotsDir) {
   const nazwa = 'admin: komunikat „bez karnetu, ale ze środkami w portfelu”';
@@ -3167,6 +3223,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_STRAZNIK) {
+    await flowStraznikZapisow();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_UMOWY) {
     await flowUmowyNieoplacone();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -3250,6 +3311,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKlienciListaDb();
   await flowAutomatyDb();
   await flowUmowyNieoplacone();
+  await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
   await flowKodRabatowyUI(browser, shotsDir);
