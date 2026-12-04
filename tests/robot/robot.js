@@ -198,7 +198,7 @@ async function flowBooking(page, shotsDir) {
   const role = 'klubowicz';
   const [klient] = await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.klubowicz.email}`);
   // Sprzątanie po poprzednich uruchomieniach (tylko testowa baza)
-  await rest(`zapisy_zajec?klient_id=eq.${klient.id}`, 'delete');
+  await rest(`zapisy_zajec?klient_id=eq.${klient.id}`, 'delete', undefined, await tokenFor('admin')); // gość nie usuwa cudzych zapisów (strażnik)
   const before = await rest(`zapisy_zajec?select=id,class_key,status&klient_id=eq.${klient.id}`);
   await page.goto(BASE_URL + '/');
   await waitForApp(page);
@@ -440,7 +440,7 @@ async function flowTrainerAttendance(browser, shotsDir) {
   if (!pick) { record('trener', 'czynność', 'zaznaczenie obecności', false, { skipped: true, note: 'brak zajęć trenera testowego w tym tygodniu' }); return; }
   const dd = String(pick.d.getDate()).padStart(2, '0'), mm = String(pick.d.getMonth() + 1).padStart(2, '0');
   const kid = await ownClientId();
-  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
+  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, await tokenFor('admin')); // gość nie usuwa cudzych zapisów (strażnik)
   const tokA = await tokenFor('admin');
   await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, tokA);
   const msgOdznaki = async () => {
@@ -493,7 +493,7 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const bezOdznak = Array.isArray(odznaki) && odznaki.length === 0 && noweMsg.length === 0;
   record('trener', 'czynność', 'obecność nie przyznaje odznak i nie wysyła powiadomień o odznakach', bezOdznak,
     { note: bezOdznak ? '' : `odznak: ${Array.isArray(odznaki) ? odznaki.length : '?'}, nowych wiadomości: ${noweMsg.length}` });
-  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete');
+  await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, await tokenFor('admin')); // gość nie usuwa cudzych zapisów (strażnik)
   // Sprzątanie (gdyby odznaka jednak została przyznana)
   await rest(`klub_odznaki_klubowicze?klient_id=eq.${kid}`, 'delete', undefined, tokA);
   for (const id of noweMsg) await rest(`czat_wiadomosci?id=eq.${id}`, 'delete', undefined, tokA);
@@ -2342,7 +2342,8 @@ async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   } finally {
     await ctx.close();
     if (az?.id) await rest(`automatyczne_zapisy?id=eq.${az.id}`, 'delete', undefined, tokA);
-    if (nowe.length) await rest(`zapisy_zajec?id=in.(${nowe.map(x => x.id).join(',')})`, 'delete', undefined, tokA);
+    const wszystkieNowe = ((await rest(`zapisy_zajec?select=id&klient_id=eq.${kid}&class_key=like.${G}_*`, 'get', undefined, tokA)) || []).filter(x => !przed.includes(x.id));
+    if (wszystkieNowe.length) await rest(`zapisy_zajec?id=in.(${wszystkieNowe.map(x => x.id).join(',')})`, 'delete', undefined, tokA);
     if (w?.id) await rest(`wydarzenia_kilkudniowe?id=eq.${w.id}`, 'delete', undefined, tokA);
   }
 }
