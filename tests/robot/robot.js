@@ -2176,6 +2176,57 @@ async function flowAutomatyUI(browser, shotsDir) {
   }
 }
 
+// Grafik (05.12): odwołane zajęcia mają na kafelku ramkę z powodem – „za mało chętnych (zapisanych/minimum)” albo „decyzja klubu”.
+async function flowOdwolanieUI(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const ts = Date.now();
+  const A = await utworzZajeciaRobota(tokA, `ROBOT Odwołane mało ${ts}`, 60);
+  const B = await utworzZajeciaRobota(tokA, `ROBOT Odwołane klub ${ts}`, 70);
+  if (!A || !B) { record('klubowicz', 'czynność', 'grafik: powód odwołania na kafelku', true, { note: 'pominięte (północ)', skipped: true }); return; }
+  const inK = x => `(${x.klucze.map(k => `"${k}"`).join(',')})`;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    for (const x of [A, B]) {
+      await rest('rpc/odwolaj_zajecia_za_malo_osob', 'post', { p_klucze: x.klucze, p_tytul: '', p_start: x.t.hm, p_end: x.t.hm, p_trainer: 'Robot', p_limit: 12 }, tokA);
+    }
+    await rest('booking_logs', 'post', { action_type: 'CLASS_AUTO_CANCELLED', status: 'SUCCESS', reason: 'ROBOT – odwołanie testowe', rule_applied: `auto_cancel_guard_${A.klucze[0]}`,
+      payload: { class_key: A.klucze[0], participants_count: 1, min_required: 3 } }, tokA);
+    const gosc = await rest('rpc/grafik_odwolania_powody', 'post', {});
+    record('gość', 'czynność', 'grafik: powód odwołania czytelny także bez logowania (tylko liczby)',
+      Array.isArray(gosc) && gosc.some(p => p.k === A.klucze[0] && p.z === 1 && p.m === 3) && gosc.every(p => Object.keys(p).sort().join() === 'k,m,z'),
+      { note: Array.isArray(gosc) ? `${gosc.length} wpisów` : JSON.stringify(gosc).slice(0, 80) });
+
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const kafelek = x => page.locator(`h3[title="${x}"]`).locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]');
+    const ramkaA = kafelek(`ROBOT Odwołane mało ${ts}`).locator('[data-testid="zajecia-odwolane"]');
+    const ramkaB = kafelek(`ROBOT Odwołane klub ${ts}`).locator('[data-testid="zajecia-odwolane"]');
+    await ramkaA.waitFor({ timeout: 30000 }).catch(() => {});
+    const rA = await ramkaA.getAttribute('data-rodzaj').catch(() => null);
+    const tA = (await ramkaA.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const rB = await ramkaB.getAttribute('data-rodzaj').catch(() => null);
+    const tB = (await ramkaB.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await ramkaA.scrollIntoViewIfNeeded().catch(() => {});
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_odwolane_zajecia.png') }).catch(() => {});
+    await kafelek(`ROBOT Odwołane mało ${ts}`).screenshot({ path: path.join(shotsDir, 'klubowicz_odwolane_kafelek_za_malo.png') }).catch(() => {});
+    await kafelek(`ROBOT Odwołane klub ${ts}`).screenshot({ path: path.join(shotsDir, 'klubowicz_odwolane_kafelek_klub.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'grafik: odwołane z braku chętnych – „Odwołane, za mało chętnych 1/3” na kafelku',
+      rA === 'za_malo' && /ODWOŁANE/i.test(tA) && /Za mało chętnych/.test(tA) && /1\/3/.test(tA), { note: `${rA}: ${tA}` });
+    record('klubowicz', 'czynność', 'grafik: odwołane przez klub – „Odwołane, decyzja klubu” na kafelku',
+      rB === 'klub' && /Decyzja klubu/.test(tB) && !/Za mało/.test(tB), { note: `${rB}: ${tB}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'grafik: powód odwołania na kafelku', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    for (const x of [A, B]) {
+      await rest(`nadpisania_zajec?class_key=in.${inK(x)}`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${x.id}`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 // Komunikat u admina na stronie głównej: klubowicz bez aktywnego karnetu, ale ze środkami w portfelu.
 async function flowPortfelBezKarnetuUI(browser, shotsDir) {
   const nazwa = 'admin: komunikat „bez karnetu, ale ze środkami w portfelu”';
@@ -3086,7 +3137,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3100,6 +3151,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
+    if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -3203,6 +3255,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKodRabatowyUI(browser, shotsDir);
   await flowAutoOdwolanieUI(browser, shotsDir);
   await flowAutomatyUI(browser, shotsDir);
+  await flowOdwolanieUI(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
   await flowPortfelBonusUI(browser, shotsDir);

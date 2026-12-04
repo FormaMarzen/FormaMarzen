@@ -1614,9 +1614,17 @@ export default function DashboardPage() {
     return false;
   };
 
-  const checkClassAutoCancellation = (classItem: any, displayDate: string, signups: any[]) => {
+  // rodzaj: 'za_malo' – za mało chętnych (zapisanych / minimum), 'klub' – odwołane ręcznie przez klub
+  type StatusOdwolania = { isAutoCancelled: boolean; reason: string; rodzaj?: 'za_malo' | 'klub'; zapisanych?: number; minimum?: number };
+  const checkClassAutoCancellation = (classItem: any, displayDate: string, signups: any[]): StatusOdwolania => {
     if (!classItem || classItem.isUsunięte) return { isAutoCancelled: false, reason: '' };
-    if (classItem.isOdwołane) return { isAutoCancelled: true, reason: 'ODWOŁANE PRZEZ KLUB' };
+    if (classItem.isOdwołane) {
+      const info = classItem.odwolanieZaMaloOsob;
+      return info
+        ? { isAutoCancelled: true, rodzaj: 'za_malo', zapisanych: info.zapisanych, minimum: info.minimum,
+            reason: `Zajęcia odwołane – za mało chętnych (zapisanych ${info.zapisanych}, minimum ${info.minimum}).` }
+        : { isAutoCancelled: true, rodzaj: 'klub', reason: 'Zajęcia odwołane przez klub.' };
+    }
     
     if (classItem.prevent_auto_cancel || classItem.manual_restore) {
       return { isAutoCancelled: false, reason: '' };
@@ -1658,7 +1666,10 @@ export default function DashboardPage() {
         if (activeCount < minRequired) {
           return {
             isAutoCancelled: true,
-            reason: `ODWOŁANE (Brak min. liczby osób: ${activeCount}/${minRequired})`
+            rodzaj: 'za_malo',
+            zapisanych: activeCount,
+            minimum: minRequired,
+            reason: `Zajęcia odwołane – za mało chętnych (zapisanych ${activeCount}, minimum ${minRequired}).`
           };
         }
       }
@@ -1978,7 +1989,8 @@ export default function DashboardPage() {
         rawWydarzeniaData,
         limityKlubowiczowData,
         countdownRes,
-        manualRestoreLogsRes
+        manualRestoreLogsRes,
+        odwolaniaPowodyRes
       ] = await Promise.all([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
         supabase.auth.getSession(),
@@ -2001,7 +2013,9 @@ export default function DashboardPage() {
         fetchAllFromSupabase('wydarzenia_kilkudniowe', 'date_from', true, 50),
         fetchAllFromSupabase('indywidualne_limity_zapisow', 'created_at', false, 10),
         supabase.from('odliczanie_wydarzen').select('*').gte('data_wydarzenia', todayIsoInit).order('data_wydarzenia', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500)
+        supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500),
+        // powód odwołania na kafelku: zajęcia odwołane z powodu małej liczby osób (zapisanych / minimum)
+        supabase.rpc('grafik_odwolania_powody')
       ]);
 
       const manuallyRestoredKeysSet = new Set<string>();
@@ -2596,6 +2610,17 @@ export default function DashboardPage() {
       }
       setJednorazoweZajecia(mappedJednorazowe);
 
+      // Odwołania „za mało chętnych”: klucz zajęć (każdy wariant daty) -> zapisanych i wymagane minimum
+      const powodyOdwolan: { [key: string]: { zapisanych: number; minimum: number } } = {};
+      if (Array.isArray(odwolaniaPowodyRes?.data)) {
+        (odwolaniaPowodyRes.data as { k?: string; z?: number; m?: number }[]).forEach(p => {
+          if (!p?.k || !p.k.includes('_')) return;
+          const i = p.k.lastIndexOf('_');
+          const info = { zapisanych: Number(p.z) || 0, minimum: Number(p.m) || 0 };
+          getKeysVariants(p.k.substring(0, i), p.k.substring(i + 1)).forEach(vk => { powodyOdwolan[vk] = info; });
+        });
+      }
+
       const nadpisaniaMap: { [key: string]: any } = {};
       if (nadpisaniaData) {
         nadpisaniaData.forEach((n: any) => {
@@ -2607,6 +2632,7 @@ export default function DashboardPage() {
             limit: n.limit, 
             isOdwołane: n.is_odwolane, 
             isUsunięte: n.is_usuniete,
+            odwolanieZaMaloOsob: n.is_odwolane ? (powodyOdwolan[n.class_key] || null) : null,
             prevent_auto_cancel: isExplicitlyRestored,
             manual_restore: isExplicitlyRestored
           };
@@ -6850,8 +6876,8 @@ export default function DashboardPage() {
                           >
                             <div className="flex justify-between items-center gap-1.5">
                               <div className="flex items-baseline gap-1.5 truncate">
-                                <span className="text-xs sm:text-sm font-black text-slate-900 shrink-0">{item.start}</span>
-                                <h3 className="text-[11px] sm:text-xs font-bold text-slate-800 truncate" title={item.title}>{item.title}</h3>
+                                <span className={`text-xs sm:text-sm font-black shrink-0 ${isClassCancelled && !item.isUsunięte ? 'text-slate-400 line-through decoration-rose-400' : 'text-slate-900'}`}>{item.start}</span>
+                                <h3 className={`text-[11px] sm:text-xs font-bold truncate ${isClassCancelled && !item.isUsunięte ? 'text-slate-400 line-through decoration-rose-400' : 'text-slate-800'}`} title={item.title}>{item.title}</h3>
                               </div>
                               
                               <div className="flex items-center gap-1 shrink-0">
@@ -6987,8 +7013,27 @@ export default function DashboardPage() {
                                 USUNIĘTE
                               </div>
                             ) : isClassCancelled ? (
-                              <div className="py-0.5 px-2 bg-rose-100 text-rose-800 font-black text-center rounded text-[10px] uppercase tracking-wider border border-rose-200 leading-tight">
-                                {autoCancelStatus.reason || 'ODWOŁANE PRZEZ KLUB'}
+                              <div
+                                data-testid="zajecia-odwolane"
+                                data-rodzaj={autoCancelStatus.rodzaj || 'klub'}
+                                className="flex items-center gap-2 rounded-lg border border-rose-200 bg-gradient-to-r from-rose-50 to-white px-2 py-1.5 shadow-xs"
+                              >
+                                <span className="w-6 h-6 shrink-0 rounded-full bg-rose-500 text-white flex items-center justify-center text-[11px] font-black shadow-sm" aria-hidden="true">✕</span>
+                                <div className="min-w-0 leading-tight">
+                                  <div className="text-[10px] font-black uppercase tracking-wider text-rose-700">Odwołane</div>
+                                  {autoCancelStatus.rodzaj === 'za_malo' ? (
+                                    <div className="text-[10px] font-semibold text-rose-900/80">
+                                      Za mało chętnych
+                                      {autoCancelStatus.minimum ? (
+                                        <span className="ml-1 inline-flex items-center rounded-full bg-rose-100 border border-rose-200 px-1.5 py-px font-black text-rose-800" data-testid="zajecia-odwolane-liczby">
+                                          👥 {autoCancelStatus.zapisanych ?? 0}/{autoCancelStatus.minimum}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  ) : (
+                                    <div className="text-[10px] font-semibold text-rose-900/80">Decyzja klubu</div>
+                                  )}
+                                </div>
                               </div>
                             ) : (
                               <div className="flex items-center justify-between gap-1 text-[10px]">
