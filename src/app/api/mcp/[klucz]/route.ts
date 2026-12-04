@@ -17,7 +17,7 @@ const NARZEDZIA = [
   {
     name: 'pobierz_dane_hyrox',
     title: 'Pobierz moje dane treningowe (HYROX)',
-    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), jedzenie z Fitatu (kcal, białko, węglowodany, tłuszcz), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, waga i skład ciała (90 dni), DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
+    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: zawody, do których się przygotowuje (data, miejsce, dni i tygodnie do startu, kategoria, godzina startu), regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), jedzenie z Fitatu (kcal, białko, węglowodany, tłuszcz), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, waga i skład ciała (90 dni), DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
@@ -89,7 +89,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ klu
         protocolVersion: WERSJE.includes(chce) ? chce : WERSJE[1],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'forma-marzen-hyrox', title: 'Forma Marzeń – HYROX', version: '1.0.0' },
-        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zegarek Garmin, DOMS/RPE, plany, rodzaj treningu: personalny albo grupowy). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych, a sprawdz_grafik przy planowaniu kolejnego tygodnia (grafik zajęć klubu i zapisy zawodnika).',
+        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zawody i odliczanie do startu, zegarek Garmin, DOMS/RPE, plany, rodzaj treningu: personalny albo grupowy). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych, a sprawdz_grafik przy planowaniu kolejnego tygodnia (grafik zajęć klubu i zapisy zawodnika).',
       }));
     }
     case 'ping':

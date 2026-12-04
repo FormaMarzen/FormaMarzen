@@ -19,6 +19,7 @@ import PanelFitatu from './PanelFitatu';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import RodzajTreningu from './RodzajTreningu';
+import ZawodyZawodnika from './ZawodyZawodnika';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
 import EksportTygodnia from './EksportTygodnia';
 
@@ -330,6 +331,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       </div>
 
       {komunikat && <div className="bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold rounded-xl px-4 py-2" data-testid="hyrox-komunikat">{komunikat}</div>}
+
+      {/* ZAWODY: ODLICZANIE DO NAJBLIŻSZYCH, START, HISTORIA */}
+      <ZawodyZawodnika supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} />
 
       {/* PLAN NA NAJBLIŻSZY TYDZIEŃ */}
       <section className="bg-white border-2 border-amber-300 rounded-2xl p-4 shadow-sm space-y-3" data-testid="hyrox-plan-tygodnia">

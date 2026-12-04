@@ -2444,6 +2444,143 @@ async function flowHyroxRodzajUI(browser, shotsDir) {
   await ctx.close();
 }
 
+async function flowHyroxZawody(browser, shotsDir) {
+  // HYROX: zawody zawodnika – lista z hyroxpoland.com, start, wydarzenie ręczne, odliczanie u zawodnika, zabezpieczenia
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kId = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const probaTabeli = await rest('hyrox_zawody?select=id&limit=1', 'get', undefined, tokA);
+  if (!Array.isArray(probaTabeli)) { record('admin', 'czynność', 'HYROX zawody: tabela w bazie', false, { note: 'brak tabeli hyrox_zawody' }); return; }
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${kId}`, 'get', undefined, tokA) || [];
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: true }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: kId, aktywny: true }, tokA);
+  await rest(`hyrox_zawody?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  const zawody = async () => (await rest(`hyrox_zawody?select=*&klient_id=eq.${kId}&order=data_od`, 'get', undefined, tokA)) || [];
+  const dzisW = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' }).format(new Date());
+  const plusDni = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  const dataBiegu = plusDni(dzisW, 30);
+
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ok = { brak: false, lista: false, hyrox: false, start: false, reczne: false, glowne: false, historia: false, home: false, okno: false, bezEdycji: false };
+  let uwagi = '';
+  try {
+    const page = await ctxA.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    const otworz = async () => {
+      await page.goto(BASE_URL + '/hyrox'); await waitForApp(page);
+      await page.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Testowy' }).first().click({ timeout: 20000 });
+      await page.locator('[data-testid=hyrox-zawody]').waitFor({ timeout: 20000 });
+    };
+    await login(page, 'admin');
+    await otworz();
+    ok.brak = await page.locator('[data-testid=hyrox-zawody-brak]').isVisible().catch(() => false);
+    // lista zawodów HYROX w Polsce (hyroxpoland.com)
+    await page.locator('[data-testid=hyrox-zawody-dodaj-hyrox]').click();
+    await page.locator('[data-testid=hyrox-zawody-propozycja]').first().waitFor({ timeout: 45000 });
+    const propozycje = await page.locator('[data-testid=hyrox-zawody-propozycja]').allInnerTexts();
+    ok.lista = propozycje.length > 0 && propozycje.some(t => /KRAK/i.test(t));
+    if (!ok.lista) uwagi += ` lista=${JSON.stringify(propozycje).slice(0, 200)}`;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_zawody_lista.png') }).catch(() => {});
+    await page.locator('[data-testid=hyrox-zawody-propozycja]', { hasText: /KRAK/i }).first().locator('[data-testid=hyrox-zawody-wybierz]').click();
+    await page.locator('[data-testid=hyrox-zawody-glowne]', { hasText: /KRAK/i }).waitFor({ timeout: 15000 });
+    let z = (await zawody())[0] || {};
+    ok.hyrox = z.zrodlo === 'hyroxpoland' && /krakow/.test(z.zrodlo_id || '') && !!z.data_od && /EXPO/i.test(z.miejsce || '') && Array.isArray(z.harmonogram) && z.harmonogram.length > 0;
+    if (!ok.hyrox) uwagi += ` hyrox=${JSON.stringify({ ...z, harmonogram: (z.harmonogram || []).length })}`;
+    // start zawodnika: kategoria, dzień, godzina
+    await page.locator('[data-testid=hyrox-zawody-glowne] [data-testid=hyrox-zawody-start]').click();
+    const ed = page.locator('[data-testid=hyrox-zawody-start-edycja]');
+    await ed.locator('[data-testid=hyrox-zawody-kategoria]').selectOption('HYROX MEN');
+    const dni = await ed.locator('[data-testid=hyrox-zawody-dzien] option').evaluateAll(o => o.map(x => x.value).filter(Boolean));
+    await ed.locator('[data-testid=hyrox-zawody-dzien]').selectOption(dni[1] || dni[0]);
+    await ed.locator('[data-testid=hyrox-zawody-godzina]').fill('09:20');
+    await ed.locator('[data-testid=hyrox-zawody-start-zapisz]').click();
+    await page.locator('[data-testid=hyrox-zawody-komunikat]', { hasText: 'Zapisano start' }).waitFor({ timeout: 10000 });
+    z = (await zawody())[0] || {};
+    ok.start = z.kategoria === 'HYROX MEN' && z.dzien_startu === (dni[1] || dni[0]) && String(z.godzina_startu || '').startsWith('09:20')
+      && (await page.locator('[data-testid=hyrox-zawody-glowne]').innerText()).includes('09:20');
+    if (!ok.start) uwagi += ` start=${z.kategoria}/${z.dzien_startu}/${z.godzina_startu}`;
+    // wydarzenie ręczne (bieg) za 30 dni – staje się głównym (najbliższe)
+    await page.locator('[data-testid=hyrox-zawody-dodaj-reczne]').click();
+    const f = page.locator('[data-testid=hyrox-zawody-formularz]');
+    await f.locator('[data-testid=hyrox-zawody-rodzaj]').selectOption('bieg');
+    await f.locator('[data-testid=hyrox-zawody-nazwa]').fill('Bieg testowy robota');
+    await f.locator('[data-testid=hyrox-zawody-od]').fill(dataBiegu);
+    await f.locator('[data-testid=hyrox-zawody-miejsce]').fill('Kraków, Błonia');
+    await f.locator('[data-testid=hyrox-zawody-dodaj-zapisz]').click();
+    await page.locator('[data-testid=hyrox-zawody-glowne]', { hasText: 'Bieg testowy robota' }).waitFor({ timeout: 15000 });
+    const lista = await zawody();
+    ok.reczne = lista.some(x => x.nazwa === 'Bieg testowy robota' && x.rodzaj === 'bieg' && x.zrodlo === 'reczne' && x.data_od === dataBiegu);
+    ok.glowne = (await page.locator('[data-testid=hyrox-zawody-odliczanie]').innerText()).includes('30')
+      && (await page.locator('[data-testid=hyrox-zawody-pozycja]', { hasText: /KRAK/i }).count()) === 1;
+    // minione zawody -> historia
+    await rest('hyrox_zawody', 'post', { klient_id: kId, rodzaj: 'hyrox', zrodlo: 'reczne', nazwa: 'Stare zawody robota', data_od: plusDni(dzisW, -60) }, tokA);
+    await otworz();
+    await page.locator('[data-testid=hyrox-zawody-historia-przycisk]').click();
+    ok.historia = (await page.locator('[data-testid=hyrox-zawody-historia]', { hasText: 'Stare zawody robota' }).count()) === 1;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_zawody.png'), fullPage: false }).catch(() => {});
+
+    // zawodnik: odliczanie na stronie głównej i w oknie HYROX (bez edycji)
+    const pk = await ctxK.newPage();
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/'); await waitForApp(pk);
+    await pk.locator('[data-testid=odliczanie-zawodow]').waitFor({ timeout: 20000 });
+    const tHome = await pk.locator('[data-testid=odliczanie-zawodow]').innerText();
+    ok.home = tHome.includes('Bieg testowy robota') && (await pk.locator('[data-testid=odliczanie-zawodow-dni]').innerText()).trim() === '30';
+    if (!ok.home) uwagi += ` home=${tHome.replace(/\s+/g, ' ').slice(0, 150)}`;
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_odliczanie_zawodow.png') }).catch(() => {});
+    await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
+    await pk.locator('[data-testid=hyrox-zawody-glowne]').waitFor({ timeout: 20000 });
+    ok.okno = (await pk.locator('[data-testid=hyrox-zawody-pozycja]', { hasText: '09:20' }).count()) === 1;
+    ok.bezEdycji = (await pk.locator('[data-testid=hyrox-zawody-dodaj-hyrox], [data-testid=hyrox-zawody-start], [data-testid=hyrox-zawody-usun]').count()) === 0;
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_hyrox_zawody.png') }).catch(() => {});
+  } catch (e) { uwagi += ` ${e.message.slice(0, 200)}`; }
+  record('admin', 'czynność', 'HYROX zawody: brak zawodów na początku', ok.brak, { note: uwagi });
+  record('admin', 'czynność', 'HYROX zawody: lista zawodów w Polsce z hyroxpoland.com', ok.lista, { note: '' });
+  record('admin', 'czynność', 'HYROX zawody: wybór HYROX Kraków (data, miejsce, harmonogram)', ok.hyrox, { note: '' });
+  record('admin', 'czynność', 'HYROX zawody: start zawodnika (kategoria, dzień, godzina)', ok.start, { note: '' });
+  record('admin', 'czynność', 'HYROX zawody: wydarzenie wpisane ręcznie (bieg)', ok.reczne, { note: '' });
+  record('admin', 'czynność', 'HYROX zawody: najbliższe = główne, odliczanie 30 dni', ok.glowne, { note: '' });
+  record('admin', 'czynność', 'HYROX zawody: minione w historii', ok.historia, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX zawody: odliczanie na stronie głównej', ok.home, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX zawody: zawody i godzina startu w oknie HYROX', ok.okno, { note: '' });
+  record('klubowicz', 'zabezpieczenie', 'HYROX zawody: zawodnik bez przycisków edycji', ok.bezEdycji, { note: '' });
+
+  // zabezpieczenia w bazie
+  const ileK = (await zawody()).length;
+  const wstawK = await rest('hyrox_zawody', 'post', { klient_id: kId, nazwa: 'Wpis zawodnika', data_od: dataBiegu }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX zawody: zawodnik nie doda zawodów', (await zawody()).length === ileK, { note: Array.isArray(wstawK) && wstawK.length ? 'DODANO' : '' });
+  await rest(`hyrox_zawody?klient_id=eq.${kId}`, 'patch', { nazwa: 'Zmienione przez zawodnika' }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX zawody: zawodnik nie zmieni zawodów', !(await zawody()).some(x => x.nazwa === 'Zmienione przez zawodnika'), { note: '' });
+  let annaId = null;
+  if (anna) {
+    const [w] = await rest('hyrox_zawody', 'post', { klient_id: anna.id, nazwa: 'Zawody Anny (robot)', data_od: dataBiegu }, tokA) || [];
+    annaId = w?.id || null;
+    const widziK = await rest(`hyrox_zawody?select=id&klient_id=eq.${anna.id}`, 'get', undefined, tokK);
+    record('klubowicz', 'zabezpieczenie', 'HYROX zawody: nie widać cudzych zawodów', Array.isArray(widziK) && widziK.length === 0, { note: Array.isArray(widziK) ? `${widziK.length}` : 'błąd' });
+  }
+  // lista z hyroxpoland.com tylko dla administratora
+  const lokalne = await require('playwright').request.newContext(); // bez pośrednika sieci (aplikacja działa lokalnie)
+  const apiZawody = async tok => (await lokalne.post(`${BASE_URL}/api/hyrox/zawody`, { headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}) }, data: {} })).status();
+  const [sGosc, sK] = [await apiZawody(null), await apiZawody(tokK)];
+  await lokalne.dispose();
+  record('klubowicz', 'zabezpieczenie', 'HYROX zawody: lista z hyroxpoland.com tylko dla admina', sGosc === 401 && sK === 403, { note: `gość ${sGosc}, klubowicz ${sK}` });
+  const widziT = await rest('hyrox_zawody?select=id', 'get', undefined, tokT);
+  record('trener', 'zabezpieczenie', 'HYROX zawody: trener nie widzi zawodów zawodników', Array.isArray(widziT) && widziT.length === 0, { note: Array.isArray(widziT) ? `${widziT.length}` : 'błąd' });
+  const zlyLink = await rest('hyrox_zawody', 'post', { klient_id: kId, nazwa: 'Zły link', data_od: dataBiegu, link: 'javascript:alert(1)' }, tokA);
+  const zleDaty = await rest('hyrox_zawody', 'post', { klient_id: kId, nazwa: 'Złe daty', data_od: dataBiegu, data_do: plusDni(dataBiegu, -1) }, tokA);
+  const poZlych = await zawody();
+  record('admin', 'zabezpieczenie', 'HYROX zawody: baza odrzuca zły link i złe daty', !poZlych.some(x => ['Zły link', 'Złe daty'].includes(x.nazwa)),
+    { note: [zlyLink, zleDaty].map(x => (Array.isArray(x) ? 'zapisano' : 'odrzucono')).join(', ') });
+
+  // sprzątanie
+  await rest(`hyrox_zawody?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  if (annaId) await rest(`hyrox_zawody?id=eq.${annaId}`, 'delete', undefined, tokA);
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: przed.aktywny }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  await ctxA.close(); await ctxK.close();
+}
+
 async function flowPortfelBonusUI(browser, shotsDir) {
   const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
   const tokA = await tokenFor('admin');
@@ -2495,7 +2632,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2507,6 +2644,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
+    if (process.env.ONLY_ZAWODY) await flowHyroxZawody(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -2585,6 +2723,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHealthData(browser, shotsDir);
   await flowHyrox(browser, shotsDir);
   await flowHyroxRodzajUI(browser, shotsDir);
+  await flowHyroxZawody(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();
