@@ -6,6 +6,8 @@ import HistoriaKarnetow from '@/components/HistoriaKarnetow';
 import PrzelacznikHyrox from '@/components/hyrox/PrzelacznikHyrox';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
+import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } from '@/lib/dostepyDodatkowe';
+import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -948,11 +950,33 @@ export default function KlienciPage() {
     }
   };
 
+  // Zajęcia objęte dostępem dodatkowym klubowicza (np. HYROX Kraków) nie zabrały wejścia – wypisanie go nie zwraca.
+  const zajeciaZDostepu = (klient: KlientZDostepami, classKey: string): boolean => {
+    if (!classKey || String(classKey).startsWith('auto_')) return false;
+    const cd = findClassDetailsInGrafik(classKey, zapisaneZajecia, jednorazoweZajecia, nadpisaneZajeciaDni);
+    return !!(cd && dostepObejmujeZajecia(klient, cd.title, cd.isoDateStr));
+  };
+
+  const zapiszDostepyDodatkowe = async (lista: DostepDodatkowy[]): Promise<boolean> => {
+    if (!profileClient) return false;
+    const { error } = await supabase.from('klienci').update({ dostepy_dodatkowe: lista }).eq('id', profileClient.id);
+    if (error) {
+      alert(`Nie udało się zapisać dostępu: ${error.message}`);
+      return false;
+    }
+    const zmieniony = { ...profileClient, dostepy_dodatkowe: lista };
+    setProfileClient(zmieniony);
+    setClients(prev => prev.map(c => c.id === profileClient.id ? { ...c, dostepy_dodatkowe: lista } : c));
+    loadData(profileClient.id);
+    return true;
+  };
+
   const handleAutoWypiszPoZablokowaniu = async (klientId: number, targetClientObj: any, powodBlokadyText: string) => {
     const now = new Date();
     const todayBeginning = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     let cancelledCount = 0;
+    let doZwrotu = 0;
     const { data: userSignups } = await supabase
       .from('zapisy_zajec')
       .select('*')
@@ -968,6 +992,7 @@ export default function KlienciPage() {
             .eq('class_key', signup.class_key)
             .eq('klient_id', klientId);
           cancelledCount++;
+          if (!zajeciaZDostepu(targetClientObj, signup.class_key)) doZwrotu++;
 
           await promoteWaitlistForClass(signup.class_key);
         }
@@ -978,11 +1003,11 @@ export default function KlienciPage() {
       let updatedKarnety = safeJsonParse(targetClientObj.karnetyKlubowicza, []);
       const passIndex = updatedKarnety.findIndex((k: any) => k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
 
-      if (passIndex !== -1) {
+      if (passIndex !== -1 && doZwrotu > 0) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
         updatedKarnety[passIndex] = {
           ...updatedKarnety[passIndex],
-          pozostaloWejsc: currentRemaining + cancelledCount
+          pozostaloWejsc: currentRemaining + doZwrotu
         };
         await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', klientId);
       }
@@ -990,7 +1015,7 @@ export default function KlienciPage() {
       await supabase.from('transakcje').insert([{
         klient_id: klientId,
         typ_operacji: 'zajecia_wypis',
-        opis: `Wypisanie przez klub: automatycznie anulowano ${cancelledCount} przyszłych rezerwacji z powodu blokady konta (${powodBlokadyText}). Zwrócono ${cancelledCount} wejść do puli.`
+        opis: `Wypisanie przez klub: automatycznie anulowano ${cancelledCount} przyszłych rezerwacji z powodu blokady konta (${powodBlokadyText}). Zwrócono ${doZwrotu} wejść do puli.`
       }]);
     }
   };
@@ -1000,6 +1025,8 @@ export default function KlienciPage() {
     const todayBeginning = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     let cancelledCount = 0;
+    let doZwrotu = 0;
+    const { data: klientDostepy } = await supabase.from('klienci').select('dostepy_dodatkowe').eq('id', klientId).maybeSingle();
     const { data: userSignups } = await supabase
       .from('zapisy_zajec')
       .select('*')
@@ -1020,6 +1047,7 @@ export default function KlienciPage() {
             .eq('class_key', signup.class_key)
             .eq('klient_id', klientId);
           cancelledCount++;
+          if (!zajeciaZDostepu(klientDostepy, signup.class_key)) doZwrotu++;
 
           await promoteWaitlistForClass(signup.class_key);
         }
@@ -1032,11 +1060,11 @@ export default function KlienciPage() {
         let updatedKarnety = safeJsonParse(klientData.karnetyKlubowicza, []);
         const passIndex = updatedKarnety.findIndex((k: any) => k.nazwa === nazwaKarnetu && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
 
-        if (passIndex !== -1) {
+        if (passIndex !== -1 && doZwrotu > 0) {
           const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
           updatedKarnety[passIndex] = {
             ...updatedKarnety[passIndex],
-            pozostaloWejsc: currentRemaining + cancelledCount
+            pozostaloWejsc: currentRemaining + doZwrotu
           };
           await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', klientId);
         }
@@ -1045,7 +1073,7 @@ export default function KlienciPage() {
       await supabase.from('transakcje').insert([{
         klient_id: klientId,
         typ_operacji: 'zajecia_wypis',
-        opis: `Wypisanie przez klub: automatycznie anulowano ${cancelledCount} przyszłych rezerwacji z powodu zawieszenia karnetu ${nazwaKarnetu}. Zwrócono ${cancelledCount} wejść do puli.`
+        opis: `Wypisanie przez klub: automatycznie anulowano ${cancelledCount} przyszłych rezerwacji z powodu zawieszenia karnetu ${nazwaKarnetu}. Zwrócono ${doZwrotu} wejść do puli.`
       }]);
     }
   };
@@ -1055,7 +1083,8 @@ export default function KlienciPage() {
     isSubmittingRef.current = true;
 
     try {
-      const zwrocicWejscie = confirm("Czy zwrócić klubowiczowi wejście na karnet?");
+      const bezWejscia = zajeciaZDostepu(profileClient, zajecieItem.classKey);
+      const zwrocicWejscie = !bezWejscia && confirm("Czy zwrócić klubowiczowi wejście na karnet?");
 
       let karnetyZaktualizowane = safeJsonParse(profileClient.karnetyKlubowicza, []);
       if (zwrocicWejscie) {
@@ -1121,7 +1150,7 @@ export default function KlienciPage() {
         typ_operacji: 'zajecia_wypis',
         kwota: null,
         class_key: zajecieItem.classKey || null,
-        opis: `${profileClient.firstName} ${profileClient.lastName} Wypisanie z treningu przez klub: ${sessionName} (${sessionDate}).${zwrocicWejscie ? ' Zwrócono 1 wejście do puli.' : ''}`
+        opis: `${profileClient.firstName} ${profileClient.lastName} Wypisanie z treningu przez klub: ${sessionName} (${sessionDate}).${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : zwrocicWejscie ? ' Zwrócono 1 wejście do puli.' : ''}`
       }]);
 
       await loadData(profileClient.id);
@@ -1139,7 +1168,9 @@ export default function KlienciPage() {
 
     isSubmittingRef.current = true;
     try {
-      const zwrocicWejscia = confirm(`Czy zwrócić klubowiczowi wejścia na karnet za anulowane rezerwacje (${upcomingItems.length} wejść)?`);
+      // Bez zajęć z dostępu dodatkowego – one nie zabrały wejścia.
+      const liczbaDoZwrotu = upcomingItems.filter(it => !zajeciaZDostepu(profileClient, it.classKey)).length;
+      const zwrocicWejscia = liczbaDoZwrotu > 0 && confirm(`Czy zwrócić klubowiczowi wejścia na karnet za anulowane rezerwacje (${liczbaDoZwrotu} wejść)?`);
 
       let karnetyZaktualizowane = safeJsonParse(profileClient.karnetyKlubowicza, []);
       if (zwrocicWejscia) {
@@ -1148,7 +1179,7 @@ export default function KlienciPage() {
           const currentRemaining = parseInt(karnetyZaktualizowane[passIndex].pozostaloWejsc, 10) || 0;
           karnetyZaktualizowane[passIndex] = {
             ...karnetyZaktualizowane[passIndex],
-            pozostaloWejsc: currentRemaining + upcomingItems.length,
+            pozostaloWejsc: currentRemaining + liczbaDoZwrotu,
             zeroEntriesGraceUntil: null,
             statusTekst: karnetyZaktualizowane[passIndex].waznyDo ? `Ważny do: ${karnetyZaktualizowane[passIndex].waznyDo}` : 'Aktywny'
           };
@@ -1196,7 +1227,7 @@ export default function KlienciPage() {
         klient_id: profileClient.id,
         typ_operacji: 'zajecia_wypis',
         kwota: null,
-        opis: `${profileClient.firstName} ${profileClient.lastName} Masowe wypisanie ze wszystkich nadchodzących zajęć (${upcomingItems.length} treningów) przez klub.${zwrocicWejscia ? ` Zwrócono ${upcomingItems.length} wejść do puli.` : ''}`
+        opis: `${profileClient.firstName} ${profileClient.lastName} Masowe wypisanie ze wszystkich nadchodzących zajęć (${upcomingItems.length} treningów) przez klub.${zwrocicWejscia ? ` Zwrócono ${liczbaDoZwrotu} wejść do puli.` : ''}`
       }]);
 
       alert(`Pomyślnie wypisano ze wszystkich ${upcomingItems.length} nadchodzących zajęć.`);
@@ -4177,6 +4208,15 @@ export default function KlienciPage() {
                   )}
                 </div>
               </div>
+
+              {/* Dostępy dodatkowe (np. HYROX Kraków) – osobno od karnetów */}
+              <DostepyDodatkowe
+                key={`dostepy-${profileClient.id}`}
+                klient={profileClient}
+                zajeciaGrafiku={[...zapisaneZajecia, ...jednorazoweZajecia]}
+                edycja={true}
+                onZapisz={zapiszDostepyDodatkowe}
+              />
 
               {/* Sekcja Portfel */}
               <div className="space-y-3">

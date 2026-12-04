@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
+import { dostepObejmujeZajecia } from '@/lib/dostepyDodatkowe';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -423,7 +424,14 @@ export default function MojeZapisyPage() {
 
       let updatedKarnety = [...(currentUser.karnetyKlubowicza || [])];
       const passIndex = updatedKarnety.findIndex((k: any) => k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-      if (passIndex !== -1) {
+      // Zajęcia z dostępu dodatkowego (np. HYROX Kraków) nie zabrały wejścia – nie zwracamy go.
+      const rd: Date = itemToUnregister.rawDate;
+      const bezWejscia = !!dostepObejmujeZajecia(
+        currentUser,
+        itemToUnregister.rawClassTitle || '',
+        `${rd.getFullYear()}-${String(rd.getMonth() + 1).padStart(2, '0')}-${String(rd.getDate()).padStart(2, '0')}`
+      );
+      if (passIndex !== -1 && !bezWejscia) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10);
         const poczatkowe = parseInt(updatedKarnety[passIndex].poczatkoweWejsc || currentRemaining + 1, 10);
         if (!isNaN(currentRemaining)) {
@@ -440,7 +448,7 @@ export default function MojeZapisyPage() {
           klient_id: currentUser.id,
           typ_operacji: 'zajecia_wypis',
           class_key: classKey,
-          opis: `${currentUser.firstName || 'Klubowicz'} - Samodzielne wypisanie z zajęć: ${itemToUnregister.zajecia} (${itemToUnregister.data}). Zwrócono 1 wejście.`
+          opis: `${currentUser.firstName || 'Klubowicz'} - Samodzielne wypisanie z zajęć: ${itemToUnregister.zajecia} (${itemToUnregister.data}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : 'Zwrócono 1 wejście.'}`
         }]),
         supabase.from('booking_logs').insert([{
           action_type: 'CANCEL_SUCCESS',
