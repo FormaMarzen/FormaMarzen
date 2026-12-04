@@ -17,6 +17,7 @@ import { authFetch } from '@/lib/authFetch';
 import PanelGarmin from './PanelGarmin';
 import PanelFitatu from './PanelFitatu';
 import PanelStrava from './PanelStrava';
+import PanelSkrot from './PanelSkrot';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import RodzajTreningu from './RodzajTreningu';
@@ -380,6 +381,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {process.env.NEXT_PUBLIC_STRAVA_WLACZONA === 'tak' && (
         <PanelStrava supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
       )}
+      <PanelSkrot supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onZapisano={() => setOdswiez(n => n + 1)} />
 
       {/* RODZAJ TRENINGU (personalny / grupowy) – informacja dla trenera AI */}
       {czyAdmin && <RodzajTreningu supabase={supabase} klientId={zawodnik.id} />}
