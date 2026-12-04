@@ -1927,10 +1927,12 @@ export default function KarnetyPage() {
       const { finalPrice: cenaPoRabacie, appliedLabel } = calculateFinalPrice(basePriceNum, effectiveDiscount, appliedDiscountCode);
       const cenaStr = `${cenaPoRabacie.toFixed(2)} PLN`;
 
-      const currentWalletNum = Math.max(0, parseFloat((currentUser.Portfel || currentUser.portfel || currentUser.wallet || '0').replace(/[^0-9.-]+/g, "")) || 0);
+      // surowy stan portfela może być ujemny (dług) – zakup karnetu NIE może go kasować
+      const surowyPortfel = parseFloat(String(currentUser.Portfel ?? currentUser.portfel ?? currentUser.wallet ?? '0').replace(/[^0-9.-]+/g, "")) || 0;
+      const currentWalletNum = Math.max(0, surowyPortfel);
       const walletDeduction = (!isBonus13thPeriod && useWalletFunds && cenaPoRabacie > 0) ? Math.min(currentWalletNum, cenaPoRabacie) : 0;
       const amountToPayAutopay = Math.max(0, cenaPoRabacie - walletDeduction);
-      const nowyStanPortfela = Math.max(0, currentWalletNum - walletDeduction);
+      const nowyStanPortfela = surowyPortfel - walletDeduction;
       const nowyStanPortfelaStr = `${nowyStanPortfela.toFixed(2)} PLN`;
       const discountAmount = Math.max(0, basePriceNum - cenaPoRabacie);
       
@@ -2098,9 +2100,12 @@ export default function KarnetyPage() {
         ? nowyStanPortfela
         : nowyStanPortfelaStr;
 
-      dbPayload.Portfel = walletValToSave;
-      if ('portfel' in currentUser && currentUser.portfel !== undefined) {
-        dbPayload.portfel = (typeof currentUser.portfel === 'number' || currentUser.portfel === null) ? nowyStanPortfela : walletValToSave;
+      // Portfel zapisujemy tylko, gdy coś z niego pobrano (baza sama pilnuje zgodności obu pól i bonusu)
+      if (walletDeduction > 0) {
+        dbPayload.Portfel = walletValToSave;
+        if ('portfel' in currentUser && currentUser.portfel !== undefined) {
+          dbPayload.portfel = (typeof currentUser.portfel === 'number' || currentUser.portfel === null) ? nowyStanPortfela : walletValToSave;
+        }
       }
 
       if (!isBonus13thPeriod) {
@@ -2284,10 +2289,12 @@ export default function KarnetyPage() {
       const { finalPrice: cenaPoRabacie, appliedLabel } = calculateFinalPrice(calculatedFirstPayment, effectiveDiscount, appliedDiscountCode);
       const cenaStr = `${cenaPoRabacie.toFixed(2)} PLN`;
 
-      const currentWalletNum = Math.max(0, parseFloat((currentUser.Portfel || currentUser.portfel || currentUser.wallet || '0').replace(/[^0-9.-]+/g, "")) || 0);
+      // surowy stan portfela może być ujemny (dług) – zakup karnetu NIE może go kasować
+      const surowyPortfel = parseFloat(String(currentUser.Portfel ?? currentUser.portfel ?? currentUser.wallet ?? '0').replace(/[^0-9.-]+/g, "")) || 0;
+      const currentWalletNum = Math.max(0, surowyPortfel);
       const walletDeduction = (useWalletFunds && cenaPoRabacie > 0) ? Math.min(currentWalletNum, cenaPoRabacie) : 0;
       const amountToPayAutopay = Math.max(0, cenaPoRabacie - walletDeduction);
-      const nowyStanPortfela = Math.max(0, currentWalletNum - walletDeduction);
+      const nowyStanPortfela = surowyPortfel - walletDeduction;
       const nowyStanPortfelaStr = `${nowyStanPortfela.toFixed(2)} PLN`;
       const discountAmount = Math.max(0, calculatedFirstPayment - cenaPoRabacie);
 
@@ -2509,9 +2516,12 @@ export default function KarnetyPage() {
         ? nowyStanPortfela
         : nowyStanPortfelaStr;
 
-      dbPayload.Portfel = walletValToSave;
-      if ('portfel' in currentUser && currentUser.portfel !== undefined) {
-        dbPayload.portfel = (typeof currentUser.portfel === 'number' || currentUser.portfel === null) ? nowyStanPortfela : walletValToSave;
+      // Portfel zapisujemy tylko, gdy coś z niego pobrano (baza sama pilnuje zgodności obu pól i bonusu)
+      if (walletDeduction > 0) {
+        dbPayload.Portfel = walletValToSave;
+        if ('portfel' in currentUser && currentUser.portfel !== undefined) {
+          dbPayload.portfel = (typeof currentUser.portfel === 'number' || currentUser.portfel === null) ? nowyStanPortfela : walletValToSave;
+        }
       }
 
       if ('Cena' in currentUser && currentUser.Cena !== undefined) {

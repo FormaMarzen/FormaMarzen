@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
+import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
+import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -780,6 +782,7 @@ export default function DashboardPage() {
   const [isTopUpWalletOpen, setIsTopUpWalletOpen] = useState(false);
   const [walletAmountInput, setWalletAmountInput] = useState('');
   const [walletReasonInput, setWalletReasonInput] = useState('');
+  const [walletRodzaj, setWalletRodzaj] = useState<RodzajPortfela>('doladowanie');
   
   const [isSuspendModalOpen, setIsSuspendModalOpen] = useState(false);
   const [suspendPassTarget, setSuspendPassTarget] = useState<any | null>(null);
@@ -4198,7 +4201,29 @@ export default function DashboardPage() {
     if (!profileClient || !walletAmountInput) return;
     const kwotaZmiany = parseFloat(walletAmountInput);
     if (isNaN(kwotaZmiany)) return;
-    if (!confirm(`Czy na pewno chcesz zmienić saldo portfela o kwotę ${kwotaZmiany > 0 ? '+' : ''}${kwotaZmiany.toFixed(2)} PLN?`)) return;
+    const rodzajTekst = walletRodzaj === 'bonus' ? 'bonus' : 'doładowanie';
+    if (!confirm(`Czy na pewno chcesz zmienić saldo portfela o kwotę ${kwotaZmiany > 0 ? '+' : ''}${kwotaZmiany.toFixed(2)} PLN (${rodzajTekst})?`)) return;
+
+    // Zmiana przez funkcję w bazie (doładowanie albo bonus); stary sposób tylko, gdy funkcji jeszcze nie ma
+    const wynik = await zmienPortfelAdmin(supabase, profileClient.id, kwotaZmiany, walletRodzaj, walletReasonInput);
+    if (wynik.ok) {
+      const nowyStr = `${wynik.portfel.toFixed(2)} PLN`;
+      const zaktualizowany = { ...profileClient, wallet: nowyStr, Portfel: nowyStr, portfel: wynik.portfel, portfel_bonus: wynik.bonus };
+      setKlienciList(prev => prev.map(c => c.id === zaktualizowany.id ? { ...c, wallet: nowyStr, Portfel: nowyStr, portfel: wynik.portfel, portfel_bonus: wynik.bonus } : c));
+      setProfileClient(zaktualizowany);
+      setWalletAmountInput(''); setWalletReasonInput(''); setWalletRodzaj('doladowanie'); setIsTopUpWalletOpen(false);
+      showToast(walletRodzaj === 'bonus' ? 'Bonus w portfelu został zaktualizowany.' : 'Saldo portfela zostało zaktualizowane.');
+      loadData();
+      return;
+    }
+    if (!wynik.brakFunkcji) {
+      alert(`Nie udało się zmienić portfela: ${wynik.blad}`);
+      return;
+    }
+    if (walletRodzaj === 'bonus') {
+      alert('Bonus w portfelu będzie dostępny po aktualizacji bazy danych. Na razie wybierz „Doładowanie”.');
+      return;
+    }
     const currentWalletNum = parseFloat(String(profileClient.wallet).replace(/[^0-9.-]+/g, "")) || 0;
     const nowyStan = currentWalletNum + kwotaZmiany;
     const nowyStanStr = `${nowyStan.toFixed(2)} PLN`;
@@ -8399,10 +8424,18 @@ export default function DashboardPage() {
                     let walletClass = 'bg-slate-100 text-slate-800 border-slate-200';
                     if (walletVal < 0) walletClass = 'bg-rose-100 text-rose-800 border-rose-200';
                     else if (walletVal > 0) walletClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                    const bonus = bonusPortfela(profileClient);
                     return (
-                      <span className={`font-black px-3 py-1 rounded-xl text-sm border whitespace-nowrap ${walletClass}`}>
-                        {profileClient.wallet}
-                      </span>
+                      <div className="space-y-1">
+                        <span data-testid="portfel-kwota" className={`font-black px-3 py-1 rounded-xl text-sm border whitespace-nowrap ${walletClass}`}>
+                          {profileClient.wallet}
+                        </span>
+                        {bonus > 0 && (
+                          <div data-testid="portfel-bonus" className="text-[11px] font-bold text-amber-700" title={OPIS_BONUSU}>
+                            🎁 w tym bonus {bonus.toFixed(2)} PLN (wygasa przy utracie ciągłości)
+                          </div>
+                        )}
+                      </div>
                     );
                   })()}
                   <div className="flex gap-3">
@@ -8853,6 +8886,7 @@ export default function DashboardPage() {
               <button onClick={() => setIsTopUpWalletOpen(false)} className="text-slate-400 font-bold cursor-pointer">✕</button>
             </div>
             <form onSubmit={handleTopUpWalletSubmit} className="space-y-4 text-xs">
+              <WyborRodzajuPortfela wartosc={walletRodzaj} onZmiana={setWalletRodzaj} />
               <div className="space-y-1">
                 <label className="font-bold text-slate-700">Kwota zmiany (np. 50 lub -30 dla obciążenia) *</label>
                 <input

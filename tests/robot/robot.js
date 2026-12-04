@@ -2125,10 +2125,117 @@ async function flowPortfelBezKarnetuUI(browser, shotsDir) {
   }
 }
 
+// Portfel: własne środki + bonus (migracja 20261204130000_portfel_bonus)
+async function flowPortfelBonusDb() {
+  const tokA = await tokenFor('admin');
+  const tokK = await tokenFor('klubowicz');
+  const [anna] = await rest(`klienci?select=id,"Portfel",portfel,portfel_bonus,"karnetyKlubowicza","hasLostContinuity",has_lost_continuity&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'portfel', 'bonus: dane testowe', false, { note: 'brak klubowiczki testowej' }); return; }
+  const kopia = { Portfel: anna.Portfel, portfel: anna.portfel, karnetyKlubowicza: anna.karnetyKlubowicza, hasLostContinuity: anna.hasLostContinuity, has_lost_continuity: anna.has_lost_continuity };
+  const stan = async () => (await rest(`klienci?select="Portfel",portfel,portfel_bonus&id=eq.${anna.id}`, 'get', undefined, tokA) || [])[0] || {};
+  const start = new Date(Date.now() - 2000).toISOString();
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { Portfel: '50.00 PLN', hasLostContinuity: false, has_lost_continuity: false, karnetyKlubowicza: [{ id: 'robot-bonus', nazwa: 'OPEN', waznyDo: '2099-12-31' }] }, tokA);
+    let s = await stan();
+    record('admin', 'portfel', 'zapis samego pola tekstowego ustawia też pole liczbowe', s.Portfel === '50.00 PLN' && Number(s.portfel) === 50, { note: `${s.Portfel} / ${s.portfel}` });
+
+    const r1 = await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: 20, p_rodzaj: 'bonus', p_opis: 'ROBOT bonus' }, tokA);
+    s = await stan();
+    record('admin', 'portfel', 'admin dodaje bonus 20 zł', s.Portfel === '70.00 PLN' && Number(s.portfel_bonus) === 20, { note: `${s.Portfel}, bonus ${s.portfel_bonus} ${JSON.stringify(r1).slice(0, 80)}` });
+
+    const r2 = await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: 5, p_rodzaj: 'doladowanie' }, tokA);
+    s = await stan();
+    record('admin', 'portfel', 'admin dodaje doładowanie 5 zł (bonus bez zmian)', s.Portfel === '75.00 PLN' && Number(s.portfel_bonus) === 20, { note: `${s.Portfel}, bonus ${s.portfel_bonus}` });
+
+    const obce = await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: 1000, p_rodzaj: 'bonus' }, tokK);
+    s = await stan();
+    record('klubowicz', 'bezpieczeństwo', 'klubowicz nie może dodać sobie ani innym bonusu', s.Portfel === '75.00 PLN', { note: JSON.stringify(obce).slice(0, 100) });
+
+    const kid = await ownClientId();
+    const [ja] = await rest(`klienci?select=portfel_bonus&id=eq.${kid}`, 'get', undefined, tokK) || [];
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel_bonus: 999 }, tokK);
+    const [ja2] = await rest(`klienci?select=portfel_bonus&id=eq.${kid}`, 'get', undefined, tokK) || [];
+    record('klubowicz', 'bezpieczeństwo', 'klubowicz nie podbije sobie bonusu zapisem do profilu', Number(ja2?.portfel_bonus) === Number(ja?.portfel_bonus ?? 0), { note: `${ja?.portfel_bonus} -> ${ja2?.portfel_bonus}` });
+
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { portfel: 63 }, tokA);
+    s = await stan();
+    record('admin', 'portfel', 'wydatek 12 zł z portfela zużywa najpierw bonus', s.Portfel === '63.00 PLN' && Number(s.portfel_bonus) === 8, { note: `${s.Portfel}, bonus ${s.portfel_bonus}` });
+
+    await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: -50, p_rodzaj: 'bonus' }, tokA);
+    s = await stan();
+    record('admin', 'portfel', 'odjęcie bonusu zabiera najwyżej tyle, ile bonusu jest', s.Portfel === '55.00 PLN' && Number(s.portfel_bonus) === 0, { note: `${s.Portfel}, bonus ${s.portfel_bonus}` });
+
+    await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: 15, p_rodzaj: 'bonus' }, tokA);
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { hasLostContinuity: true, has_lost_continuity: true }, tokA);
+    s = await stan();
+    record('admin', 'portfel', 'sam znacznik utraty ciągłości (karnet dalej jest) nie kasuje bonusu', s.Portfel === '70.00 PLN' && Number(s.portfel_bonus) === 15, { note: `${s.Portfel}, bonus ${s.portfel_bonus}` });
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: [] }, tokA);
+    s = await stan();
+    const wygasle = await rest(`transakcje?select=kwota,opis&klient_id=eq.${anna.id}&typ_operacji=eq.bonus_wygasl&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    record('admin', 'portfel', 'utrata ciągłości i usunięcie karnetu: bonus wygasa, własne pieniądze zostają', s.Portfel === '55.00 PLN' && Number(s.portfel_bonus) === 0 && wygasle.length === 1 && Number(wygasle[0].kwota) === -15, { note: `${s.Portfel}, bonus ${s.portfel_bonus}, wpisy ${wygasle.length}` });
+
+    const tx = await rest(`transakcje?select=typ_operacji,kwota&klient_id=eq.${anna.id}&created_at=gte.${encodeURIComponent(start)}&typ_operacji=in.(portfel,portfel_bonus)`, 'get', undefined, tokA) || [];
+    record('admin', 'portfel', 'każda zmiana admina zapisana w historii transakcji', tx.length === 4, { note: tx.map(t => `${t.typ_operacji}:${t.kwota}`).join(', ') });
+  } catch (e) {
+    record('admin', 'portfel', 'bonus: przebieg testu', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', kopia, tokA);
+    await rest(`transakcje?klient_id=eq.${anna.id}&created_at=gte.${encodeURIComponent(start)}&typ_operacji=in.(portfel,portfel_bonus,bonus_wygasl)`, 'delete', undefined, tokA);
+  }
+}
+
+async function flowPortfelBonusUI(browser, shotsDir) {
+  const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
+  const tokA = await tokenFor('admin');
+  const [anna] = await rest(`klienci?select=id,"Portfel",portfel,"karnetyKlubowicza"&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'czynność', nazwa, false, { note: 'brak klubowiczki testowej' }); return; }
+  const kopia = { Portfel: anna.Portfel, portfel: anna.portfel };
+  const start = new Date(Date.now() - 2000).toISOString();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { Portfel: '10.00 PLN' }, tokA);
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/raporty/klienci');
+    await waitForApp(page);
+    await page.locator('text=Przykładowa').first().waitFor({ timeout: 30000 });
+    await page.getByText('Przykładowa', { exact: false }).first().click();
+    await page.waitForTimeout(2500);
+    await page.getByText('+ UZUPEŁNIJ PORTFEL').first().click();
+    const wybor = page.locator('[data-testid="wybor-rodzaju-portfela"]');
+    await wybor.waitFor({ timeout: 15000 });
+    await wybor.locator('input[value="bonus"]').check();
+    const modal = wybor.locator('xpath=ancestor::form');
+    await modal.locator('input[type="number"]').fill('25');
+    await modal.locator('input[type="text"]').fill('ROBOT nagroda SREBRNY');
+    await modal.locator('button[type="submit"]').click();
+    let s = {};
+    for (let i = 0; i < 15; i++) {
+      s = (await rest(`klienci?select="Portfel",portfel_bonus&id=eq.${anna.id}`, 'get', undefined, tokA) || [])[0] || {};
+      if (Number(s.portfel_bonus) === 25) break;
+      await page.waitForTimeout(1000);
+    }
+    const napis = page.locator('[data-testid="portfel-bonus"]').first();
+    await napis.waitFor({ timeout: 15000 }).catch(() => {});
+    const tekst = (await napis.innerText().catch(() => '')) || '';
+    await page.screenshot({ path: path.join(shotsDir, 'admin_portfel_bonus.png') }).catch(() => {});
+    record('admin', 'czynność', nazwa, s.Portfel === '35.00 PLN' && Number(s.portfel_bonus) === 25 && tekst.includes('25.00'), { note: `${s.Portfel}, bonus ${s.portfel_bonus}, ekran: ${tekst.slice(0, 60) || 'brak napisu'}` });
+  } catch (e) {
+    record('admin', 'czynność', nazwa, false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    const tokA2 = await tokenFor('admin');
+    await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: anna.id, p_kwota: -1000, p_rodzaj: 'bonus' }, tokA2).catch(() => {});
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', kopia, tokA2);
+    await rest(`transakcje?klient_id=eq.${anna.id}&created_at=gte.${encodeURIComponent(start)}&typ_operacji=in.(portfel,portfel_bonus,bonus_wygasl)`, 'delete', undefined, tokA2);
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2136,7 +2243,13 @@ async function flowPortfelBezKarnetuUI(browser, shotsDir) {
     if (process.env.ONLY_GRAFIK_UI) await flowAutoOdwolanieUI(b, shotsDir);
     if (process.env.ONLY_AUTOMATY_UI) await flowAutomatyUI(b, shotsDir);
     if (process.env.ONLY_PORTFEL_UI) await flowPortfelBezKarnetuUI(b, shotsDir);
+    if (process.env.ONLY_BONUS_UI) await flowPortfelBonusUI(b, shotsDir);
     await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
+  if (process.env.ONLY_PORTFEL_DB) {
+    await flowPortfelBonusDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
@@ -2156,6 +2269,7 @@ async function flowPortfelBezKarnetuUI(browser, shotsDir) {
     await flowGrafikDb();
     await flowKlienciListaDb();
     await flowAutomatyDb();
+    await flowPortfelBonusDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -2212,6 +2326,8 @@ async function flowPortfelBezKarnetuUI(browser, shotsDir) {
   await flowAutoOdwolanieUI(browser, shotsDir);
   await flowAutomatyUI(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
+  await flowPortfelBonusDb();
+  await flowPortfelBonusUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

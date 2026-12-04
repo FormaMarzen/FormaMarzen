@@ -4,6 +4,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import HistoriaKarnetow from '@/components/HistoriaKarnetow';
 import PrzelacznikHyrox from '@/components/hyrox/PrzelacznikHyrox';
+import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
+import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -651,6 +653,7 @@ export default function KlienciPage() {
   const [isTopUpWalletOpen, setIsTopUpWalletOpen] = useState(false);
   const [walletAmountInput, setWalletAmountInput] = useState('');
   const [walletReasonInput, setWalletReasonInput] = useState('');
+  const [walletRodzaj, setWalletRodzaj] = useState<RodzajPortfela>('doladowanie');
 
   const [isSuspendModalOpen, setIsSuspendModalOpen] = useState(false);
   const [suspendPassTarget, setSuspendPassTarget] = useState<any | null>(null);
@@ -3022,6 +3025,25 @@ export default function KlienciPage() {
       const kwotaZmiany = parseFloat(walletAmountInput);
       if (isNaN(kwotaZmiany)) return;
 
+      // Zmiana przez funkcję w bazie (doładowanie albo bonus); stary sposób tylko, gdy funkcji jeszcze nie ma
+      const wynik = await zmienPortfelAdmin(supabase, profileClient.id, kwotaZmiany, walletRodzaj, walletReasonInput);
+      if (wynik.ok) {
+        setWalletAmountInput('');
+        setWalletReasonInput('');
+        setWalletRodzaj('doladowanie');
+        setIsTopUpWalletOpen(false);
+        loadData(profileClient.id);
+        return;
+      }
+      if (!wynik.brakFunkcji) {
+        alert(`Nie udało się zmienić portfela: ${wynik.blad}`);
+        return;
+      }
+      if (walletRodzaj === 'bonus') {
+        alert('Bonus w portfelu będzie dostępny po aktualizacji bazy danych. Na razie wybierz „Doładowanie”.');
+        return;
+      }
+
       const currentWalletNum = parseFloat(String(profileClient.wallet).replace(/[^0-9.-]/g, "")) || 0;
       const nowyStan = currentWalletNum + kwotaZmiany;
       const nowyStanStr = `${nowyStan.toFixed(2)} PLN`;
@@ -4151,10 +4173,18 @@ export default function KlienciPage() {
                     let walletClass = 'bg-slate-100 text-slate-700 border-slate-200';
                     if (walletVal < 0) walletClass = 'bg-rose-100 text-rose-800 border-rose-300';
                     else if (walletVal > 0) walletClass = 'bg-emerald-100 text-emerald-800 border-emerald-300';
+                    const bonus = bonusPortfela(profileClient);
                     return (
-                      <span className={`font-black px-3 py-1 rounded-xl text-sm border whitespace-nowrap ${walletClass}`}>
-                        {profileClient.wallet}
-                      </span>
+                      <div className="space-y-1">
+                        <span data-testid="portfel-kwota" className={`font-black px-3 py-1 rounded-xl text-sm border whitespace-nowrap ${walletClass}`}>
+                          {profileClient.wallet}
+                        </span>
+                        {bonus > 0 && (
+                          <div data-testid="portfel-bonus" className="text-[11px] font-bold text-amber-700" title={OPIS_BONUSU}>
+                            🎁 w tym bonus {bonus.toFixed(2)} PLN (wygasa przy utracie ciągłości)
+                          </div>
+                        )}
+                      </div>
                     );
                   })()}
 
@@ -5055,6 +5085,7 @@ export default function KlienciPage() {
               <button onClick={() => setIsTopUpWalletOpen(false)} className="text-slate-400 font-bold cursor-pointer">✕</button>
             </div>
             <form onSubmit={handleTopUpWalletSubmit} className="space-y-4 text-xs">
+              <WyborRodzajuPortfela wartosc={walletRodzaj} onZmiana={setWalletRodzaj} />
               <div className="space-y-1">
                 <label className="font-bold text-slate-700">Kwota (+/-)</label>
                 <input type="number" step="0.01" required value={walletAmountInput} onChange={(e) => setWalletAmountInput(e.target.value)} className="w-full bg-sky-50/50 border border-sky-200 rounded-xl px-3.5 py-2.5 font-bold text-slate-800" />
