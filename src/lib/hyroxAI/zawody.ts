@@ -13,15 +13,18 @@ const opis = (z: Zawody, dzis: string) => {
   const s = stanOdliczania(z, dzis);
   const ile = s.stan === 'przed' ? `za ${tekstDni(s.dni)} (${tekstTygodni(s.tygodnie)}${s.resztaDni ? ` i ${tekstDni(s.resztaDni)}` : ''})`
     : s.stan === 'dzis' ? 'DZIŚ' : s.stan === 'trwa' ? 'trwają' : 'zakończone';
-  const start = [z.kategoria ? `kategoria ${z.kategoria}` : '', z.dzien_startu ? `start ${opisDnia(z.dzien_startu)}` : '', z.godzina_startu ? `godz. ${godzina(z.godzina_startu)}` : '']
+  const start = [z.kategoria ? `kategoria ${z.kategoria}` : '', z.dzien_startu ? `start ${opisDnia(z.dzien_startu)}` : '', z.godzina_startu ? `godz. ${godzina(z.godzina_startu)}${z.start_lista ? ` (z oficjalnej listy startowej${z.start_lista.fala ? `, fala ${z.start_lista.fala}` : ''})` : ''}` : '']
     .filter(Boolean).join(', ');
   return `**${z.nazwa}** (${rodzaj(z)}) – ${opisDniTygodnia(z.data_od, z.data_do)}, ${opisDat(z.data_od, z.data_do)}${z.miejsce ? `, ${z.miejsce}` : ''}; ${ile}${start ? `; ${start}` : ''}`;
 };
 
 export async function sekcjaZawodow(klientId: number): Promise<string[]> {
-  const { data, error } = await supabaseSerwer().from('hyrox_zawody')
-    .select('id, klient_id, rodzaj, zrodlo, zrodlo_id, nazwa, data_od, data_do, miejsce, link, kategoria, dzien_startu, godzina_startu, harmonogram, notatka')
-    .eq('klient_id', klientId).order('data_od');
+  const pola = 'id, klient_id, rodzaj, zrodlo, zrodlo_id, nazwa, data_od, data_do, miejsce, link, kategoria, dzien_startu, godzina_startu, harmonogram, notatka';
+  const pelne = await supabaseSerwer().from('hyrox_zawody').select(`${pola}, start_lista`).eq('klient_id', klientId).order('data_od');
+  // baza bez kolumny start_lista (przed migracją) – odczyt bez niej
+  const { data, error }: { data: unknown[] | null; error: unknown } = pelne.error
+    ? await supabaseSerwer().from('hyrox_zawody').select(pola).eq('klient_id', klientId).order('data_od')
+    : pelne;
   if (error) return [];
   const dzis = dzisWarszawa();
   const { glowne, nadchodzace, historia } = podzielZawody((data || []).map(poprawneZawody).filter((z): z is Zawody => !!z), dzis);

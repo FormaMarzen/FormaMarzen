@@ -10,14 +10,20 @@ import { dzisWarszawa } from '@/lib/hyrox';
 import {
   RODZAJE_ZAWODOW, ikonaZawodow, opisDat, opisDniTygodnia, opisDnia, podzielZawody, stanOdliczania, tekstOdliczania,
   tekstDni, tekstTygodni, kategorieHarmonogramu, oknaKategorii, poprawneZawody, opisStartu, godzina, koniecZawodow, dniDo,
-  type Zawody, type ZawodyHyroxPoland, type RodzajZawodow,
+  type Zawody, type ZawodyHyroxPoland, type RodzajZawodow, type StartZListy,
 } from '@/lib/hyroxZawody';
 
 const POLA = 'id, klient_id, rodzaj, zrodlo, zrodlo_id, nazwa, data_od, data_do, miejsce, link, kategoria, dzien_startu, godzina_startu, harmonogram, notatka';
+const POLA_STARTU = 'start_lista, start_kandydaci, start_sprawdzono_at, start_komunikat';
+let bazaMaListeStartowa = true; // false = baza jeszcze bez kolumn listy startowej
 
 /** Odczyt zawodów zawodnika (null = baza jeszcze bez tabeli). */
 export async function wczytajZawody(supabase: SupabaseClient, klientId: number): Promise<Zawody[] | null> {
-  const { data, error } = await supabase.from('hyrox_zawody').select(POLA).eq('klient_id', klientId).order('data_od');
+  const pelne = await supabase.from('hyrox_zawody').select(`${POLA}, ${POLA_STARTU}`).eq('klient_id', klientId).order('data_od');
+  bazaMaListeStartowa = !pelne.error;
+  const { data, error }: { data: unknown[] | null; error: unknown } = pelne.error
+    ? await supabase.from('hyrox_zawody').select(POLA).eq('klient_id', klientId).order('data_od')
+    : pelne;
   if (error) return null;
   return (data || []).map(poprawneZawody).filter((z): z is Zawody => !!z);
 }
@@ -73,7 +79,10 @@ function EdycjaStartu({ z, onZapisz, onAnuluj, zapis }: {
           ))}
         </div>
       )}
-      <p className="text-[10px] text-slate-400">Godzina startu jest znana po ogłoszeniu listy startowej (HYROX zwykle w poniedziałek w tygodniu zawodów). Można ją wpisać później.</p>
+      <p className="text-[10px] text-slate-400">
+        Godzina startu jest znana po ogłoszeniu listy startowej (HYROX zwykle w poniedziałek w tygodniu zawodów).
+        {z.zrodlo === 'hyroxpoland' && ' Gdy godzina jest pusta, aplikacja sama sprawdza listę startową od 8 dni przed zawodami. Godzina wpisana ręcznie wyłącza to sprawdzanie (wyczyść ją, aby włączyć).'}
+      </p>
       <div className="flex gap-2 justify-end">
         <button type="button" onClick={onAnuluj} disabled={zapis} className="px-3 py-1.5 rounded-lg text-xs font-bold bg-slate-100 border border-slate-200 cursor-pointer">Anuluj</button>
         <button type="button" disabled={zapis} data-testid="hyrox-zawody-start-zapisz"
@@ -232,6 +241,28 @@ export default function ZawodyZawodnika({ supabase, klientId, czyAdmin }: { supa
     }
   };
 
+  const sprawdzListe = async (z: Zawody) => {
+    setPobieranie(true);
+    setKomunikat('Sprawdzam listę startową HYROX… (do minuty)');
+    try {
+      const res = await authFetch('/api/hyrox/zawody', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ akcja: 'sprawdz_start', id: z.id }) });
+      const w = await res.json().catch(() => ({ ok: false }));
+      setKomunikat(w.komunikat || w.blad || 'Nie udało się sprawdzić listy startowej.');
+      await wczytaj();
+    } finally {
+      setPobieranie(false);
+    }
+  };
+
+  const wybierzKandydata = async (z: Zawody, k: StartZListy) => {
+    const dzienOk = k.dzien && k.dzien >= z.data_od && k.dzien <= koniecZawodow(z);
+    if (await zmien(z.id, {
+      godzina_startu: k.godzina, dzien_startu: dzienOk ? k.dzien : z.dzien_startu, kategoria: k.kategoria || z.kategoria,
+      start_lista: { ...k, znaleziono: new Date().toISOString() }, start_kandydaci: null,
+      start_komunikat: `Wybrano z listy startowej: ${k.fala}${k.numer ? `, nr ${k.numer}` : ''}.`,
+    })) setKomunikat(`Wybrano start: ${k.fala}.`);
+  };
+
   const usun = async (z: Zawody) => {
     if (!confirm(`Usunąć „${z.nazwa}” z listy zawodów zawodnika?`)) return;
     setZapis(true);
@@ -256,6 +287,10 @@ export default function ZawodyZawodnika({ supabase, klientId, czyAdmin }: { supa
     <div className="flex flex-wrap gap-1.5">
       <button onClick={() => setEdycjaStartu(edycjaStartu === z.id ? null : z.id)} data-testid="hyrox-zawody-start"
         className="bg-white/90 border border-sky-200 text-sky-900 font-bold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer">⏱️ Start</button>
+      {z.zrodlo === 'hyroxpoland' && bazaMaListeStartowa && (
+        <button onClick={() => sprawdzListe(z)} disabled={pobieranie || zapis} data-testid="hyrox-zawody-sprawdz-liste"
+          className="bg-white/90 border border-sky-200 text-sky-900 font-bold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50">🔎 Sprawdź listę startową</button>
+      )}
       {z.zrodlo === 'hyroxpoland' && (
         <button onClick={() => aktualizuj(z)} disabled={pobieranie || zapis} data-testid="hyrox-zawody-aktualizuj"
           className="bg-white/90 border border-sky-200 text-sky-900 font-bold text-[11px] px-2.5 py-1 rounded-lg cursor-pointer disabled:opacity-50">↻ Aktualizuj z HYROX</button>
@@ -267,7 +302,12 @@ export default function ZawodyZawodnika({ supabase, klientId, czyAdmin }: { supa
 
   const edycja = (z: Zawody) => edycjaStartu === z.id && (
     <EdycjaStartu z={z} zapis={zapis} onAnuluj={() => setEdycjaStartu(null)}
-      onZapisz={async zm => { if (await zmien(z.id, zm)) { setEdycjaStartu(null); setKomunikat('Zapisano start zawodnika.'); } }} />
+      onZapisz={async zm => {
+        // godzina zmieniona ręcznie = koniec automatu (start_lista = null); ta sama godzina z listy zostaje z listy
+        const zListy = !!z.start_lista && !!zm.godzina_startu && zm.godzina_startu === godzina(z.godzina_startu);
+        const zmiany = bazaMaListeStartowa ? { ...zm, ...(zListy ? {} : { start_lista: null }), start_kandydaci: null } : zm;
+        if (await zmien(z.id, zmiany)) { setEdycjaStartu(null); setKomunikat('Zapisano start zawodnika.'); }
+      }} />
   );
 
   const opisStartuZ = (z: Zawody) => {
@@ -281,6 +321,28 @@ export default function ZawodyZawodnika({ supabase, klientId, czyAdmin }: { supa
           : z.rodzaj === 'hyrox' && <div className="text-slate-400">Dzień i godzina startu – po ogłoszeniu listy startowej (zwykle w poniedziałek w tygodniu zawodów).</div>}
         {!z.godzina_startu && okna.length > 0 && (
           <div className="text-slate-400">Planowo: {okna.map(o => `${opisDnia(o.dzien)} ${o.od}${o.do ? `–${o.do}` : ''}`).join(' • ')}</div>
+        )}
+        {z.godzina_startu && z.start_lista && (
+          <div className="font-bold text-emerald-600" data-testid="hyrox-zawody-z-listy">
+            ✅ Z oficjalnej listy startowej{z.start_lista.numer ? ` • nr startowy ${z.start_lista.numer}` : ''}{z.start_lista.fala ? ` • fala ${z.start_lista.fala}` : ''}
+          </div>
+        )}
+        {czyAdmin && z.godzina_startu && !z.start_lista && z.zrodlo === 'hyroxpoland' && <div className="text-slate-400">Godzina wpisana ręcznie.</div>}
+        {czyAdmin && z.start_komunikat && (
+          <div className="text-slate-400" data-testid="hyrox-zawody-lista-komunikat">
+            Lista startowa{z.start_sprawdzono_at ? ` (sprawdzono ${new Date(z.start_sprawdzono_at).toLocaleString('pl-PL', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })})` : ''}: {z.start_komunikat}
+          </div>
+        )}
+        {czyAdmin && (z.start_kandydaci || []).length > 0 && (
+          <div className="space-y-1 pt-1" data-testid="hyrox-zawody-kandydaci">
+            {(z.start_kandydaci || []).map((k, i) => (
+              <div key={`${k.numer}-${i}`} className="flex items-center justify-between gap-2 bg-white/80 text-slate-800 border border-sky-200 rounded-lg px-2 py-1">
+                <span>{k.dzien ? `${opisDnia(k.dzien)}, ` : ''}<b>{k.fala}</b>{k.numer ? ` • nr ${k.numer}` : ''} • {k.zawodnicy}</span>
+                <button onClick={() => wybierzKandydata(z, k)} disabled={zapis} data-testid="hyrox-zawody-kandydat-wybierz"
+                  className="shrink-0 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black px-2 py-0.5 rounded cursor-pointer">Wybierz</button>
+              </div>
+            ))}
+          </div>
         )}
       </div>
     );
