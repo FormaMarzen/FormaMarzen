@@ -1916,54 +1916,7 @@ export default function DashboardPage() {
 
   const isFetchingRef = useRef(false);
 
-  const checkContractPaymentEnforcement = async (allClients: any[]) => {
-    const today = new Date();
-    const dayOfMonth = today.getDate();
-    const currentYear = today.getFullYear();
-    const currentMonthNum = today.getMonth() + 1;
-    const firstDayOfCurrentMonthStr = `${currentYear}-${String(currentMonthNum).padStart(2, '0')}-01`;
-    const endOfCurrentMonthStr = getContractEndOfMonthDate(todayStr);
-
-    if (dayOfMonth < 4) return;
-
-    for (const client of allClients) {
-      const hasContract = client.karnetyKlubowicza && client.karnetyKlubowicza.some((k: any) => isContractPass(k));
-      if (!hasContract) continue;
-
-      const oplaconaDo = client.umowa_oplacona_do || client.umowaOplaconaDo;
-      const czyOplaconyBiezacyMiesiac = oplaconaDo && String(oplaconaDo) >= firstDayOfCurrentMonthStr;
-
-      if (!czyOplaconyBiezacyMiesiac) {
-        const powod = "Nieopłacenie karnetu na umowę (brak wpłaty do 3. dnia miesiąca)";
-
-        const juzMaBlokadeUmowy = client.blokadaDo && client.powodBlokady === powod;
-        if (!juzMaBlokadeUmowy) {
-          const updatedClientKarnety = (client.karnetyKlubowicza || []).map((k: any) => ({
-            ...k,
-            blokadaDo: isContractPass(k) ? endOfCurrentMonthStr : k.blokadaDo,
-            powodBlokady: isContractPass(k) ? powod : k.powodBlokady
-          }));
-          await supabase.from('klienci').update({
-            blokadaDo: endOfCurrentMonthStr,
-            powodBlokady: powod,
-            karnetyKlubowicza: updatedClientKarnety
-          }).eq('id', client.id);
-
-          await supabase.from('booking_logs').insert([{
-            action_type: 'CONTRACT_UNPAID_BLOCKED',
-            status: 'BLOCKED',
-            reason: `Klubowicz ID:${client.id} zablokowany z powodu braku wpłaty do 3. dnia miesiąca.`,
-            rule_applied: 'contract_payment_day_4_enforcement',
-            payload: { klient_id: client.id, umowa_oplacona_do: oplaconaDo, blokada_do: endOfCurrentMonthStr }
-          }]);
-        }
-
-        if (dayOfMonth >= 7) {
-          await handleAutoWypiszPoZablokowaniu(client.id, client, powod, undefined);
-        }
-      }
-    }
-  };
+  // Umowy z nieopłaconą ratą (blokada 4. dnia, wypisanie 6. dnia) – wykonuje serwer: funkcja umowy_nieoplacone w bazie.
 
   // SZYBKIE ODŚWIEŻANIE SAMYCH WYDARZEŃ ODLICZAJĄCYCH
   const reloadCountdownsOnly = async (roleOverride?: 'admin' | 'trener' | 'klubowicz', clientIdOverride?: number | null, emailOverride?: string | null) => {
@@ -2501,9 +2454,6 @@ export default function DashboardPage() {
         }));
 
         setKlienciList(enriched);
-        if (determinedRole === 'admin') {
-          checkContractPaymentEnforcement(enriched);
-        }
         
         if (userEmail) {
           matchedCurrentClient = enriched.find((c: any) => c.email === userEmail);
