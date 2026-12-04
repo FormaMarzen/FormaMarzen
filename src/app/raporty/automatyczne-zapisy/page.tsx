@@ -78,10 +78,18 @@ const parseDateFromAnyString = (str: string): Date | null => {
     return new Date(y, parseInt(dmyMatch[2], 10) - 1, parseInt(dmyMatch[1], 10));
   }
 
-  // DD.MM lub DD/MM (np. 07.10 lub 07/10)
+  // DD.MM lub DD/MM (np. 07.10 lub 07/10) – bez roku: najbliższy termin względem dziś (±pół roku),
+  // tak jak w bazie (karnet_data_zajec); inaczej styczeń oglądany w grudniu trafiał w miniony rok.
   const dmMatch = raw.match(/(?:^|_)(\d{1,2})[\.\/](\d{1,2})(?:$|\s)/);
   if (dmMatch) {
-    return new Date(currentYear, parseInt(dmMatch[2], 10) - 1, parseInt(dmMatch[1], 10));
+    const dzis = new Date();
+    dzis.setHours(0, 0, 0, 0);
+    const dzien = parseInt(dmMatch[1], 10), miesiac = parseInt(dmMatch[2], 10) - 1;
+    let kand = new Date(currentYear, miesiac, dzien);
+    const roznicaDni = (kand.getTime() - dzis.getTime()) / 86400000;
+    if (roznicaDni > 183) kand = new Date(currentYear - 1, miesiac, dzien);
+    else if (roznicaDni < -182) kand = new Date(currentYear + 1, miesiac, dzien);
+    return kand;
   }
 
   return null;
@@ -395,7 +403,8 @@ export default function AutomatyczneZapisyPage() {
     clients: any[], 
     grafik: any[], 
     clubRuleObj: BookingRules,
-    nadpisaniaData: any[] = []
+    nadpisaniaData: any[] = [],
+    wydarzeniaData: { date_from?: string | null; date_to?: string | null }[] = []
   ) => {
     if (isSyncingRef.current) return;
     isSyncingRef.current = true;
@@ -407,6 +416,13 @@ export default function AutomatyczneZapisyPage() {
       const maxAllowedFutureDate = new Date();
       maxAllowedFutureDate.setDate(maxAllowedFutureDate.getDate() + MAX_AUTO_BOOKING_DAYS);
       maxAllowedFutureDate.setHours(23, 59, 59, 999);
+
+      // Dni wydarzeń klubu (RRRR-MM-DD od–do) – w tych dniach zajęcia się nie odbywają
+      const dzienWydarzenia = (isoDay: string) => (wydarzeniaData || []).some(w => {
+        const od = String(w.date_from || '').slice(0, 10);
+        const doDnia = String(w.date_to || '').slice(0, 10) || od;
+        return !!od && isoDay >= od && isoDay <= (doDnia < od ? od : doDnia);
+      });
 
       // Mapa odwołań z nadpisań
       const cancelledOverrides = new Set<string>();
@@ -594,18 +610,19 @@ export default function AutomatyczneZapisyPage() {
                 const isoDay = `${year}-${monthPadded}-${dayPadded}`;
                 
                 // Formaty klucza zgodne z DashboardPage i getKeysVariants
-                const keyDot = `${classObj.id}_${dayPadded}.${monthPadded}`; // np. 15_07.10 (używane przez grafik)
+                const keyDot = `${classObj.id}_${dayPadded}.${monthPadded}`; // np. 15_07.10 (stary format – tylko do sprawdzania odwołań)
                 const keySlash = `${classObj.id}_${dayPadded}/${monthPadded}`; // np. 15_07/10
                 const keyIso = `${classObj.id}_${isoDay}`; // np. 15_2026-10-07
 
-                const isOverridden = cancelledOverrides.has(keyDot) || cancelledOverrides.has(keySlash) || cancelledOverrides.has(keyIso);
+                const isOverridden = cancelledOverrides.has(keyDot) || cancelledOverrides.has(keySlash) || cancelledOverrides.has(keyIso)
+                  || dzienWydarzenia(isoDay); // wydarzenie klubu – zajęcia się nie odbywają
                 const isAlreadyBooked = activeClassBookedDays.has(isoDay);
                 const wasCancelled = activeClassCancelledDays.has(isoDay);
 
                 if (!isOverridden && !isAlreadyBooked && !wasCancelled) {
-                  // Zapisujemy klucz podstawowy (z kropką) oraz pomocniczy (z ukośnikiem)
+                  // Jeden zapis z kluczem grafiku (DD/MM). Klucz z kropką nie jest już zapisywany –
+                  // grafik go nie widział, więc tworzył niewidoczne duplikaty.
                   await supabase.from('zapisy_zajec').insert([
-                    { class_key: keyDot, klient_id: klientId, status: 'zapisany', obecny: false },
                     { class_key: keySlash, klient_id: klientId, status: 'zapisany', obecny: false }
                   ]);
 
@@ -674,14 +691,16 @@ export default function AutomatyczneZapisyPage() {
         cykliczne,
         zapisyData,
         autoData,
-        nadpisaniaData
+        nadpisaniaData,
+        wydarzeniaRes
       ] = await Promise.all([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
         fetchAllFromSupabase('klienci', '*', 'id', true, 10),
         fetchAllFromSupabase('grafik_zajec', '*', 'id', true, 2),
         fetchAllFromSupabase('zapisy_zajec', '*', 'id', false, 10),
         fetchAllFromSupabase('automatyczne_zapisy', '*', 'id', false, 5),
-        fetchAllFromSupabase('nadpisania_zajec', '*', 'id', false, 5)
+        fetchAllFromSupabase('nadpisania_zajec', '*', 'id', false, 5),
+        supabase.from('wydarzenia_kilkudniowe').select('date_from, date_to').limit(1000)
       ]);
 
       let activeRules = DEFAULT_RULES;
@@ -735,7 +754,7 @@ export default function AutomatyczneZapisyPage() {
 
       if (autoData) {
         setAutoBookingsList(autoData);
-        await syncAutoBookings(autoData, enrichedClients, combinedGrafik, activeRules, nadpisaniaData || []);
+        await syncAutoBookings(autoData, enrichedClients, combinedGrafik, activeRules, nadpisaniaData || [], wydarzeniaRes?.data || []);
         
         const refreshedZapisy = await fetchAllFromSupabase('zapisy_zajec', '*', 'id', false, 10);
         if (refreshedZapisy) setZapisyList(refreshedZapisy);

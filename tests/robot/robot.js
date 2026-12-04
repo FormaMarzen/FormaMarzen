@@ -2227,6 +2227,126 @@ async function flowOdwolanieUI(browser, shotsDir) {
   }
 }
 
+// Wydarzenie klubu odwołuje wszystkie zajęcia w swoich dniach (06.12): wypisanie, zwrot wejść, historia, blokada zapisów.
+async function flowWydarzenieKlubu(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id,"karnetyKlubowicza"&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const ts = Date.now();
+  const D = warszawaTeraz(3 * 1440), D2 = warszawaTeraz(4 * 1440);
+  const iso = `${D.y}-${D.m}-${D.d}`;
+  const tytulW = `ROBOT WYDARZENIE ${ts}`;
+  const [z] = await rest('zajecia_jednorazowe', 'post', { title: `ROBOT Wydarzenie zajęcia ${ts}`, start_time: '18:00', end_time: '19:00', trainer: 'Robot', limit_miejsc: 12, display_date: `${D.d}/${D.m}`, full_date_str: iso }, tokA) || [];
+  if (!z || !anna) { record('admin', 'czynność', 'wydarzenie klubu: przygotowanie', false, { note: 'brak zajęć lub Anny' }); return; }
+  const K = kluczeZajec(z.id, D), K2 = kluczeZajec(z.id, D2);
+  const kropka = `999_${D.d}.${D.m}`;
+  const inK = `(${[...K, ...K2, kropka].map(k => `"${k}"`).join(',')})`;
+  const karnetyAnny = anna.karnetyKlubowicza;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // Anna: karnet na wejścia (3), zapis; klubowicz: krzesełko; stary podwójny zapis z kropką
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: [{ id: ts, nazwa: 'ROBOT 8 wejść', typKarnetu: 'na ilość treningów', pozostaloWejsc: 3, poczatkoweWejsc: 8, waznyDo: '2099-12-31' }, ...(Array.isArray(karnetyAnny) ? karnetyAnny : [])] }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: anna.id, status: 'zapisany' }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'krzesełko', waitlist_cutoff_minutes: 30 }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: kropka, klient_id: anna.id, status: 'zapisany' }, tokA);
+    const przed = (await rest(`zapisy_zajec?select=id&class_key=in.${inK}`, 'get', undefined, tokA)) || [];
+
+    // administrator dodaje wydarzenie w aplikacji (okno „Wydarzenie klubu”)
+    const page = await ctx.newPage();
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.getByText('+ WYDARZENIE KLUBU').first().click();
+    await page.getByText('Kilkudniowe (Obóz)').click();
+    await page.getByPlaceholder('np. OBÓZ W WAŁCZU').fill(tytulW);
+    const daty = page.locator('form input[type="date"]');
+    await daty.nth(0).fill(iso);
+    await daty.nth(1).fill(iso);
+    await page.locator('form button[type="submit"]').last().click();
+    const toast = page.getByText(/Pomyślnie dodano wydarzenie/).first();
+    await toast.waitFor({ timeout: 30000 }).catch(() => {});
+    const tToast = await toast.innerText().catch(() => '');
+    await page.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_klubu.png') }).catch(() => {});
+    const [w] = (await rest(`wydarzenia_kilkudniowe?select=id&title=eq.${encodeURIComponent(tytulW)}`, 'get', undefined, tokA)) || [];
+    const po = (await rest(`zapisy_zajec?select=id&class_key=in.${inK}`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'wydarzenie klubu: dodanie wypisuje wszystkich (zapisani, rezerwowi, stare podwójne zapisy) – także poza oglądanym tygodniem',
+      !!w && przed.length === 3 && po.length === 0 && /Wypisano 2 zapisy/.test(tToast), { note: `przed ${przed.length}, po ${po.length}, „${tToast.slice(0, 120)}”` });
+
+    const [a2] = (await rest(`klienci?select="karnetyKlubowicza"&id=eq.${anna.id}`, 'get', undefined, tokA)) || [];
+    const robotKarnet = (a2?.karnetyKlubowicza || []).find(k => k.id === ts);
+    const tA = (await rest(`transakcje?select=opis&klient_id=eq.${anna.id}&class_key=eq.${encodeURIComponent(K[0])}&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    const tK = (await rest(`transakcje?select=opis&klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(K[0])}&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'wydarzenie klubu: zwrot 1 wejścia na karnet na wejścia + wpis w historii (z nazwą wydarzenia)',
+      robotKarnet?.pozostaloWejsc === 4 && /z powodu wydarzenia "ROBOT WYDARZENIE/.test(tA[0]?.opis || '') && /Zwrócono 1 wejście/.test(tA[0]?.opis || '') && /z powodu wydarzenia/.test(tK[0]?.opis || ''),
+      { note: `wejść ${robotKarnet?.pozostaloWejsc}; ${(tA[0]?.opis || '').slice(0, 110)}` });
+
+    // blokada zapisów w dniu wydarzenia (klubowicz i administrator), dzień obok – bez zmian
+    const blK = await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'zapisany' }, tokK);
+    const blA = await rest('zapisy_zajec', 'post', { class_key: K[2], klient_id: anna.id, status: 'zapisany' }, tokA);
+    const ok2 = await rest('zapisy_zajec', 'post', { class_key: K2[0], klient_id: kid, status: 'zapisany' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenie klubu: nikt nie zapisze się na zajęcia w dniu wydarzenia (dzień obok działa)',
+      /wydarzenie klubu/.test(blK?.message || '') && /wydarzenie klubu/.test(blA?.message || '') && Array.isArray(ok2) && ok2.length === 1,
+      { note: `${(blK?.message || JSON.stringify(blK)).slice(0, 90)}` });
+
+    const rpcK = await rest('rpc/wydarzenie_odwolaj_zajecia', 'post', { p_wydarzenie_id: w?.id || 0 }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenie klubu: tylko administrator może odwołać zajęcia wydarzenia', !!rpcK?.message && !rpcK?.ok, { note: (rpcK?.message || '').slice(0, 80) });
+    await page.close();
+  } catch (e) {
+    record('admin', 'czynność', 'wydarzenie klubu', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await rest(`wydarzenia_kilkudniowe?title=eq.${encodeURIComponent(tytulW)}`, 'delete', undefined, tokA);
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: karnetyAnny }, tokA);
+  }
+}
+
+// „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
+async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const G = 5; // „Ogólnorozwojowe” pon/śr/pt (TEST)
+  let dEv = null;
+  for (let i = 1; i <= 14 && !dEv; i++) {
+    const t = warszawaTeraz(i * 1440);
+    const dow = new Date(`${t.y}-${t.m}-${t.d}T12:00:00Z`).getUTCDay();
+    if ([1, 3, 5].includes(dow)) dEv = t;
+  }
+  const tytulW = `ROBOT AUTO WYDARZENIE ${ts}`;
+  const przed = ((await rest(`zapisy_zajec?select=id&klient_id=eq.${kid}&class_key=like.${G}_*`, 'get', undefined, tokA)) || []).map(x => x.id);
+  const [w] = await rest('wydarzenia_kilkudniowe', 'post', { title: tytulW, date_from: `${dEv.y}-${dEv.m}-${dEv.d}`, date_to: `${dEv.y}-${dEv.m}-${dEv.d}` }, tokA) || [];
+  const [az] = await rest('automatyczne_zapisy', 'post', { klient_id: kid, client_name: 'Robot', grafik_id: G, class_title: 'Ogólnorozwojowe', pass_expiry: 'Brak' }, tokA) || [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let nowe = [];
+  try {
+    const page = await ctx.newPage();
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/raporty/automatyczne-zapisy');
+    await waitForApp(page);
+    for (let i = 0; i < 20 && nowe.length === 0; i++) {
+      await page.waitForTimeout(1500);
+      nowe = ((await rest(`zapisy_zajec?select=id,class_key&klient_id=eq.${kid}&class_key=like.${G}_*`, 'get', undefined, tokA)) || []).filter(x => !przed.includes(x.id));
+    }
+    await page.waitForTimeout(3000);
+    nowe = ((await rest(`zapisy_zajec?select=id,class_key&klient_id=eq.${kid}&class_key=like.${G}_*`, 'get', undefined, tokA)) || []).filter(x => !przed.includes(x.id));
+    await page.screenshot({ path: path.join(shotsDir, 'admin_automatyczne_zapisy.png') }).catch(() => {});
+    const kropki = nowe.filter(x => /_\d{1,2}\.\d{1,2}$/.test(x.class_key));
+    const wDniu = nowe.filter(x => x.class_key === `${G}_${dEv.d}/${dEv.m}`);
+    record('admin', 'czynność', 'automatyczne zapisy: jeden zapis na termin (bez duplikatów z kropką), bez zapisów w dniu wydarzenia klubu',
+      nowe.length > 0 && kropki.length === 0 && wDniu.length === 0, { note: `nowe ${nowe.length}: ${nowe.map(x => x.class_key).slice(0, 6).join(', ')}; dzień wydarzenia ${dEv.d}/${dEv.m}` });
+    await page.close();
+  } catch (e) {
+    record('admin', 'czynność', 'automatyczne zapisy: wydarzenia i duplikaty', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    if (az?.id) await rest(`automatyczne_zapisy?id=eq.${az.id}`, 'delete', undefined, tokA);
+    if (nowe.length) await rest(`zapisy_zajec?id=in.(${nowe.map(x => x.id).join(',')})`, 'delete', undefined, tokA);
+    if (w?.id) await rest(`wydarzenia_kilkudniowe?id=eq.${w.id}`, 'delete', undefined, tokA);
+  }
+}
+
 // Ochrona przed starą wersją aplikacji (05.12): strażnik usuwania zapisów + adres wersji do samo-odświeżania.
 async function flowStraznikZapisow() {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -3193,7 +3313,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3208,6 +3328,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -3318,6 +3439,8 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowAutoOdwolanieUI(browser, shotsDir);
   await flowAutomatyUI(browser, shotsDir);
   await flowOdwolanieUI(browser, shotsDir);
+  await flowWydarzenieKlubu(browser, shotsDir);
+  await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
   await flowPortfelBonusUI(browser, shotsDir);
