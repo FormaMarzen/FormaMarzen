@@ -2195,6 +2195,7 @@ async function flowAutomatyDb() {
   const karnetyPrzed = (kl && kl.karnetyKlubowicza) || [];
   await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [{ id: ts, nazwa: 'ROBOT 10 wejść', typKarnetu: 'Na ilość treningów', pozostaloWejsc: 5, zeroEntriesGraceUntil: '2099-01-01' }, ...karnetyPrzed] }, tokA);
   const zajecia = [];
+  let wydarzenieId = null;
   try {
     const K = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts}`, 20);
     const K2 = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts} B`, 240);
@@ -2272,7 +2273,23 @@ async function flowAutomatyDb() {
     record('klubowicz', 'czynność', 'automaty: po wypisie – odwołanie natychmiast poniżej minimum',
       rW && rW.odwolano === true && gW.length === 1 && tW.length === 1 && /po wypisaniu uczestnika \(pozostało: 1\/2 os\.\)/.test(tW[0].opis) && (await wejscia()).pozostaloWejsc === 8,
       { note: `wynik ${JSON.stringify(rW).slice(0, 60)}, dziennik ${gW.length}` });
+
+    // 5. Dzień wydarzenia klubu (migracja 20261206130000): automaty niczego nie robią (bez odwołań i powiadomień)
+    const E = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} E`, 30);
+    if (E) {
+      zajecia.push(E);
+      await rest('zapisy_zajec', 'post', { class_key: E.klucze[0], klient_id: kid, status: 'zapisany' }, tokA);
+      const wyd = await rest('wydarzenia_kilkudniowe', 'post', { title: `ROBOT wydarzenie ${ts}`, date_from: dataIso(E), date_to: dataIso(E) }, tokA);
+      if (Array.isArray(wyd) && wyd[0]) wydarzenieId = wyd[0].id;
+      const rE = await rpc('automat_odwolaj', { p_id: `j_${E.id}`, p_data: dataIso(E) }, tokK);
+      const nE = await lista(`nadpisania_zajec?select=id&class_key=in.${inK(E)}`);
+      const zE = await lista(`zapisy_zajec?select=id&class_key=in.${inK(E)}`);
+      record('klubowicz', 'czynność', 'automaty: w dniu wydarzenia klubu automaty nic nie robią',
+        !!wydarzenieId && rE && rE.ok === false && rE.powod === 'brak zajęć' && nE.length === 0 && zE.length === 1,
+        { note: `wynik ${JSON.stringify(rE).slice(0, 60)}, odwołań ${nE.length}, zapisów ${zE.length}` });
+    }
   } finally {
+    if (wydarzenieId) await rest(`wydarzenia_kilkudniowe?id=eq.${wydarzenieId}`, 'delete', undefined, tokA);
     for (const z of zajecia) {
       await rest(`nadpisania_zajec?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
       await rest(`zapisy_zajec?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
