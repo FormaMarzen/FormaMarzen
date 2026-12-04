@@ -7,6 +7,7 @@ import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia, dataZKluczaZajec } from '@/lib/dostepyDodatkowe';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
+import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 
@@ -5943,6 +5944,9 @@ export default function DashboardPage() {
           <p className="text-xs font-bold tracking-wide text-white">{toastMessage.text}</p>
         </div>
       )}
+
+      {/* ZAWODY ZAWODNIKA HYROX (odliczanie do najbliższych; tylko zawodnik z dostępem HYROX) */}
+      <OdliczanieZawodow supabase={supabase} klientId={currentUser?.id} />
 
       {/* SEKCJA: ZEGAR ODLICZAJĄCY DO WYDARZEŃ (KOMPAKTOWY PASEK NA GÓRZE - W NATURALNYM UKŁADZIE STRONY) */}
       {(activeCountdownsSorted.length > 0 || ['klubowicz', 'trener'].includes(appRole)) && (
