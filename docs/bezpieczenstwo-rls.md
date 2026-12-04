@@ -219,6 +219,14 @@ serwer tylko dziennik); `wykonanie` – serwer co 5 minut, strona nie uruchamia 
 `update public.automaty_ustawienia set tryb = 'wykonanie', zmieniono = now() where id = 1;` (powrót: `'obserwacja'`).
 Po włączeniu trybu `wykonanie` przeglądarki nie zmieniają już cudzych zapisów i karnetów w automatach – warunek kroku D (RLS `klienci`).
 
+**Portfel: własne środki + bonus (04.12, migracja `20261204130000_portfel_bonus`).** Suma portfela jest w `"Portfel"`
+(tekst) i `portfel` (liczba), a `portfel_bonus` mówi, ile z niej to bonus od klubu. Wyzwalacz `klienci_portfel_synchronizuj`:
+(1) pilnuje, by oba pola portfela miały tę samą kwotę (wystarczy zapisać jedno), (2) przy wydatku najpierw zmniejsza bonus,
+(3) kasuje bonus (wpis `bonus_wygasl` w `transakcje`), gdy ciągłość jest przerwana i w profilu nie ma już karnetu,
+(4) ignoruje bezpośredni zapis `portfel_bonus` z aplikacji. Bonus i doładowanie admin dodaje funkcją
+`portfel_zmien_admin(klient, kwota, 'doladowanie'|'bonus', opis)` (tylko `is_admin()`; wpis `portfel` / `portfel_bonus`
+w `transakcje`). Własne pieniądze nigdy nie kasują się same. To pierwszy fragment kroku C (płatności portfelem przez bazę).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

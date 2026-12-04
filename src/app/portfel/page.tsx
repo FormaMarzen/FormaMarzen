@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { exactEmailPattern } from '@/lib/admin';
+import { bonusPortfela, OPIS_BONUSU } from '@/lib/portfel';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -610,6 +611,11 @@ export default function PortfelPage() {
               <div className={`text-xl sm:text-2xl font-black ${isNegative ? 'text-rose-600' : walletVal > 0 ? 'text-emerald-600' : 'text-slate-900'}`}>
                 {currentUser?.wallet || '0.00 PLN'}
               </div>
+              {bonusPortfela(currentUser) > 0 && (
+                <div data-testid="portfel-bonus" className="text-[11px] font-bold text-amber-700" title={OPIS_BONUSU}>
+                  🎁 w tym bonus {bonusPortfela(currentUser).toFixed(2)} PLN – zużywa się jako pierwszy, wygasa przy utracie ciągłości karnetu
+                </div>
+              )}
             </div>
           </div>
 
