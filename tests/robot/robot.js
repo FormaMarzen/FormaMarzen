@@ -1340,6 +1340,97 @@ async function flowRegistrationReferral(browser, shotsDir) {
   await rest(`klienci?id=eq.${amb.id}`, 'patch', { rabat: amb.rabat, discount: amb.discount });
 }
 
+// REJESTRACJA Z KARNETEM BEZ DŁUGU (04.12): płatny karnet nie trafia na konto przy rejestracji (dawniej: karnet + ujemny portfel),
+// po zalogowaniu od razu okno zakupu (płatność online). Karnet za 0 PLN (np. Medicover) – przypisany od razu.
+async function flowRejestracjaBezDlugu(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const przypadki = [
+    { karnet: '1 wejście', platny: true },
+    { karnet: 'MEDICOVER SPORT - Open', platny: false },
+  ];
+  for (const { karnet, platny } of przypadki) {
+    const tag = platny ? 'płatny karnet' : 'karnet 0 PLN';
+    const email = `robot.karnet.${Date.now()}@example.com`;
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    const page = await ctx.newPage();
+    const sink = []; attachCollectors(page, sink);
+    let signupError = null;
+    page.on('response', async r => { if (r.url().includes('/auth/v1/signup') && r.status() >= 400) signupError = (await r.json().catch(() => ({}))).error_code || r.status(); });
+    try {
+      await page.goto(BASE_URL + '/rejestracja-karnet');
+      await waitForApp(page);
+      const pola = page.locator('form input[type=text]');
+      await pola.nth(0).fill('Robot');
+      await pola.nth(1).fill('Karnet');
+      await page.fill('form input[type=tel]', '500000097');
+      await page.fill('form input[type=email]', email);
+      await page.fill('form input[type=password]', 'RobotTest123!');
+      await page.locator('form button[type=submit]').click();
+      await page.getByText('2. Wybierz swój karnet').waitFor({ timeout: 15000 });
+      await page.locator('h4', { hasText: new RegExp(`^${karnet}$`) }).first().click();
+      await page.locator('button', { hasText: 'Dalej' }).last().click();
+      await page.getByText('3. Potwierdzenie i zgody').waitFor({ timeout: 15000 });
+      await page.locator('input[type=checkbox]').first().waitFor({ timeout: 15000 });
+      for (const cb of await page.locator('input[type=checkbox]').all()) await cb.check({ force: true }).catch(() => {});
+      const przycisk = page.locator('button', { hasText: platny ? 'Załóż konto i przejdź do płatności' : 'Zarejestruj się' }).first();
+      const przyciskWidac = await przycisk.isVisible().catch(() => false);
+      record('gość', 'czynność', `rejestracja z karnetem (${tag}): przycisk „${platny ? 'Załóż konto i przejdź do płatności' : 'Zarejestruj się'}”`, przyciskWidac, { note: przyciskWidac ? '' : 'brak przycisku' });
+      if (!przyciskWidac) continue;
+      await przycisk.click();
+      const okno = await page.getByText('Przejdź do logowania').first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+      await page.screenshot({ path: path.join(shotsDir, `gosc_rejestracja_karnet_${platny ? 'platny' : 'zero'}.png`) }).catch(() => {});
+      if (!okno && (signupError === 'over_email_send_rate_limit' || signupError === 429)) {
+        record('gość', 'czynność', `rejestracja z karnetem (${tag})`, false, { skipped: true, note: `pominięte – limit e-maili testowej bazy (${signupError})` });
+        continue;
+      }
+      const tekstOkna = okno ? await page.locator('text=Twoje konto zostało utworzone').first().innerText().catch(() => '') : '';
+      const okTekst = platny ? tekstOkna.includes('przejdziesz do płatności') : tekstOkna.includes('pomyślnie przypisany');
+      record('gość', 'czynność', `rejestracja z karnetem (${tag}): komunikat po rejestracji`, okno && okTekst, { note: tekstOkna.replace(/\s+/g, ' ').slice(0, 120) || `brak okna ${sink.slice(0, 2).join(' | ')}` });
+
+      // baza: portfel 0, płatny karnet NIE przypisany, brak transakcji „zakup_karnetu” z kwotą > 0
+      const [k] = await rest(`klienci?select=id,"Portfel","karnetyKlubowicza"&"E-mail"=ilike.${encodeURIComponent(email)}`, 'get', undefined, tokA) || [];
+      const tr = k ? await rest(`transakcje?select=typ_operacji,kwota&klient_id=eq.${k.id}`, 'get', undefined, tokA) : [];
+      const karnety = Array.isArray(k?.karnetyKlubowicza) ? k.karnetyKlubowicza : [];
+      const okBaza = !!k && k.Portfel === '0.00 PLN' && (platny ? karnety.length === 0 : (karnety.length === 1 && karnety[0].nazwa === karnet))
+        && Array.isArray(tr) && tr.every(t => Number(t.kwota) === 0);
+      record('gość', 'czynność', `rejestracja z karnetem (${tag}): portfel 0, ${platny ? 'bez karnetu przed płatnością' : 'karnet przypisany'}`, okBaza,
+        { note: k ? `portfel ${k.Portfel}, karnetów ${karnety.length}, transakcje ${JSON.stringify(tr).slice(0, 80)}` : 'brak profilu w bazie' });
+
+      if (platny && okno) {
+        // „Przejdź do logowania” → logowanie → zakładka Karnet z otwartym oknem zakupu tego karnetu
+        await page.getByText('Przejdź do logowania').first().click();
+        await page.waitForURL(u => u.pathname.startsWith('/login'), { timeout: 15000 }).catch(() => {});
+        const adresLogowania = page.url();
+        await page.fill('input[type=email]', email);
+        await page.fill('input[type=password]', 'RobotTest123!');
+        await page.click('button[type=submit]');
+        await page.waitForURL(u => u.pathname.startsWith('/karnet'), { timeout: 30000 }).catch(() => {});
+        await waitForApp(page);
+        const modal = page.locator('#buy-pass-form');
+        const otwarte = await modal.waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+        const wybrany = otwarte ? await modal.locator('select').first().inputValue().catch(() => '') : '';
+        await page.screenshot({ path: path.join(shotsDir, 'klubowicz_po_rejestracji_zakup.png') }).catch(() => {});
+        const okZakup = adresLogowania.includes('kup=') && page.url().includes('/karnet') && otwarte && wybrany === karnet;
+        record('klubowicz', 'czynność', 'po rejestracji z płatnym karnetem: logowanie otwiera zakup karnetu (płatność online)', okZakup,
+          { note: `logowanie: ${adresLogowania.replace(BASE_URL, '')}, potem: ${page.url().replace(BASE_URL, '')}, okno: ${otwarte}, wybrany: ${wybrany}` });
+        const czysty = !page.url().includes('kup=');
+        record('klubowicz', 'czynność', 'po rejestracji: adres bez „kup=” (odświeżenie nie otwiera zakupu ponownie)', czysty, { note: page.url().replace(BASE_URL, '') });
+      }
+    } catch (e) {
+      record('gość', 'czynność', `rejestracja z karnetem (${tag})`, false, { note: e.message.slice(0, 140) });
+    } finally {
+      await ctx.close();
+      // sprzątanie (jako administrator)
+      const rows = await rest(`klienci?select=id&"E-mail"=ilike.${encodeURIComponent(email)}`, 'get', undefined, tokA);
+      if (Array.isArray(rows)) for (const r of rows) {
+        await rest(`transakcje?klient_id=eq.${r.id}`, 'delete', undefined, tokA);
+        await rest(`klienci?id=eq.${r.id}`, 'delete', undefined, tokA);
+      }
+      await rest(`czat_wiadomosci?odbiorca_id=eq.5000&tresc=ilike.*${encodeURIComponent(email)}*`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 // DANE ZDROWOTNE: każdy widzi tylko swoje, administrator – wszystko, gość – nic
 async function flowHealthData(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -3314,7 +3405,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3329,6 +3420,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
+    if (process.env.ONLY_REJESTRACJA_KARNET) await flowRejestracjaBezDlugu(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
@@ -3416,6 +3508,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
   await flowRegistration(browser, shotsDir);
   await flowRegistrationReferral(browser, shotsDir);
+  await flowRejestracjaBezDlugu(browser, shotsDir);
   await flowHealthData(browser, shotsDir);
   await flowHyrox(browser, shotsDir);
   await flowHyroxRodzajUI(browser, shotsDir);
