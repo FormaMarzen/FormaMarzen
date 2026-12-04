@@ -6437,13 +6437,13 @@ export default function DashboardPage() {
               ⏳ Karnety w buforze ciągłości ({wBuforze.length})
             </div>
             <div className="text-[11px] text-orange-800">
-              Karnet się skończył. Jeśli klubowicz kupi nowy karnet do końca dnia bufora, zachowa ciągłość i rabat. Bez zakupu następnego dnia karnet zniknie, a ciągłość zostanie przerwana. Kliknij, żeby otworzyć profil.
+              Karnet się skończył. Jeśli klubowicz kupi nowy karnet do końca dnia bufora, zachowa ciągłość i rabat. Bez zakupu następnego dnia karnet zniknie, a ciągłość zostanie przerwana. Kliknij, żeby otworzyć profil w zakładce Klienci.
             </div>
             <div className="flex flex-wrap gap-2">
               {wBuforze.map(({ c, nazwa, buforDo }, i) => (
-                <button
+                <Link
                   key={`${c.id}-${i}`}
-                  onClick={() => openProfile(c)}
+                  href={`/raporty/klienci?klient=${encodeURIComponent(String(c.id))}`}
                   data-testid="karnet-w-buforze"
                   className="bg-white border border-orange-300 hover:border-orange-500 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer transition-colors"
                 >
@@ -6452,7 +6452,7 @@ export default function DashboardPage() {
                   <span className="ml-2 text-orange-700">
                     {buforDo === todayStr ? 'ostatni dzień bufora: dziś' : `bufor: ${buforDo.slice(8, 10)}.${buforDo.slice(5, 7)}`}
                   </span>
-                </button>
+                </Link>
               ))}
             </div>
           </section>
