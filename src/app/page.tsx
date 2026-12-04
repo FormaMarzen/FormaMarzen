@@ -6418,6 +6418,48 @@ export default function DashboardPage() {
 
       {/* KOMUNIKAT DLA ADMINA: KLUBOWICZE BEZ AKTYWNEGO KARNETU, KTÓRZY MAJĄ ŚRODKI W PORTFELU */}
       {appRole === 'admin' && (() => {
+        // Bufor ciągłości liczy baza co godzinę (karnety_bufor_przelicz) i oznacza karnet polem buforDo
+        const wBuforze: { c: (typeof klienciList)[number]; nazwa: string; buforDo: string }[] = [];
+        for (const c of klienciList) {
+          const karnety: unknown = c.karnetyKlubowicza;
+          if (!Array.isArray(karnety)) continue;
+          for (const k of karnety as Record<string, unknown>[]) {
+            if (k && typeof k.buforDo === 'string' && k.buforDo >= todayStr) {
+              wBuforze.push({ c, nazwa: String(k.nazwa || 'Karnet'), buforDo: k.buforDo });
+            }
+          }
+        }
+        wBuforze.sort((x, y) => x.buforDo.localeCompare(y.buforDo));
+        if (wBuforze.length === 0) return null;
+        return (
+          <section data-testid="karnety-w-buforze" className="bg-orange-50 border border-orange-300 rounded-2xl p-4 shadow-sm space-y-2">
+            <div className="text-xs font-black uppercase tracking-wider text-orange-900">
+              ⏳ Karnety w buforze ciągłości ({wBuforze.length})
+            </div>
+            <div className="text-[11px] text-orange-800">
+              Karnet się skończył. Jeśli klubowicz kupi nowy karnet do końca dnia bufora, zachowa ciągłość i rabat. Bez zakupu następnego dnia karnet zniknie, a ciągłość zostanie przerwana. Kliknij, żeby otworzyć profil.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {wBuforze.map(({ c, nazwa, buforDo }, i) => (
+                <button
+                  key={`${c.id}-${i}`}
+                  onClick={() => openProfile(c)}
+                  data-testid="karnet-w-buforze"
+                  className="bg-white border border-orange-300 hover:border-orange-500 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer transition-colors"
+                >
+                  {`${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || `#${c.id}`}
+                  <span className="ml-2 text-slate-500 font-semibold">{nazwa}</span>
+                  <span className="ml-2 text-orange-700">
+                    {buforDo === todayStr ? 'ostatni dzień bufora: dziś' : `bufor: ${buforDo.slice(8, 10)}.${buforDo.slice(5, 7)}`}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
+
+      {appRole === 'admin' && (() => {
         const bezKarnetuZeSrodkami = klienciList
           .map((c: any) => ({ c, kwota: parseFloat(String(c.wallet || '0').replace(/[^0-9.-]/g, '')) || 0 }))
           .filter(({ c, kwota }) => {

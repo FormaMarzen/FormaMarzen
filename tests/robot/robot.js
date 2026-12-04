@@ -2127,6 +2127,60 @@ async function flowPortfelBezKarnetuUI(browser, shotsDir) {
   }
 }
 
+// Bufor karnetów (migracja 20261204170000_karnety_bufor): funkcję uruchamia tylko harmonogram w bazie
+async function flowBuforDb() {
+  const tokA = await tokenFor('admin');
+  const tokK = await tokenFor('klubowicz');
+  for (const [rola, tok] of [['klubowicz', tokK], ['admin', tokA]]) {
+    const r = await rest('rpc/karnety_bufor_przelicz', 'post', { p_wykonaj: false }, tok);
+    record(rola, 'bufor', 'bufor: nie można samemu uruchomić przeliczenia karnetów', !(r && r.dzis), { note: r?.code || r?.message || JSON.stringify(r).slice(0, 80) });
+  }
+  const dzK = await rest('karnety_bufor_dziennik?select=id&limit=1', 'get', undefined, tokK);
+  record('klubowicz', 'bufor', 'bufor: klubowicz nie widzi dziennika bufora', Array.isArray(dzK) ? dzK.length === 0 : true, { note: JSON.stringify(dzK).slice(0, 80) });
+  const dzA = await rest('karnety_bufor_dziennik?select=id&limit=1', 'get', undefined, tokA);
+  record('admin', 'bufor', 'bufor: administrator może czytać dziennik bufora', Array.isArray(dzA), { note: JSON.stringify(dzA).slice(0, 80) });
+}
+
+const dzisWarszawa = (plusDni = 0) => new Date(Date.now() + plusDni * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
+
+async function flowBuforUI(browser, shotsDir) {
+  const nazwa = 'admin: lista „Karnety w buforze ciągłości” na stronie głównej';
+  const tokA = await tokenFor('admin');
+  const [anna] = await rest(`klienci?select=id,"karnetyKlubowicza"&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'czynność', nazwa, false, { note: 'brak klubowiczki testowej' }); return; }
+  const kopia = { karnetyKlubowicza: anna.karnetyKlubowicza };
+  const dzis = dzisWarszawa(), wczoraj = dzisWarszawa(-1);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: [{
+      id: 1790000000999, nazwa: 'OPEN', cena: '319.00 PLN', waznyDo: wczoraj, buforDo: dzis, isContract12M: false,
+      pozostaloWejsc: null, poczatkoweWejsc: null, statusTekst: `Karnet wygasł – bufor ciągłości do ${dzis}`,
+    }] }, tokA);
+    const page = await ctx.newPage();
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const sekcja = page.locator('[data-testid="karnety-w-buforze"]');
+    await sekcja.waitFor({ timeout: 30000 }).catch(() => {});
+    const tekst = (await sekcja.innerText().catch(() => '')) || '';
+    await sekcja.scrollIntoViewIfNeeded().catch(() => {});
+    await page.screenshot({ path: path.join(shotsDir, 'admin_karnety_w_buforze.png') }).catch(() => {});
+    record('admin', 'czynność', nazwa, tekst.includes('Przykładowa') && tekst.includes('OPEN') && tekst.includes('ostatni dzień bufora: dziś'), { note: tekst.replace(/\s+/g, ' ').slice(0, 140) || 'brak listy' });
+    const przycisk = sekcja.locator('button', { hasText: 'Przykładowa' }).first();
+    if (await przycisk.isVisible().catch(() => false)) {
+      await przycisk.click();
+      await page.waitForTimeout(1500);
+      const profil = await page.locator('text=Przykładowa').count();
+      record('admin', 'czynność', 'admin: kliknięcie na liście bufora otwiera profil klubowicza', profil > 1, { note: `wystąpień nazwiska ${profil}` });
+    }
+  } catch (e) {
+    record('admin', 'czynność', nazwa, false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', kopia, tokA);
+  }
+}
+
 // Portfel: własne środki + bonus (migracja 20261204130000_portfel_bonus)
 async function flowPortfelBonusDb() {
   const tokA = await tokenFor('admin');
@@ -2306,7 +2360,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2316,6 +2370,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PORTFEL_UI) await flowPortfelBezKarnetuUI(b, shotsDir);
     if (process.env.ONLY_BONUS_UI) await flowPortfelBonusUI(b, shotsDir);
     if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
+    if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -2342,6 +2397,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await flowKlienciListaDb();
     await flowAutomatyDb();
     await flowPortfelBonusDb();
+    await flowBuforDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedApi = results.filter(r => !r.ok).length;
     console.log(`\nPODSUMOWANIE: ${results.length - failedApi}/${results.length} OK`);
@@ -2401,6 +2457,8 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
   await flowPortfelBonusUI(browser, shotsDir);
+  await flowBuforDb();
+  await flowBuforUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
