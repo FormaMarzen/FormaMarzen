@@ -376,7 +376,10 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
       <PanelFitatu supabase={supabase} klientId={zawodnik.id} dni={dni} onPobrano={() => setOdswiez(n => n + 1)} />
-      <PanelStrava supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
+      {/* Strava wyłączona: API Stravy wymaga płatnej subskrypcji. Włączenie: NEXT_PUBLIC_STRAVA_WLACZONA=tak + klucze STRAVA_* w Vercelu */}
+      {process.env.NEXT_PUBLIC_STRAVA_WLACZONA === 'tak' && (
+        <PanelStrava supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
+      )}
 
       {/* RODZAJ TRENINGU (personalny / grupowy) – informacja dla trenera AI */}
       {czyAdmin && <RodzajTreningu supabase={supabase} klientId={zawodnik.id} />}
