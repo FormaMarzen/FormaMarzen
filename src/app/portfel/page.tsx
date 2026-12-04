@@ -430,12 +430,12 @@ export default function PortfelPage() {
     } else if (day <= 3) {
       statusType = 'pending';
       statusMessage = `Termin płatności do 3. dnia miesiąca (pozostało ${Math.max(0, 3 - day)} dni)`;
-    } else if (day < 7) {
+    } else if (day < 6) {
       statusType = 'blocked';
       statusMessage = `Zaległość! Zapisy na zajęcia zostały zablokowane (brak wpłaty do 3. dnia miesiąca).`;
     } else {
       statusType = 'cancelled';
-      statusMessage = `Zaległość krytyczna! 7. dnia nastąpiło automatyczne wypisanie ze wszystkich zajęć.`;
+      statusMessage = `Zaległość krytyczna! 6. dnia nastąpiło automatyczne wypisanie ze wszystkich zajęć (brak wpłaty do 5. dnia miesiąca).`;
     }
 
     return {
@@ -679,7 +679,7 @@ export default function PortfelPage() {
             </div>
 
             <div className="bg-white/80 rounded-xl p-3 text-[11px] text-slate-600 leading-relaxed border border-slate-200/60">
-              💡 <strong>Zasady rozliczenia:</strong> Płatność za dany miesiąc kalendarzowy należy uregulować do <strong>3. dnia miesiąca</strong>. W przypadku braku opłaty, 4. dnia system automatycznie nakłada blokadę zapisów na treningi, a 7. dnia następuje automatyczne wypisanie ze wszystkich zajęć.
+              💡 <strong>Zasady rozliczenia:</strong> Płatność za dany miesiąc kalendarzowy należy uregulować do <strong>3. dnia miesiąca</strong>. W przypadku braku opłaty, 4. dnia system automatycznie nakłada blokadę zapisów na treningi, a jeśli do 5. dnia nadal nie ma wpłaty – 6. dnia następuje automatyczne wypisanie ze wszystkich zajęć.
             </div>
 
             <div className="flex flex-wrap gap-2.5 pt-1">

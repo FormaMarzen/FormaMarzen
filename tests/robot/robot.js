@@ -1762,6 +1762,95 @@ async function flowHyrox(browser, shotsDir) {
   await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'delete', undefined, tokA);
 }
 
+// Umowy z nieopłaconą ratą (05.12): serwer blokuje zapisy od 4. dnia i wypisuje z przyszłych zajęć od 6. dnia.
+// Funkcja umowy_nieoplacone(p_token, p_teraz, p_klient_id) – test na Annie (p_klient_id), z udawaną datą (p_teraz).
+async function flowUmowyNieoplacone() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id,"karnetyKlubowicza","blokadaDo","powodBlokady",umowa_oplacona_do&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'czynność', 'umowy: przygotowanie (Anna)', false, { note: 'brak konta Anny' }); return; }
+  const rpc = (args, tok) => rest('rpc/umowy_nieoplacone', 'post', args, tok);
+  const iso = d => d.toISOString().slice(0, 10);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date()).map(x => [x.type, x.value]));
+  const dzis = new Date(Date.UTC(+p.year, +p.month - 1, +p.day));
+  // dzień zajęć i udawany „dziś”: zajęcia muszą być w przyszłości, a udawany dzień >= 6.
+  let zajeciaDzien, symDzien;
+  if (+p.day < 6) { zajeciaDzien = new Date(Date.UTC(+p.year, +p.month - 1, 6)); symDzien = zajeciaDzien; }
+  else { zajeciaDzien = new Date(dzis.getTime() + 86400000); symDzien = dzis; }
+  const Y = symDzien.getUTCFullYear(), M = symDzien.getUTCMonth();
+  const dzien = n => `${iso(new Date(Date.UTC(Y, M, n)))}T12:00:00+01:00`;
+  const koniecPoprz = iso(new Date(Date.UTC(Y, M, 0)));
+  const koniecNast = iso(new Date(Date.UTC(Y, M + 2, 0)));
+  const koniecTego = iso(new Date(Date.UTC(Y, M + 1, 0)));
+  const zd = iso(zajeciaDzien), [zy, zm, zdd] = zd.split('-');
+  const powod = 'Nieopłacenie karnetu na umowę (brak wpłaty do 3. dnia miesiąca)';
+  const ts = Date.now();
+  const lista = async q => { const r = await rest(q, 'get', undefined, tokA); return Array.isArray(r) ? r : []; };
+  const annaTeraz = async () => (await lista(`klienci?select="karnetyKlubowicza","blokadaDo","powodBlokady"&id=eq.${anna.id}`))[0] || {};
+  let zaj = null;
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', {
+      karnetyKlubowicza: [{ id: ts, nazwa: 'OPEN - umowa 12 miesięcy (ROBOT)', typKarnetu: 'umowa', isContract12M: true, waznyDo: `${Y + 1}-12-31` }],
+      umowa_oplacona_do: koniecPoprz, blokadaDo: null, powodBlokady: null }, tokA);
+    [zaj] = await rest('zajecia_jednorazowe', 'post', { title: `ROBOT Umowa ${ts}`, start_time: '21:00', end_time: '22:00', trainer: 'Robot', limit_miejsc: 12,
+      display_date: `${zdd}/${zm}`, full_date_str: zd }, tokA) || [];
+    if (!zaj) { record('admin', 'czynność', 'umowy: przygotowanie zajęć', false); return; }
+    const klucz = `j_${zaj.id}_${zd}`;
+    const zapisy = async () => lista(`zapisy_zajec?select=klient_id&class_key=in.("j_${zaj.id}_${zdd}/${zm}","j_${zaj.id}_${Number(zdd)}/${Number(zm)}","${klucz}")`);
+    await rest('zapisy_zajec', 'post', [{ class_key: klucz, klient_id: anna.id, status: 'zapisany' }, { class_key: klucz, klient_id: kid, status: 'zapisany' }], tokA);
+
+    const r3 = await rpc({ p_teraz: dzien(3), p_klient_id: anna.id }, tokA);
+    const a3 = await annaTeraz();
+    record('admin', 'czynność', 'umowy: 3. dnia jeszcze bez blokady', r3 && r3.ok === true && (r3.zablokowani || []).length === 0 && !a3.blokadaDo, { note: JSON.stringify(r3).slice(0, 80) });
+
+    const r4 = await rpc({ p_teraz: dzien(4), p_klient_id: anna.id }, tokA);
+    const a4 = await annaTeraz();
+    const k4 = (a4.karnetyKlubowicza || [])[0] || {};
+    const l4 = await lista(`booking_logs?select=id&action_type=eq.CONTRACT_UNPAID_BLOCKED&payload->>klient_id=eq.${anna.id}&payload->>zrodlo=eq.serwer&created_at=gte.${new Date(ts - 60000).toISOString()}`);
+    record('admin', 'czynność', 'umowy: 4. dnia blokada zapisów do końca następnego miesiąca (konto i karnet, dziennik), zapisy zostają',
+      r4 && (r4.zablokowani || []).includes(anna.id) && a4.blokadaDo === koniecNast && a4.powodBlokady === powod
+        && k4.blokadaDo === koniecNast && k4.powodBlokady === powod && l4.length === 1 && (await zapisy()).length === 2,
+      { note: `${a4.blokadaDo} / ${JSON.stringify(r4).slice(0, 60)}` });
+
+    const r4b = await rpc({ p_teraz: dzien(4), p_klient_id: anna.id }, tokA);
+    record('admin', 'czynność', 'umowy: ponowne uruchomienie niczego nie dubluje', r4b && r4b.ok === true && (r4b.zablokowani || []).length === 0);
+
+    const r5 = await rpc({ p_teraz: dzien(5), p_klient_id: anna.id }, tokA);
+    record('admin', 'czynność', 'umowy: 5. dnia jeszcze bez wypisania', r5 && r5.ok === true && (r5.wypisani || []).length === 0 && (await zapisy()).length === 2);
+
+    const r6 = await rpc({ p_teraz: dzien(6), p_klient_id: anna.id }, tokA);
+    const z6 = await zapisy();
+    const t6 = await lista(`transakcje?select=opis&klient_id=eq.${anna.id}&typ_operacji=eq.zajecia_wypis&created_at=gte.${new Date(ts - 60000).toISOString()}`);
+    record('admin', 'czynność', 'umowy: 6. dnia wypisanie z przyszłych zajęć (inni zostają, wpis w historii)',
+      r6 && (r6.wypisani || []).some(w => w.klient_id === anna.id && w.zajec === 1) && z6.length === 1 && z6[0].klient_id === kid
+        && t6.some(t => /^Automatycznie wypisano z 1 przyszłych zajęć z powodu blokady konta/.test(t.opis)),
+      { note: JSON.stringify(r6).slice(0, 80) });
+
+    // opłacona umowa – nic się nie dzieje
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { umowa_oplacona_do: koniecTego, blokadaDo: null, powodBlokady: null }, tokA);
+    await rest('zapisy_zajec', 'post', [{ class_key: klucz, klient_id: anna.id, status: 'zapisany' }], tokA);
+    const rP = await rpc({ p_teraz: dzien(6), p_klient_id: anna.id }, tokA);
+    const aP = await annaTeraz();
+    record('admin', 'czynność', 'umowy: opłacona umowa – bez blokady i bez wypisania',
+      rP && rP.ok === true && (rP.zablokowani || []).length === 0 && (rP.wypisani || []).length === 0 && !aP.blokadaDo && (await zapisy()).length === 2);
+
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { umowa_oplacona_do: koniecPoprz }, tokA);
+    const rK = await rpc({ p_teraz: dzien(6), p_klient_id: anna.id }, tokK);
+    const rG = await rpc({ p_teraz: dzien(6), p_klient_id: anna.id });
+    const rZ = await rpc({ p_token: 'zly-klucz', p_teraz: dzien(6), p_klient_id: anna.id });
+    record('klubowicz', 'zabezpieczenie', 'umowy: klubowicz, gość i zły klucz nie uruchamiają blokad ani wypisów',
+      rK && rK.ok === false && rG && rG.ok === false && rZ && rZ.ok === false && !(await annaTeraz()).blokadaDo && (await zapisy()).length === 2,
+      { note: `${JSON.stringify(rK).slice(0, 40)} ${JSON.stringify(rG).slice(0, 40)}` });
+  } finally {
+    if (zaj) {
+      await rest(`zapisy_zajec?class_key=like.j_${zaj.id}_*`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${zaj.id}`, 'delete', undefined, tokA);
+    }
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: anna.karnetyKlubowicza, blokadaDo: anna.blokadaDo, powodBlokady: anna.powodBlokady, umowa_oplacona_do: anna.umowa_oplacona_do }, tokA);
+  }
+}
+
 // RLS punkt D, grupa 7 (03.12): grafik – zmiany pojedynczych zajęć (nadpisania_zajec) i stałe zapisy (automatyczne_zapisy).
 // Zajęcia jednorazowe „Brzuch ROBOT …” na dziś (zasady TEST: Brzuch – minimum 2 osoby, odwołanie 90 min przed).
 function warszawaTeraz(plusMin = 0) {
@@ -3026,6 +3115,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_UMOWY) {
+    await flowUmowyNieoplacone();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_API) {
     // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
     await securityProbes();
@@ -3103,6 +3197,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowGrafikDb();
   await flowKlienciListaDb();
   await flowAutomatyDb();
+  await flowUmowyNieoplacone();
   await flowRedukcjaUI(browser, shotsDir);
   await flowSklepOdziezUI(browser, shotsDir);
   await flowKodRabatowyUI(browser, shotsDir);
