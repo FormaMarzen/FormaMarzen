@@ -214,7 +214,7 @@ export async function szczegolyAktywnosci(klientId: number, zrodloId: string, ma
     .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, odcinki, dane')
     .eq('klient_id', klientId).eq('zrodlo_id', zrodloId).maybeSingle();
   if (!a) return null;
-  if (!/^\d{1,20}$/.test(zrodloId)) return zBazy(a, 'Szczegóły dostępne tylko dla treningów z Garmina.');
+  if (!/^\d{1,20}$/.test(zrodloId)) return zBazy(a, zrodloId.startsWith('strava_') ? 'Trening ze Stravy – pokazujemy dane zapisane w aplikacji (okrążenia i strefy z zapisu tętna).' : 'Szczegóły dostępne tylko dla treningów z Garmina.');
   const { data: pol } = await db.from('hyrox_garmin').select('tokeny').eq('klient_id', klientId).maybeSingle();
   if (!pol) return zBazy(a, 'Konto Garmin nie jest połączone – pokazujemy dane zapisane w aplikacji.');
   try {

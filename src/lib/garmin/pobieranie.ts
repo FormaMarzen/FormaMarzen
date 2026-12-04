@@ -4,6 +4,7 @@
 import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import { pobierzFitatu } from '@/lib/fitatu/pobieranie';
+import { usunDuplikatyStravy } from '@/lib/strava/pobieranie';
 import { zaszyfruj, odszyfruj } from './szyfrowanie';
 import { garminGet, wazneTokeny, type GarminTokeny } from './klient';
 import { strefyZegarka, graniceDlaTypu, strefyZSerii, strefyZOkrazen, podpisProgow, type Progi } from './strefy';
@@ -465,6 +466,10 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       if (e) throw new Error(`Błąd zapisu aktywności: ${e.message}`);
       daneZapisanych.set(id, dane);
     }
+
+    // ten sam trening wcześniej przyszedł ze Stravy – zostaje wersja z Garmina (bez podwójnego liczenia stref)
+    const zeStravy = await usunDuplikatyStravy(db, klientId, `${start42}T00:00:00Z`).catch(() => [] as string[]);
+    for (const id of zeStravy) daneZapisanych.delete(id);
 
     // 6. strefy dzień po dniu (z aktywności) -> dane dzienne z 30 dni
     const strefyDni = new Map<string, number[]>();

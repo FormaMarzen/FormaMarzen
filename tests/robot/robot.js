@@ -2704,6 +2704,112 @@ async function flowHyroxListaStartowa(browser, shotsDir) {
   await ctxA.close(); await ctxK.close();
 }
 
+async function flowHyroxStrava(browser, shotsDir) {
+  // HYROX: połączenie ze Stravą – przycisk, adres logowania w Stravie, powroty ze Stravy, zabezpieczenia
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kId = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const proba = await rest('rpc/hyrox_strava_status', 'post', { p_klient_id: kId }, tokA);
+  if (!proba || typeof proba !== 'object' || !('polaczono' in proba)) { record('admin', 'czynność', 'HYROX Strava: tabela i funkcje w bazie', false, { note: JSON.stringify(proba).slice(0, 120) }); return; }
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${kId}`, 'get', undefined, tokA) || [];
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: true }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: kId, aktywny: true }, tokA);
+  const lokalne = await require('playwright').request.newContext({ maxRedirects: 0 }); // bez pośrednika sieci (aplikacja działa lokalnie)
+  const post = async (tok, dane, adres = '/api/hyrox/strava', naglowki = {}) => lokalne.post(`${BASE_URL}${adres}`, {
+    headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}), ...naglowki }, data: dane,
+  });
+  const powrot = async parametry => {
+    const r = await lokalne.get(`${BASE_URL}/api/hyrox/strava/powrot?${new URLSearchParams(parametry)}`);
+    return { status: r.status(), adres: r.headers()['location'] || '' };
+  };
+  const ok = { panel: false, przycisk: false, adres: false, odmowa: false, komunikat: false, zlyStan: false, zakres: false, admin: false, odznaka: false };
+  let uwagi = '';
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let idAkt = null;
+  try {
+    // trening ze Stravy w tabeli aktywności (wpis testowy)
+    const [w] = await rest('hyrox_aktywnosci', 'post', { klient_id: kId, zrodlo_id: 'strava_robot1', start_at: new Date(Date.now() - 3600000).toISOString(), typ: 'running', nazwa: 'Bieg ze Stravy (robot)', czas_s: 1800, dystans_m: 5000, tetno_sr: 150, dane: { zrodlo: 'strava' } }, tokA) || [];
+    idAkt = w?.id || null;
+
+    const pk = await ctxK.newPage();
+    let adresStravy = '';
+    await pk.route('https://www.strava.com/**', r => { adresStravy = r.request().url(); return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Strava (robot)</h1>' }); });
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
+    const panel = pk.locator('[data-testid=hyrox-strava]');
+    await panel.waitFor({ timeout: 20000 });
+    ok.panel = (await panel.locator('[data-testid=hyrox-strava-formularz]').count()) === 1 && (await panel.locator('[data-testid=hyrox-strava-uwaga-admin]').count()) === 0;
+    ok.odznaka = (await pk.locator('[data-testid=hyrox-aktywnosc-strava]').count()) >= 1;
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_hyrox_strava.png') }).catch(() => {});
+    ok.przycisk = await panel.locator('[data-testid=hyrox-strava-polacz]').isDisabled();
+    await panel.locator('[data-testid=hyrox-strava-zgoda]').check();
+    await panel.locator('[data-testid=hyrox-strava-polacz]').click();
+    for (let i = 0; i < 30 && !adresStravy; i++) await pk.waitForTimeout(500);
+    const u = adresStravy ? new URL(adresStravy) : null;
+    const stan = u?.searchParams.get('state') || '';
+    ok.adres = !!u && u.pathname === '/oauth/authorize' && u.searchParams.get('client_id') === (process.env.STRAVA_CLIENT_ID || u.searchParams.get('client_id'))
+      && u.searchParams.get('redirect_uri') === `${BASE_URL}/api/hyrox/strava/powrot` && /activity:read_all/.test(u.searchParams.get('scope') || '')
+      && u.searchParams.get('response_type') === 'code' && stan.length > 40;
+    if (!ok.adres) uwagi += ` adres=${adresStravy.slice(0, 200)}`;
+
+    // powroty ze Stravy
+    const odm = await powrot({ state: stan, error: 'access_denied' });
+    ok.odmowa = odm.status === 303 && odm.adres.endsWith(`/hyrox?strava=odmowa&zawodnik=${kId}`);
+    const zly = await powrot({ state: stan.slice(0, -2) + (stan.endsWith('A') ? 'BB' : 'AA'), code: 'abc', scope: 'read,activity:read_all' });
+    const obcy = await powrot({ state: 'eyJrIjo0fQ.podpis', code: 'abc', scope: 'read,activity:read_all' });
+    ok.zlyStan = /strava=zly_stan$/.test(zly.adres) && /strava=zly_stan$/.test(obcy.adres);
+    const zakres = await powrot({ state: stan, code: 'abc', scope: 'read' });
+    ok.zakres = /strava=brak_zgody&zawodnik=/.test(zakres.adres);
+    if (!(ok.odmowa && ok.zlyStan && ok.zakres)) uwagi += ` powroty=${JSON.stringify([odm, zly, obcy, zakres])}`;
+    await pk.goto(`${BASE_URL}/hyrox?strava=odmowa&zawodnik=${kId}`); await waitForApp(pk);
+    const kom = pk.locator('[data-testid=hyrox-strava-komunikat]');
+    await kom.waitFor({ timeout: 20000 }).catch(() => {});
+    ok.komunikat = /nie kliknięto/.test(await kom.innerText().catch(() => '')) && !pk.url().includes('strava=');
+
+    // administrator po powrocie ze Stravy: od razu okno zawodnika z komunikatem i uwagą
+    const pa = await ctxA.newPage();
+    await login(pa, 'admin');
+    await pa.goto(`${BASE_URL}/hyrox?strava=konto_zajete&zawodnik=${kId}`); await waitForApp(pa);
+    const komA = pa.locator('[data-testid=hyrox-strava-komunikat]');
+    await komA.waitFor({ timeout: 20000 }).catch(() => {});
+    ok.admin = /innym zawodnikiem/.test(await komA.innerText().catch(() => '')) && (await pa.locator('[data-testid=hyrox-strava-uwaga-admin]').count()) === 1;
+    await pa.screenshot({ path: path.join(shotsDir, 'admin_hyrox_strava.png') }).catch(() => {});
+  } catch (e) { uwagi += ` ${e.message.slice(0, 200)}`; }
+  record('klubowicz', 'czynność', 'HYROX Strava: panel „Połącz ze Stravą” w oknie zawodnika', ok.panel, { note: uwagi });
+  record('klubowicz', 'czynność', 'HYROX Strava: przycisk aktywny dopiero po zgodzie', ok.przycisk, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Strava: przejście do logowania w Stravie (adres, zakres, podpisany stan)', ok.adres, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Strava: odmowa w Stravie – powrót z komunikatem', ok.odmowa && ok.komunikat, { note: '' });
+  record('klubowicz', 'zabezpieczenie', 'HYROX Strava: podrobiony lub zmieniony stan odrzucony', ok.zlyStan, { note: '' });
+  record('klubowicz', 'zabezpieczenie', 'HYROX Strava: bez zgody na treningi – brak połączenia', ok.zakres, { note: '' });
+  record('admin', 'czynność', 'HYROX Strava: powrót do okna zawodnika u admina (komunikat, uwaga)', ok.admin, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Strava: trening ze Stravy oznaczony w tabeli aktywności', ok.odznaka, { note: '' });
+
+  // zabezpieczenia
+  const sGosc = (await post(null, { akcja: 'adres', klient_id: kId, zgoda: true })).status();
+  const sCudzy = anna ? (await post(tokK, { akcja: 'adres', klient_id: anna.id, zgoda: true })).status() : 403;
+  const sTrener = (await post(tokT, { akcja: 'pobierz', klient_id: kId })).status();
+  const sBezZgody = (await post(tokK, { akcja: 'adres', klient_id: kId })).status();
+  record('klubowicz', 'zabezpieczenie', 'HYROX Strava: tylko zawodnik dla siebie i admin', sGosc === 401 && sCudzy === 403 && sTrener === 403 && sBezZgody === 400,
+    { note: `gość ${sGosc}, cudzy ${sCudzy}, trener ${sTrener}, bez zgody ${sBezZgody}` });
+  const sCron = (await post(null, { klient_id: kId }, '/api/hyrox/strava/pobierz')).status();
+  const sCronZly = (await post(null, { klient_id: kId }, '/api/hyrox/strava/pobierz', { 'x-automaty-token': 'zly' })).status();
+  record('admin', 'zabezpieczenie', 'HYROX Strava: harmonogram tylko z kluczem', sCron === 401 && sCronZly === 401, { note: `bez klucza ${sCron}, zły ${sCronZly}` });
+  const tabK = await rest('hyrox_strava?select=*', 'get', undefined, tokK);
+  const tabA = await rest('hyrox_strava?select=*', 'get', undefined, tokA);
+  const statusCudzy = anna ? await rest('rpc/hyrox_strava_status', 'post', { p_klient_id: anna.id }, tokK) : null;
+  const doPobrania = await rest('rpc/hyrox_strava_do_pobrania', 'post', {}, tokA);
+  record('klubowicz', 'zabezpieczenie', 'HYROX Strava: przepustki niedostępne z aplikacji (nawet dla admina)',
+    Array.isArray(tabK) && tabK.length === 0 && Array.isArray(tabA) && tabA.length === 0 && statusCudzy === null && !Array.isArray(doPobrania),
+    { note: JSON.stringify([tabK, tabA, statusCudzy]).slice(0, 120) });
+
+  await lokalne.dispose();
+  if (idAkt) await rest(`hyrox_aktywnosci?id=eq.${idAkt}`, 'delete', undefined, tokA);
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: przed.aktywny }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  await ctxA.close(); await ctxK.close();
+}
+
 async function flowPortfelBonusUI(browser, shotsDir) {
   const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
   const tokA = await tokenFor('admin');
@@ -2755,7 +2861,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -2767,6 +2873,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
+    if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -2848,6 +2955,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHyroxRodzajUI(browser, shotsDir);
   await flowHyroxZawody(browser, shotsDir);
   await flowHyroxListaStartowa(browser, shotsDir);
+  await flowHyroxStrava(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();
