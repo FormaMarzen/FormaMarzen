@@ -133,7 +133,7 @@ async function visitPages(page, role, shotsDir) {
     // Dane „publiczne” w klubie (imię, nazwisko, zdjęcie – np. czat, ranking) vs pełny profil (telefon, portfel, karnety…)
     // E-mail innych osób tylko dla kont obsługi klubu (administrator, trenerzy); trener widzi też karnet, portfel i blokadę uczestników
     const PUBLIC_FIELDS = new Set(['id', 'Imię', 'Nazwisko', 'avatarUrl', 'last_seen', 'Urodziny']);
-    const TRAINER_FIELDS = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady']);
+    const TRAINER_FIELDS = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady', 'dostepy_dodatkowe']);
     const SERVICE_MAILS = new Set([ACCOUNTS.admin.email, ACCOUNTS.trener.email, 'maciejklaput@icloud.com']);
     const foreignFull = new Set();
     const foreignBasic = new Set();
@@ -337,7 +337,8 @@ async function flowPassHistory(page, shotsDir) {
     await page.waitForTimeout(2500);
     await page.getByText('HISTORIA KARNETÓW').click();
     await page.locator('[data-testid=historia-karnetow] table').waitFor({ timeout: 20000 });
-    await page.getByText('▼ szczegóły').first().click();
+    // wiersz karnetu, którego ważność zmieniliśmy (inne testy dodają na górę listy karnety „ROBOT …”)
+    await page.locator('[data-testid=historia-karnetow] tr', { hasText: 'OPEN' }).first().getByText('▼ szczegóły').click();
     widac = await page.locator('[data-testid=historia-karnetow]').getByText('Ważność:', { exact: false }).first().isVisible().catch(() => false);
     await page.locator('[data-testid=historia-karnetow]').screenshot({ path: path.join(shotsDir, 'admin_historia_karnetow.png') }).catch(() => {});
   } catch (e) { errors.push(e.message.slice(0, 120)); }
@@ -1858,7 +1859,7 @@ async function flowKlienciListaDb() {
   const kid = await ownClientId();
   const lista = async tok => { const r = await rest('rpc/klienci_lista', 'post', {}, tok); return r; };
   const POZWOLONE = new Set(['id', 'Imię', 'Nazwisko', 'avatarUrl', 'last_seen', 'Urodziny', 'E-mail']);
-  const TRENER = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady']);
+  const TRENER = new Set(['karnetyKlubowicza', 'Portfel', 'portfel', 'blokadaDo', 'powodBlokady', 'dostepy_dodatkowe']);
   const SLUZBOWE = new Set([ACCOUNTS.admin.email, ACCOUNTS.trener.email, 'maciejklaput@icloud.com']);
   const lA = await lista(tokA), lK = await lista(tokK), lT = await lista(tokT);
   const okA = Array.isArray(lA) && lA.length > 2 && lA.every(r => 'Numer tel.' in r);
@@ -2539,7 +2540,9 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     return;
   }
   const browser = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
-  for (const role of Object.keys(ACCOUNTS)) {
+  // ONLY_ROLES=admin,trener – tylko strony i czynności tych ról (szybka powtórka), bez reszty przebiegu
+  const role_filtr = process.env.ONLY_ROLES ? process.env.ONLY_ROLES.split(',') : null;
+  for (const role of Object.keys(ACCOUNTS).filter(r => !role_filtr || role_filtr.includes(r))) {
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
     const page = await ctx.newPage();
     try {
@@ -2567,6 +2570,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (role === 'trener') await flowTrainerSchedule(page);
     await flowHiddenTabs(page, role);
     await ctx.close();
+  }
+  if (role_filtr) {
+    await browser.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    const failedR = results.filter(r => !r.ok).length;
+    console.log(`\nPODSUMOWANIE: ${results.length - failedR}/${results.length} OK`);
+    return;
   }
   await flowTrainerAttendance(browser, shotsDir);
   if (!process.env.ONLY_FLOWS) await guestPages(browser, shotsDir);
