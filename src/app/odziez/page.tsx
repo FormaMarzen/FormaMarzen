@@ -745,7 +745,7 @@ export default function OdziezPage() {
           admin_odczytane: false
         }]);
 
-        const response = await fetch('/api/autopay/init', {
+        const response = await authFetch('/api/autopay/init', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

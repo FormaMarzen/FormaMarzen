@@ -57,7 +57,7 @@ function record(role, area, name, ok, details = {}) {
 }
 
 let api = null;
-const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje)[?/]/;
+const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje)($|[?/])/;
 async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
