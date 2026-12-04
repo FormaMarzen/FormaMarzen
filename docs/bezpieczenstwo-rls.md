@@ -236,6 +236,11 @@ Etap 2: klubowicz czyta tylko swój profil, transakcje i płatności (po przeł�
 Etap 3: karnet, portfel, rabat i blokada zmieniane tylko przez funkcje w bazie (zapis na zajęcia, płatności portfelem,
 nieobecność u trenera, zakupy).
 
+**04.12.2026 22:41 UTC – automaty grafiku w trybie „wykonanie”** (`automaty_ustawienia.tryb`; powrót do obserwacji:
+`update public.automaty_ustawienia set tryb = 'obserwacja', zmieniono = now() where id = 1`). Migracja
+`20261206130000_automaty_bez_dni_wydarzen`: `automat_zajecia` zwraca „brak zajęć” w dniu wydarzenia klubu
+(`wydarzenie_w_dniu`), więc w święta, Sylwestra i obozy automaty niczego nie odwołują ani nie zmieniają.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
