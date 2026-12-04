@@ -161,11 +161,12 @@ function FreeRegistrationContent() {
       let zapisyData: any[] = [];
       if (keysToCheck.length > 0) {
         const uniqueKeys = Array.from(new Set(keysToCheck));
-        const { data: signups } = await supabase
-          .from('zapisy_zajec')
-          .select('class_key')
-          .in('class_key', uniqueKeys);
-        zapisyData = signups || [];
+        // tylko liczby zapisów (bez danych osób) – tabela zapisów jest zamknięta dla niezalogowanych
+        const { data: liczby } = await supabase.rpc('zapisy_publiczne', { p_klucze: uniqueKeys });
+        zapisyData = [];
+        ((liczby || []) as { class_key: string; status: string; liczba: number }[]).forEach((r) => {
+          for (let i = 0; i < Number(r.liczba || 0); i++) zapisyData.push({ class_key: r.class_key, status: r.status });
+        });
       }
 
       let processedCombined = combined.map(c => {

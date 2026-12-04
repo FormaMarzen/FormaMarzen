@@ -227,6 +227,15 @@ Po włączeniu trybu `wykonanie` przeglądarki nie zmieniają już cudzych zapis
 `portfel_zmien_admin(klient, kwota, 'doladowanie'|'bonus', opis)` (tylko `is_admin()`; wpis `portfel` / `portfel_bonus`
 w `transakcje`). Własne pieniądze nigdy nie kasują się same. To pierwszy fragment kroku C (płatności portfelem przez bazę).
 
+**04.12.2026 – ochrona klientów, etap 1 (migracja `20261206120000_klienci_bez_dostepu_dla_gosci`):** tabele `klienci`,
+`transakcje`, `zapisy_zajec`, `autopay_transakcje` zamknięte dla niezalogowanych (RLS + odebrane uprawnienia `anon`).
+Zalogowani – tymczasowo jak dotąd (zasada `<tabela>_zalogowani_tymczasowo`). Strony bez logowania (`/grafik-publiczny`,
+`/rejestracja`) biorą liczby zapisów z funkcji `zapisy_publiczne(klucze)` – tylko klucz zajęć, status i liczba osób
+(bez listy kluczy: zajęcia od wczoraj do 90 dni naprzód). Kalendarz w telefonie (`/api/calendar`) czyta dane kluczem serwera.
+Etap 2: klubowicz czyta tylko swój profil, transakcje i płatności (po przełączeniu automatów na „wykonanie”).
+Etap 3: karnet, portfel, rabat i blokada zmieniane tylko przez funkcje w bazie (zapis na zajęcia, płatności portfelem,
+nieobecność u trenera, zakupy).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
