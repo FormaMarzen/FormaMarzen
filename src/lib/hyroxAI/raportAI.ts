@@ -125,7 +125,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     const x = a.dane || {};
     const strefyA = Array.isArray(x.zones_sec) && x.zones_sec.some((v: number) => v > 0)
       ? `${x.zones_sec.map((v: number) => Math.round(Number(v) / 60)).join('/')} (${x.zones_zrodlo === 'tetno' ? 'tętno' : x.zones_zrodlo === 'okrazenia' || x.zones_przyblizone ? 'okrążenia' : 'zegarek'})` : '–';
-    linie.push(`| ${a.zrodlo_id} | ${znak}${data} | ${a.nazwa || a.typ || ''} | ${formatCzasu(a.czas_s)} | ${a.dystans_m ? `${(a.dystans_m / 1000).toFixed(2)} km` : '–'} | ${tempoNaKm(a.czas_s, a.dystans_m)} | ${a.tetno_sr ?? '–'}/${a.tetno_max ?? '–'} | ${a.kalorie ?? '–'} | ${n(x.training_load)} | ${para(x.te_aerobic, x.te_anaerobic, 1)} | ${korzyscPL(x.te_label)} | ${para(x.rpe_zegarek, x.odczucie_zegarek, 1)} | ${n(x.kadencja)} | ${n(x.dlugosc_kroku_cm)} | ${n(x.moc_sr)} | ${strefyA} | ${n(x.ef, 3)} | ${x.dryf_proc != null ? `${x.dryf_proc}%` : '–'} |`);
+    linie.push(`| ${a.zrodlo_id} | ${znak}${data} | ${a.nazwa || a.typ || ''}${String(a.zrodlo_id).startsWith('strava_') ? ' (Strava)' : ''} | ${formatCzasu(a.czas_s)} | ${a.dystans_m ? `${(a.dystans_m / 1000).toFixed(2)} km` : '–'} | ${tempoNaKm(a.czas_s, a.dystans_m)} | ${a.tetno_sr ?? '–'}/${a.tetno_max ?? '–'} | ${a.kalorie ?? '–'} | ${n(x.training_load)} | ${para(x.te_aerobic, x.te_anaerobic, 1)} | ${korzyscPL(x.te_label)} | ${para(x.rpe_zegarek, x.odczucie_zegarek, 1)} | ${n(x.kadencja)} | ${n(x.dlugosc_kroku_cm)} | ${n(x.moc_sr)} | ${strefyA} | ${n(x.ef, 3)} | ${x.dryf_proc != null ? `${x.dryf_proc}%` : '–'} |`);
   }
   if (!(akt as any[])?.length) linie.push('| – | – | brak aktywności | | | | | | | | | | | | | | | |');
 

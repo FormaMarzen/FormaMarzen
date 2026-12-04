@@ -38,9 +38,11 @@ export default function HyroxPage() {
     const { data: z } = await supabase.from('hyrox_zawodnicy').select('klient_id, nowe_dane_at, obejrzane_at').eq('aktywny', true);
     const ids = (z || []).map(r => r.klient_id);
     setNoweOd(new Set((z || []).filter(r => r.nowe_dane_at && (!r.obejrzane_at || r.nowe_dane_at > r.obejrzane_at)).map(r => Number(r.klient_id))));
-    if (ids.length === 0) { setZawodnicy([]); return; }
+    if (ids.length === 0) { setZawodnicy([]); return []; }
     const { data: k } = await supabase.from('klienci').select(KOLUMNY_ADMIN).in('id', ids);
-    setZawodnicy(((k || []) as Record<string, unknown>[]).map(naOsobe).sort((a, b) => a.nazwisko.localeCompare(b.nazwisko, 'pl')));
+    const lista = ((k || []) as Record<string, unknown>[]).map(naOsobe).sort((a, b) => a.nazwisko.localeCompare(b.nazwisko, 'pl'));
+    setZawodnicy(lista);
+    return lista;
   };
 
   useEffect(() => {
@@ -56,7 +58,11 @@ export default function HyroxPage() {
         const moj = mojWiersz && mojWiersz[0] ? naOsobe(mojWiersz[0] as Record<string, unknown>) : null;
         setJa(moj);
         if (admin) {
-          await wczytajZawodnikow();
+          const lista = await wczytajZawodnikow();
+          // powrót ze Stravy (połączenie konta zawodnika) – od razu okno tego zawodnika
+          const wskazany = Number(new URLSearchParams(window.location.search).get('zawodnik') || 0);
+          const doWyboru = wskazany ? lista.find(o => o.id === wskazany) : undefined;
+          if (doWyboru) setWybrany(doWyboru);
         } else if (moj) {
           const { data: dostep } = await supabase.from('hyrox_zawodnicy').select('aktywny').eq('klient_id', moj.id).maybeSingle();
           setMamDostep(!!dostep?.aktywny);

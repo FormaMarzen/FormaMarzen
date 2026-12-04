@@ -16,6 +16,7 @@ import {
 import { authFetch } from '@/lib/authFetch';
 import PanelGarmin from './PanelGarmin';
 import PanelFitatu from './PanelFitatu';
+import PanelStrava from './PanelStrava';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import RodzajTreningu from './RodzajTreningu';
@@ -375,6 +376,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
       <PanelFitatu supabase={supabase} klientId={zawodnik.id} dni={dni} onPobrano={() => setOdswiez(n => n + 1)} />
+      <PanelStrava supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
 
       {/* RODZAJ TRENINGU (personalny / grupowy) – informacja dla trenera AI */}
       {czyAdmin && <RodzajTreningu supabase={supabase} klientId={zawodnik.id} />}
@@ -517,7 +519,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
               {lista14.map(a => (
                 <tr key={a.zrodlo_id} className={a.ostatniTydzien ? 'bg-amber-50' : ''}>
                   <td className="py-2 px-3 font-mono whitespace-nowrap">{a.data}</td>
-                  <td className="py-2 px-3 font-bold text-slate-800">{a.nazwa || a.typ || 'Trening'}</td>
+                  <td className="py-2 px-3 font-bold text-slate-800">{a.nazwa || a.typ || 'Trening'}{String(a.zrodlo_id || '').startsWith('strava_') && <span className="ml-1.5 text-[9px] font-black uppercase text-[#FC4C02]" data-testid="hyrox-aktywnosc-strava">Strava</span>}</td>
                   <td className="py-2 px-3 font-mono">{formatCzasu(a.czas_s)}</td>
                   <td className="py-2 px-3 font-mono">{a.dystans_m ? `${(a.dystans_m / 1000).toFixed(2).replace('.', ',')} km` : '–'}</td>
                   <td className="py-2 px-3 font-mono">{tempoNaKm(a.czas_s, a.dystans_m)}</td>
