@@ -74,11 +74,10 @@ const getContractEndOfMonthDate = (baseDateStr?: string | null): string => {
       if (parsed > today) base = parsed;
     }
   }
-  const targetYear = base.getFullYear();
-  const targetMonth = base.getMonth() + 1;
-  const lastDay = new Date(targetYear, targetMonth + 1, 0).getDate();
-  const resMonth = String(targetMonth + 1).padStart(2, '0');
-  return `${targetYear}-${resMonth}-${String(lastDay).padStart(2, '0')}`;
+  // Ostatni dzień kolejnego miesiąca kalendarzowego. Data liczona przez new Date, więc z grudnia
+  // przechodzi na styczeń następnego roku (wcześniej powstawało np. „2026-13-31”).
+  const koniec = new Date(base.getFullYear(), base.getMonth() + 2, 0);
+  return `${koniec.getFullYear()}-${String(koniec.getMonth() + 1).padStart(2, '0')}-${String(koniec.getDate()).padStart(2, '0')}`;
 };
 
 // PRECYZYJNY PARSER DATY Z CLASS_KEY
