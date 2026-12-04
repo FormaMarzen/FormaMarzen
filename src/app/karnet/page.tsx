@@ -1041,6 +1041,29 @@ export default function KarnetyPage() {
     }
   };
 
+  // Po rejestracji z płatnym karnetem (/karnet?kup=…) – od razu okno zakupu wybranego karnetu (płatność online).
+  const kupPoRejestracji = useRef(false);
+  useEffect(() => {
+    if (kupPoRejestracji.current || !currentUser || dostepneKarnety.length === 0) return;
+    let nazwa = '';
+    try { nazwa = new URLSearchParams(window.location.search).get('kup') || ''; } catch { /* brak */ }
+    if (!nazwa) return;
+    kupPoRejestracji.current = true;
+    try { localStorage.removeItem('fm_kup_karnet'); } catch { /* brak */ }
+    try { window.history.replaceState(null, '', window.location.pathname); } catch { /* brak */ }
+    const def = dostepneKarnety.find(k => k.nazwa === nazwa);
+    // ktoś już ma karnet (np. opłacił wcześniej) – nie podsuwamy zakupu drugi raz
+    const maKarnet = Array.isArray(currentUser.karnetyKlubowicza) && currentUser.karnetyKlubowicza.length > 0;
+    if (!def || maKarnet) return;
+    // poza bieżącym renderem; bez sprzątania – efekt i tak nie uruchomi się drugi raz (kupPoRejestracji)
+    window.setTimeout(() => {
+      resetDiscountState();
+      setActivationMode('today');
+      setSelectedBuyPass(def.nazwa);
+      setIsBuyPassModalOpen(true);
+    }, 0);
+  }, [currentUser, dostepneKarnety]);
+
   const loadData = async () => {
     try {
       const { data: { session } } = await supabase.auth.getSession();

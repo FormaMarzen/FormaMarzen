@@ -408,7 +408,10 @@ function RegistrationPassContent() {
         historiaZawieszen: []
       };
 
-      const portfelStr = passCalc.finalPrice > 0 ? `-${passCalc.finalPrice.toFixed(2)} PLN` : '0.00 PLN';
+      // Płatny karnet NIE jest przypisywany przy rejestracji (dawniej: karnet od razu + dług w portfelu).
+      // Konto powstaje z pustym portfelem, a karnet aktywuje się po opłaceniu online (Autopay) w zakładce Karnet
+      // – tam też liczą się rabat powitalny i polecenie ambasadora (po zaksięgowaniu płatności).
+      const doZaplaty = passCalc.finalPrice > 0;
 
       const payload: any = {
         id: newClientId,
@@ -417,20 +420,15 @@ function RegistrationPassContent() {
         'E-mail': cleanEmail,
         'Numer tel.': cleanPhone,
         'Zarejestrowany': new Date().toISOString().split('T')[0],
-        'karnetyKlubowicza': [nowyKarnetObj],
-        'Portfel': portfelStr,
-        'Cena': passCalc.finalPriceStr,
-        'Wygasa': passCalc.expiryDateStr,
+        'karnetyKlubowicza': doZaplaty ? [] : [nowyKarnetObj],
+        'Portfel': '0.00 PLN',
+        ...(doZaplaty ? {} : { 'Cena': passCalc.finalPriceStr, 'Wygasa': passCalc.expiryDateStr }),
         'discount': '',
         'rabat': 0,
         'referred_by': referrer ? referrer.id : null
       };
 
-      let opisTransakcji = passCalc.finalPrice > 0
-        ? (passCalc.isContract
-            ? `Rejestracja z zakupem karnetu (Umowa 12M - wyrównanie pro-rata za ${passCalc.daysRemaining} dni): ${selectedPass.nazwa}`
-            : `Rejestracja z zakupem karnetu: ${selectedPass.nazwa}`)
-        : `Rejestracja z karnetem 0.00 PLN (np. Medicover): ${selectedPass.nazwa}`;
+      let opisTransakcji = `Rejestracja z karnetem 0.00 PLN (np. Medicover): ${selectedPass.nazwa}`;
 
       if (referrer) {
         opisTransakcji += ` (Polecenie od: ${referrer.name}, Rabat powitalny: ${refereeDiscountPercent}%)`;
@@ -439,17 +437,19 @@ function RegistrationPassContent() {
       // 3. Równoległe zapisy do bazy danych
       const databaseOperations: Promise<any>[] = [
         Promise.resolve(supabase.from('klienci').insert([payload])),
-        Promise.resolve(supabase.from('transakcje').insert([{
+        ...(doZaplaty ? [] : [Promise.resolve(supabase.from('transakcje').insert([{
           klient_id: newClientId,
           typ_operacji: 'zakup_karnetu',
-          kwota: passCalc.finalPrice > 0 ? -passCalc.finalPrice : 0.00,
+          kwota: 0.00,
           opis: opisTransakcji
-        }])),
+        }]))]),
         Promise.resolve(supabase.from('czat_wiadomosci').insert([{
           nadawca_id: 5000,
           nadawca_nazwa: 'System / Administrator',
           odbiorca_id: 5000,
-          tresc: `Nowy użytkownik zarejestrowany z zakupem karnetu (${selectedPass.nazwa}): ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}`,
+          tresc: doZaplaty
+            ? `Nowy użytkownik zarejestrowany – wybrał karnet ${selectedPass.nazwa} (${passCalc.finalPriceStr}), karnet aktywuje się po płatności online: ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}`
+            : `Nowy użytkownik zarejestrowany z karnetem 0.00 PLN (${selectedPass.nazwa}): ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}`,
           przeczytana: false
         }]))
       ];
@@ -471,7 +471,7 @@ function RegistrationPassContent() {
 
       // 4. PROGRAM AMBASADOR: zapis do rejestru poleceń – dopiero po utworzeniu profilu klubowicza
       // (baza pozwala dodać tylko polecenie „samego siebie”, więc profil musi już istnieć).
-      if (referrer && ambassadorSettings.is_active) {
+      if (referrer && ambassadorSettings.is_active && !doZaplaty) {
         const isQualified = passCalc.finalPrice >= ambassadorSettings.min_pass_price;
         const { error: refErr } = await supabase.from('referrals').insert([{
           referrer_id: referrer.id,
@@ -486,7 +486,7 @@ function RegistrationPassContent() {
 
       // 4B. PROGRAM AMBASADOR: rabat i wiadomość dla ambasadora nalicza funkcja w bazie
       // (sprawdza, że to polecenie naprawdę istnieje i jest kwalifikowane; nie zmieniamy cudzego profilu z przeglądarki)
-      if (referrer && ambassadorSettings.is_active && passCalc.finalPrice >= ambassadorSettings.min_pass_price) {
+      if (referrer && ambassadorSettings.is_active && !doZaplaty && passCalc.finalPrice >= ambassadorSettings.min_pass_price) {
         try {
           const { error: nagrodaErr } = await supabase.rpc('nagrodz_ambasadora', { p_referrer_id: referrer.id });
           if (nagrodaErr) console.error('Błąd aktualizacji nagród ambasadora:', nagrodaErr);
@@ -497,10 +497,17 @@ function RegistrationPassContent() {
 
       // 5. Wysłanie powiadomienia PUSH do administratora w tle
       sendPushToAdmins(
-        'Nowy klubowicz i zakup karnetu! 💳',
-        `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się i kupił(a) karnet: ${selectedPass.nazwa} (${passCalc.finalPriceStr})${referrer ? ` [Ambasador: ${referrer.name}]` : ''}.`,
+        doZaplaty ? 'Nowy klubowicz – karnet czeka na płatność 💳' : 'Nowy klubowicz z karnetem 0 PLN',
+        doZaplaty
+          ? `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się i wybrał(a) karnet: ${selectedPass.nazwa} (${passCalc.finalPriceStr}). Karnet aktywuje się po płatności online.${referrer ? ` [Ambasador: ${referrer.name}]` : ''}`
+          : `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się z karnetem: ${selectedPass.nazwa} (0.00 PLN)${referrer ? ` [Ambasador: ${referrer.name}]` : ''}.`,
         '/raporty/klienci'
       );
+
+      // po zalogowaniu aplikacja od razu otworzy zakup wybranego karnetu (płatność online)
+      if (doZaplaty) {
+        try { localStorage.setItem('fm_kup_karnet', JSON.stringify({ nazwa: selectedPass.nazwa, ts: Date.now() })); } catch { /* bez pamięci przeglądarki */ }
+      }
 
       setIsLoading(false);
       setIsSuccessModalOpen(true);
@@ -513,7 +520,8 @@ function RegistrationPassContent() {
 
   const handleModalConfirmRedirect = () => {
     setIsSuccessModalOpen(false);
-    router.push('/login');
+    const doZaplaty = !!selectedPass && getPassCalculation(selectedPass).finalPrice > 0;
+    router.push(doZaplaty ? `/login?kup=${encodeURIComponent(selectedPass.nazwa)}` : '/login');
   };
 
   return (
@@ -784,7 +792,7 @@ function RegistrationPassContent() {
                 <div className="pt-4 flex justify-between border-t border-slate-100">
                   <button onClick={() => setStep(2)} className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-6 py-3.5 rounded-xl text-xs cursor-pointer">← Wróć</button>
                   <button onClick={handleFinalSubmit} disabled={isLoading} className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-8 py-3.5 rounded-xl uppercase text-xs cursor-pointer disabled:opacity-70 shadow-md">
-                    {isLoading ? 'Tworzenie konta...' : `Zarejestruj się i kup (${passCalc.finalPriceStr})`}
+                    {isLoading ? 'Tworzenie konta...' : passCalc.finalPrice > 0 ? `Załóż konto i przejdź do płatności (${passCalc.finalPriceStr})` : 'Zarejestruj się'}
                   </button>
                 </div>
               </div>
@@ -820,7 +828,11 @@ function RegistrationPassContent() {
                 Rejestracja udana!
               </h3>
               <p className="text-xs text-slate-600 leading-relaxed">
-                Twoje konto zostało utworzone, a karnet (<strong className="text-slate-900">{selectedPass?.nazwa}</strong>) został pomyślnie przypisany. Możesz się teraz zalogować i korzystać z aplikacji.
+                {selectedPass && getPassCalculation(selectedPass).finalPrice > 0 ? (
+                  <>Twoje konto zostało utworzone. Zaloguj się – od razu przejdziesz do płatności online za karnet <strong className="text-slate-900">{selectedPass?.nazwa}</strong>. Karnet zacznie działać po opłaceniu.</>
+                ) : (
+                  <>Twoje konto zostało utworzone, a karnet (<strong className="text-slate-900">{selectedPass?.nazwa}</strong>) został pomyślnie przypisany. Możesz się teraz zalogować i korzystać z aplikacji.</>
+                )}
               </p>
               <div className="bg-sky-50 border border-sky-200 rounded-xl p-2.5 font-mono font-bold text-sky-950 text-xs break-all">
                 {email}

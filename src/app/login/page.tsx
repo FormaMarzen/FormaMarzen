@@ -67,7 +67,16 @@ export default function LoginPage() {
           data: { sign_in_count: currentCount }
         }).catch((err) => console.error('Błąd aktualizacji licznika logowań:', err));
 
-        window.location.href = '/';
+        // po rejestracji z płatnym karnetem – prosto do zakupu wybranego karnetu (płatność online)
+        let kup = '';
+        try {
+          kup = new URLSearchParams(window.location.search).get('kup') || '';
+          if (!kup) {
+            const zapamietany = JSON.parse(localStorage.getItem('fm_kup_karnet') || 'null');
+            if (zapamietany?.nazwa && Date.now() - Number(zapamietany.ts || 0) < 7 * 24 * 3600 * 1000) kup = String(zapamietany.nazwa);
+          }
+        } catch { /* bez pamięci przeglądarki */ }
+        window.location.href = kup ? `/karnet?kup=${encodeURIComponent(kup)}` : '/';
       }
     } catch (err: any) {
       console.error('Nieoczekiwany błąd logowania:', err);
