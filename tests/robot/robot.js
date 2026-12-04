@@ -2166,12 +2166,19 @@ async function flowBuforUI(browser, shotsDir) {
     await sekcja.scrollIntoViewIfNeeded().catch(() => {});
     await page.screenshot({ path: path.join(shotsDir, 'admin_karnety_w_buforze.png') }).catch(() => {});
     record('admin', 'czynność', nazwa, tekst.includes('Przykładowa') && tekst.includes('OPEN') && tekst.includes('ostatni dzień bufora: dziś'), { note: tekst.replace(/\s+/g, ' ').slice(0, 140) || 'brak listy' });
-    const przycisk = sekcja.locator('button', { hasText: 'Przykładowa' }).first();
-    if (await przycisk.isVisible().catch(() => false)) {
-      await przycisk.click();
-      await page.waitForTimeout(1500);
-      const profil = await page.locator('text=Przykładowa').count();
-      record('admin', 'czynność', 'admin: kliknięcie na liście bufora otwiera profil klubowicza', profil > 1, { note: `wystąpień nazwiska ${profil}` });
+    const osoba = sekcja.locator('[data-testid="karnet-w-buforze"]', { hasText: 'Przykładowa' }).first();
+    if (await osoba.isVisible().catch(() => false)) {
+      await osoba.click();
+      await page.waitForURL(/\/raporty\/klienci\?klient=/, { timeout: 30000 }).catch(() => {});
+      const logi = page.getByRole('button', { name: /LOGI UŻYTKOWNIKA/ });
+      await logi.waitFor({ timeout: 30000 }).catch(() => {});
+      const otwarty = await logi.isVisible().catch(() => false);
+      const nazwisko = await page.locator('text=Przykładowa').count();
+      await page.screenshot({ path: path.join(shotsDir, 'admin_bufor_profil_klienci.png') }).catch(() => {});
+      record('admin', 'czynność', 'admin: kliknięcie na liście bufora otwiera profil w zakładce Klienci',
+        page.url().includes(`/raporty/klienci?klient=${anna.id}`) && otwarty && nazwisko > 0, { note: `${page.url().replace(BASE_URL, '')}, profil: ${otwarty}` });
+    } else {
+      record('admin', 'czynność', 'admin: kliknięcie na liście bufora otwiera profil w zakładce Klienci', false, { note: 'brak osoby na liście' });
     }
   } catch (e) {
     record('admin', 'czynność', nazwa, false, { note: e.message.slice(0, 120) });

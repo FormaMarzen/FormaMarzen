@@ -1759,6 +1759,20 @@ export default function KlienciPage() {
     loadData(clientToOpen.id);
   };
 
+  // Profil z linku (?klient=<id>), np. z listy „Karnety w buforze ciągłości” na stronie głównej – otwierany raz
+  const profilZLinku = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (profilZLinku.current === undefined) {
+      profilZLinku.current = new URLSearchParams(window.location.search).get('klient');
+    }
+    const id = profilZLinku.current;
+    if (!id || clients.length === 0) return;
+    const klient = clients.find(c => String(c.id) === id);
+    if (!klient) return;
+    profilZLinku.current = null;
+    openProfile(klient);
+  }, [clients]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleToggleClientTrainer = async (client: any) => {
     if (!client.isTrainer) {
       const { error } = await supabase.from('trenerzy').insert([{
