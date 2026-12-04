@@ -1,9 +1,10 @@
 // Łącznik HYROX dla trenera AI (Claude „custom connector”) – serwer MCP (Streamable HTTP, odpowiedzi JSON).
 // Adres: /api/mcp/<tajny_klucz_zawodnika>. Klucz rozpoznaje zawodnika; dostęp tylko do jego danych, tylko do odczytu
-// (plus odświeżenie danych z Garmina).
+// (plus odświeżenie danych z Garmina). Grafik klubu: bez nazwisk innych klubowiczów.
 import { NextResponse } from 'next/server';
 import { zawodnikDlaKlucza } from '@/lib/hyroxAI/lacznik';
 import { raportDlaAI, szczegolyTreningu } from '@/lib/hyroxAI/raportAI';
+import { grafikDlaAI } from '@/lib/hyroxAI/grafik';
 import { pobierzDlaZawodnika } from '@/lib/garmin/pobieranie';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 
@@ -28,6 +29,13 @@ const NARZEDZIA = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: 'sprawdz_grafik',
+    title: 'Sprawdź grafik zajęć klubu',
+    description: 'Zwraca grafik zajęć grupowych klubu Forma Marzeń na 7 dni (data, godziny, nazwa zajęć, trener, liczba zapisanych i limit, odwołania) i zaznacza, na które zajęcia zapisany jest zawodnik (oraz jego obecność na zajęciach, które już minęły). Podaje też, czy zawodnik trenuje personalnie (stałe dni i godziny), czy na zajęciach grupowych. Używaj przy planowaniu treningów na kolejny tydzień. Parametr od (opcjonalny) = pierwszy dzień RRRR-MM-DD; bez niego – najbliższy tydzień planu (od niedzieli).',
+    inputSchema: { type: 'object', properties: { od: { type: 'string', description: 'Pierwszy dzień tygodnia, RRRR-MM-DD (opcjonalnie)' } }, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: 'odswiez_dane_garmin',
     title: 'Odśwież dane z Garmin Connect',
     description: 'Pobiera najnowsze dane z zegarka Garmin do aplikacji (gdy dane z pobierz_dane_hyrox są nieaktualne). Można używać najwyżej raz na 10 minut. Po odświeżeniu wywołaj ponownie pobierz_dane_hyrox.',
@@ -44,6 +52,7 @@ const tekst = (t: string, isError = false) => ({ content: [{ type: 'text', text:
 
 async function wywolajNarzedzie(klientId: number, nazwa: string, arg: Record<string, unknown>) {
   if (nazwa === 'pobierz_dane_hyrox') return tekst(await raportDlaAI(klientId));
+  if (nazwa === 'sprawdz_grafik') return tekst(await grafikDlaAI(klientId, arg?.od));
   if (nazwa === 'szczegoly_treningu') return tekst(await szczegolyTreningu(klientId, String(arg?.id || '')));
   if (nazwa === 'odswiez_dane_garmin') {
     const { data: g } = await supabaseSerwer().from('hyrox_garmin').select('ostatnia_proba_at').eq('klient_id', klientId).maybeSingle();
@@ -80,7 +89,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ klu
         protocolVersion: WERSJE.includes(chce) ? chce : WERSJE[1],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'forma-marzen-hyrox', title: 'Forma Marzeń – HYROX', version: '1.0.0' },
-        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zegarek Garmin, DOMS/RPE, plany). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych.',
+        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zegarek Garmin, DOMS/RPE, plany, rodzaj treningu: personalny albo grupowy). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych, a sprawdz_grafik przy planowaniu kolejnego tygodnia (grafik zajęć klubu i zapisy zawodnika).',
       }));
     }
     case 'ping':

@@ -7,7 +7,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   WSKAZNIKI_DZIENNE, LEGENDA_DZIENNA, LEGENDA_MODEL,
-  ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni,
+  ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni, najblizszyTydzien,
   polaczDni, wOkresie, sredniaPol, formatWartosci, zmiana,
   procentStref, procentZSekund, aktywnosci14Dni, tempoNaKm, formatCzasu, ZRODLA_PROGOW,
   POLA_SKLADU, czyPoleSkladu, pomiarySkladu, zmianaSkladu,
@@ -18,6 +18,7 @@ import PanelGarmin from './PanelGarmin';
 import PanelFitatu from './PanelFitatu';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
+import RodzajTreningu from './RodzajTreningu';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
 import EksportTygodnia from './EksportTygodnia';
 
@@ -25,13 +26,6 @@ type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | n
 type Plan = { id: number; rodzaj: string | null; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
 type RodzajPlanu = 'makrocykl' | 'tydzien';
 
-// Najbliższy tydzień niedziela–sobota: w niedzielę – bieżący, w pozostałe dni – od najbliższej niedzieli
-function najblizszyTydzien(): { od: string; do: string } {
-  const dzis = dzisWarszawa();
-  let od = dodajDni(ostatniTydzien().do, 1);
-  if (od < dzis) od = dodajDni(od, 7);
-  return { od, do: dodajDni(od, 6) };
-}
 const dzienMiesiac = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
 
 const BUCKET = 'hyrox-plany';
@@ -377,6 +371,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
       {/* POŁĄCZENIE Z ZEGARKIEM */}
       <PanelGarmin supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onPobrano={() => setOdswiez(n => n + 1)} />
       <PanelFitatu supabase={supabase} klientId={zawodnik.id} dni={dni} onPobrano={() => setOdswiez(n => n + 1)} />
+
+      {/* RODZAJ TRENINGU (personalny / grupowy) – informacja dla trenera AI */}
+      {czyAdmin && <RodzajTreningu supabase={supabase} klientId={zawodnik.id} />}
 
       {/* ŁĄCZNIK DLA TRENERA AI */}
       {czyAdmin && <PanelLacznik supabase={supabase} klientId={zawodnik.id} />}

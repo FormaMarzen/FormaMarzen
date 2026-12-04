@@ -3,6 +3,7 @@
 import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 import { szczegolyAktywnosci } from '@/lib/garmin/szczegoly';
+import { sekcjaRodzajuTreningu } from '@/lib/hyroxAI/grafik';
 import {
   WSKAZNIKI_DZIENNE, ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni, polaczDni, wOkresie,
   sredniaPol, formatWartosci, procentStref, procentZSekund, formatCzasu, tempoNaKm, formatGodzMin,
@@ -63,6 +64,8 @@ export async function raportDlaAI(klientId: number): Promise<string> {
   linie.push(`Dziś: ${dzis}. Ostatni dzień z zegarka: ${ost?.data || 'brak'}. Ostatni pełny tydzień (nd–sb): ${tydz.od} – ${tydz.do}. Okres 30 dni: ${mies.od} – ${mies.do}.`);
   const pobrano = (g as any)?.ostatnie_pobranie_at ? new Date((g as any).ostatnie_pobranie_at).toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' }) : 'nigdy';
   linie.push(`Ostatnie pobranie z Garmin Connect: ${pobrano}${(g as any)?.ostatni_blad ? ` (ostatni błąd: ${(g as any).ostatni_blad})` : ''}.`);
+
+  linie.push(...await sekcjaRodzajuTreningu(klientId).catch(() => [] as string[]));
 
   linie.push('', '## 1. Regeneracja i telemetria dobowa', '| Wskaźnik | Dziś | Średnia tygodnia | Średnia 30 dni | Szczegóły (dziś) |', '|---|---|---|---|---|');
   for (const w of WSKAZNIKI_DZIENNE) {
