@@ -2084,16 +2084,58 @@ async function flowAutomatyUI(browser, shotsDir) {
   }
 }
 
+// Komunikat u admina na stronie głównej: klubowicz bez aktywnego karnetu, ale ze środkami w portfelu.
+async function flowPortfelBezKarnetuUI(browser, shotsDir) {
+  const nazwa = 'admin: komunikat „bez karnetu, ale ze środkami w portfelu”';
+  const tokA = await tokenFor('admin');
+  const [anna] = await rest(`klienci?select=id,"Portfel",portfel,"karnetyKlubowicza"&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (!anna) { record('admin', 'czynność', nazwa, false, { note: 'brak klubowiczki testowej' }); return; }
+  const kopia = { Portfel: anna.Portfel, portfel: anna.portfel, karnetyKlubowicza: anna.karnetyKlubowicza };
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { Portfel: '55.55 PLN', portfel: 55.55, karnetyKlubowicza: [] }, tokA);
+    const page = await ctx.newPage();
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const sekcja = page.locator('[data-testid="bez-karnetu-z-portfelem"]');
+    await sekcja.waitFor({ timeout: 30000 }).catch(() => {});
+    const tekst = (await sekcja.innerText().catch(() => '')) || '';
+    await page.screenshot({ path: path.join(shotsDir, 'admin_bez_karnetu_z_portfelem.png') }).catch(() => {});
+    record('admin', 'czynność', nazwa, tekst.includes('Przykładowa') && tekst.includes('55.55 PLN'), { note: tekst.replace(/\s+/g, ' ').slice(0, 120) || 'brak komunikatu' });
+    // Osoba z aktywnym karnetem i środkami nie może się pojawić
+    const kid = await ownClientId();
+    const [ja] = await rest(`klienci?select="Imię","Nazwisko","Portfel","karnetyKlubowicza"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    const maKarnet = Array.isArray(ja?.karnetyKlubowicza) && ja.karnetyKlubowicza.length > 0;
+    if (maKarnet) {
+      record('admin', 'czynność', 'admin: w komunikacie nie ma osób z aktywnym karnetem', !tekst.includes(String(ja['Nazwisko'] || '###')), { note: `${ja['Nazwisko']}` });
+    }
+    const przycisk = sekcja.locator('button', { hasText: 'Przykładowa' }).first();
+    if (await przycisk.isVisible().catch(() => false)) {
+      await przycisk.click();
+      await page.waitForTimeout(1500);
+      const profil = await page.locator('text=Przykładowa').count();
+      record('admin', 'czynność', 'admin: kliknięcie w komunikacie otwiera profil klubowicza', profil > 1, { note: `wystąpień nazwiska ${profil}` });
+    }
+  } catch (e) {
+    record('admin', 'czynność', nazwa, false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', kopia, tokA);
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
     if (process.env.ONLY_KOD_UI) await flowKodRabatowyUI(b, shotsDir);
     if (process.env.ONLY_GRAFIK_UI) await flowAutoOdwolanieUI(b, shotsDir);
     if (process.env.ONLY_AUTOMATY_UI) await flowAutomatyUI(b, shotsDir);
+    if (process.env.ONLY_PORTFEL_UI) await flowPortfelBezKarnetuUI(b, shotsDir);
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -2169,6 +2211,7 @@ async function flowAutomatyUI(browser, shotsDir) {
   await flowKodRabatowyUI(browser, shotsDir);
   await flowAutoOdwolanieUI(browser, shotsDir);
   await flowAutomatyUI(browser, shotsDir);
+  await flowPortfelBezKarnetuUI(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
