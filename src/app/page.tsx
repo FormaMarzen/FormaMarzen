@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
+import { dostepObejmujeZajecia, dataZKluczaZajec } from '@/lib/dostepyDodatkowe';
+import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 
@@ -1133,7 +1135,8 @@ export default function DashboardPage() {
               }
 
               const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-              if (passIndex !== -1) {
+              const bezWejscia = !!dostepObejmujeZajecia(clientData, cls.title, `${classYear}-${String(mStr).padStart(2, '0')}-${String(dStr).padStart(2, '0')}`);
+              if (passIndex !== -1 && !bezWejscia) {
                 const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
                 parsedKarnety[passIndex] = {
                   ...parsedKarnety[passIndex],
@@ -1152,7 +1155,7 @@ export default function DashboardPage() {
                 klient_id: wMember.klient_id || wMember.id,
                 typ_operacji: 'zajecia_wypis',
                 class_key: cls.classKey,
-                opis: `Automatyczne zwolnienie z krzesełka: ${cls.title} (${formattedDate} ${cls.start}-${cls.end || ''}, ${durationText}) - upłynął wybrany czas gotowości (${cutoffMin} min przed startem). Zwrócono 1 wejście.`
+                opis: `Automatyczne zwolnienie z krzesełka: ${cls.title} (${formattedDate} ${cls.start}-${cls.end || ''}, ${durationText}) - upłynął wybrany czas gotowości (${cutoffMin} min przed startem).${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : ' Zwrócono 1 wejście.'}`
               }]);
             }
 
@@ -1419,7 +1422,8 @@ export default function DashboardPage() {
                   }
 
                   const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-                  if (passIndex !== -1) {
+                  const bezWejscia = !!dostepObejmujeZajecia(clientData, cls.title, `${classYear}-${String(mStr).padStart(2, '0')}-${String(dStr).padStart(2, '0')}`);
+                  if (passIndex !== -1 && !bezWejscia) {
                     const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
                     parsedKarnety[passIndex] = {
                       ...parsedKarnety[passIndex],
@@ -1433,7 +1437,7 @@ export default function DashboardPage() {
                     klient_id: pId,
                     typ_operacji: 'zajecia_wypis',
                     class_key: cls.classKey,
-                    opis: `Automatyczne odwołanie zajęć: ${cls.title} (${formattedDate} ${cls.start}-${cls.end || ''}, ${durationText}) z powodu zbyt małej liczby osób (${activeSignups.length}/${minRequired}). Zwrócono 1 wejście.`
+                    opis: `Automatyczne odwołanie zajęć: ${cls.title} (${formattedDate} ${cls.start}-${cls.end || ''}, ${durationText}) z powodu zbyt małej liczby osób (${activeSignups.length}/${minRequired}).${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : ' Zwrócono 1 wejście.'}`
                   }]);
                 }
               }
@@ -1565,7 +1569,8 @@ export default function DashboardPage() {
             }
 
             const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-            if (passIndex !== -1) {
+            const bezWejscia = !!dostepObejmujeZajecia(clientData, classItem.title, `${classYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+            if (passIndex !== -1 && !bezWejscia) {
               const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
               parsedKarnety[passIndex] = {
                 ...parsedKarnety[passIndex],
@@ -1579,7 +1584,7 @@ export default function DashboardPage() {
               klient_id: pId,
               typ_operacji: 'zajecia_wypis',
               class_key: classKey,
-              opis: `Automatyczne odwołanie zajęć: ${classItem.title} (${formattedDate} ${classItem.start}-${classItem.end || ''}, ${durationText}) po wypisaniu uczestnika (pozostało: ${activeSignupsRemaining.length}/${minRequired} os.). Zwrócono 1 wejście.`
+              opis: `Automatyczne odwołanie zajęć: ${classItem.title} (${formattedDate} ${classItem.start}-${classItem.end || ''}, ${durationText}) po wypisaniu uczestnika (pozostało: ${activeSignupsRemaining.length}/${minRequired} os.).${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : ' Zwrócono 1 wejście.'}`
             }]);
           }
         }
@@ -2481,6 +2486,7 @@ export default function DashboardPage() {
             hasLostContinuity: continuityBroken,
             continuityBreakNotice: continuityNotice,
             karnetyKlubowicza: parsedKarnety,
+            dostepy_dodatkowe: Array.isArray(c.dostepy_dodatkowe) ? c.dostepy_dodatkowe : [],
             walletHistory: c.walletHistory || [],
             transakcje: clientTransakcje,
             isTrainer: !!powiazanyTrener,
@@ -2927,7 +2933,8 @@ export default function DashboardPage() {
               }
 
               const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-              if (passIndex !== -1) {
+              const bezWejscia = !!dostepObejmujeZajecia(clientData, item.title, col.isoDate);
+              if (passIndex !== -1 && !bezWejscia) {
                 const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
                 parsedKarnety[passIndex] = {
                   ...parsedKarnety[passIndex],
@@ -2941,7 +2948,7 @@ export default function DashboardPage() {
                 klient_id: u.id,
                 typ_operacji: 'zajecia_wypis',
                 class_key: classKey,
-                opis: `Wypisano z zajęć: ${item.title} (${formattedDate} ${item.start}-${item.end || ''}, ${durationText}) z powodu wydarzenia "${multiDayTitle}". Zwrócono 1 wejście.`
+                opis: `Wypisano z zajęć: ${item.title} (${formattedDate} ${item.start}-${item.end || ''}, ${durationText}) z powodu wydarzenia "${multiDayTitle}".${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : ' Zwrócono 1 wejście.'}`
               }]);
             }
           }
@@ -3088,7 +3095,8 @@ export default function DashboardPage() {
           }
 
           const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-          if (passIndex !== -1) {
+          const bezWejscia = !!dostepObejmujeZajecia(clientData, item.title, `${classYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
+          if (passIndex !== -1 && !bezWejscia) {
             const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
             parsedKarnety[passIndex] = {
               ...parsedKarnety[passIndex],
@@ -3102,7 +3110,7 @@ export default function DashboardPage() {
             klient_id: u.klient_id,
             typ_operacji: 'zajecia_wypis',
             class_key: classKey,
-            opis: `Odwołano zajęcia: ${item.title} (${formattedDate} ${item.start}-${item.end || ''}, ${durationText}). Wypisano uczestnika (${u.status === 'krzesełko' ? '🪑 Lista rezerwowa' : '✅ Lista główna'}) i zwrócono wejście.`
+            opis: `Odwołano zajęcia: ${item.title} (${formattedDate} ${item.start}-${item.end || ''}, ${durationText}). Wypisano uczestnika (${u.status === 'krzesełko' ? '🪑 Lista rezerwowa' : '✅ Lista główna'})${bezWejscia ? ' bez zwrotu wejścia (dostęp dodatkowy).' : ' i zwrócono wejście.'}`
           }]);
         }
       }
@@ -3195,7 +3203,8 @@ export default function DashboardPage() {
           }
 
           const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-          if (passIndex !== -1) {
+          const bezWejscia = !!dostepObejmujeZajecia(clientData, item.title, dataZKluczaZajec(classKey, classYear));
+          if (passIndex !== -1 && !bezWejscia) {
             const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
             parsedKarnety[passIndex] = {
               ...parsedKarnety[passIndex],
@@ -3209,7 +3218,7 @@ export default function DashboardPage() {
             klient_id: u.id,
             typ_operacji: 'zajecia_wypis',
             class_key: classKey,
-            opis: `Usunięto zajęcia: "${item.title}" (${displayDate} ${item.start}). Wypisano uczestnika (${u.status === 'krzesełko' ? 'lista rezerwowa' : 'lista główna'}) i zwrócono wejście.`
+            opis: `Usunięto zajęcia: "${item.title}" (${displayDate} ${item.start}). Wypisano uczestnika (${u.status === 'krzesełko' ? 'lista rezerwowa' : 'lista główna'})${bezWejscia ? ' bez zwrotu wejścia (dostęp dodatkowy).' : ' i zwrócono wejście.'}`
           }]);
         }
       }
@@ -3381,6 +3390,7 @@ export default function DashboardPage() {
   const handleAutoWypiszPoZablokowaniu = async (klientId: number, targetClientObj: any, powodBlokadyText: string, excludeClassKey?: string) => {
     const now = new Date();
     let cancelledCount = 0;
+    let doZwrotu = 0; // wypisania z zajęć spoza dostępów dodatkowych
     const { data: userSignups } = await supabase
       .from('zapisy_zajec')
       .select('*')
@@ -3419,6 +3429,7 @@ export default function DashboardPage() {
                 .in('class_key', keysToDelete)
                 .eq('klient_id', Number(klientId));
               cancelledCount++;
+              if (!dostepObejmujeZajecia(targetClientObj, classDetails.title, classDetails.isoDateStr)) doZwrotu++;
 
               await promoteWaitlistMember(classDetails, dateStr, aktualni, klientId);
             }
@@ -3430,7 +3441,7 @@ export default function DashboardPage() {
       let updatedKarnety = [...(targetClientObj.karnetyKlubowicza || [])];
       const passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
       
-      if (passIndex !== -1) {
+      if (passIndex !== -1 && doZwrotu > 0) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
         updatedKarnety[passIndex] = {
           ...updatedKarnety[passIndex],
@@ -3443,7 +3454,7 @@ export default function DashboardPage() {
       await supabase.from('transakcje').insert([{
         klient_id: klientId,
         typ_operacji: 'zajecia_wypis',
-        opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu blokady konta (${powodBlokadyText}). Zwrócono ${cancelledCount} wejść.`
+        opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu blokady konta (${powodBlokadyText}). Zwrócono ${doZwrotu} wejść.`
       }]);
     }
   };
@@ -3453,6 +3464,8 @@ export default function DashboardPage() {
     const todayBeginning = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     
     let cancelledCount = 0;
+    let doZwrotu = 0; // wypisania z zajęć spoza dostępów dodatkowych
+    const { data: klientDostepy } = await supabase.from('klienci').select('dostepy_dodatkowe').eq('id', klientId).maybeSingle();
     const { data: userSignups } = await supabase
       .from('zapisy_zajec')
       .select('*')
@@ -3484,6 +3497,7 @@ export default function DashboardPage() {
                 .in('class_key', keysToDelete)
                 .eq('klient_id', Number(klientId));
               cancelledCount++;
+              if (!dostepObejmujeZajecia(klientDostepy, classDetails.title, classDetails.isoDateStr)) doZwrotu++;
 
               await promoteWaitlistMember(classDetails, dateStr, aktualni, klientId);
             }
@@ -3503,11 +3517,11 @@ export default function DashboardPage() {
 
         const passIndex = updatedKarnety.findIndex((k: any) => k.nazwa === nazwaKarnetu && isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
         
-        if (passIndex !== -1) {
+        if (passIndex !== -1 && doZwrotu > 0) {
           const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
           updatedKarnety[passIndex] = {
             ...updatedKarnety[passIndex],
-            pozostaloWejsc: currentRemaining + cancelledCount,
+            pozostaloWejsc: currentRemaining + doZwrotu,
             zeroEntriesGraceUntil: null
           };
           await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', klientId);
@@ -3517,7 +3531,7 @@ export default function DashboardPage() {
       await supabase.from('transakcje').insert([{
         klient_id: klientId,
         typ_operacji: 'zajecia_wypis',
-        opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu zawieszenia karnetu. Zwrócono ${cancelledCount} wejść.`
+        opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu zawieszenia karnetu. Zwrócono ${doZwrotu} wejść.`
       }]);
     }
   };
@@ -4085,6 +4099,7 @@ export default function DashboardPage() {
     const powod = `Zablokowano w okresie ${bOd} do ${bDo}`;
     const now = new Date();
     let cancelledCount = 0;
+    let doZwrotu = 0; // wypisania z zajęć spoza dostępów dodatkowych
     const { data: userSignups } = await supabase
       .from('zapisy_zajec')
       .select('*')
@@ -4120,6 +4135,7 @@ export default function DashboardPage() {
                 .in('class_key', keysToDelete)
                 .eq('klient_id', profileClient.id);
               cancelledCount++;
+              if (!dostepObejmujeZajecia(profileClient, classDetails.title, classDetails.isoDateStr)) doZwrotu++;
 
               await promoteWaitlistMember(classDetails, dateStr, aktualni, profileClient.id);
             }
@@ -4131,9 +4147,9 @@ export default function DashboardPage() {
     const uaktualnioneKarnety = (profileClient.karnetyKlubowicza || []).map((k: any) => {
       if (k.id === suspendPassTarget.id) {
         let newPozostalo = k.pozostaloWejsc;
-        if (isQuantityPass(k) && newPozostalo !== null && newPozostalo !== undefined && cancelledCount > 0) {
+        if (isQuantityPass(k) && newPozostalo !== null && newPozostalo !== undefined && doZwrotu > 0) {
           const currentRemaining = parseInt(newPozostalo, 10) || 0;
-          newPozostalo = currentRemaining + cancelledCount;
+          newPozostalo = currentRemaining + doZwrotu;
         }
         return { 
           ...k, 
@@ -4156,7 +4172,7 @@ export default function DashboardPage() {
         await supabase.from('transakcje').insert([{
           klient_id: profileClient.id,
           typ_operacji: 'zajecia_wypis',
-          opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu blokady karnetu (${powod}). Zwrócono ${cancelledCount} wejść.`
+          opis: `Automatycznie wypisano z ${cancelledCount} przyszłych zajęć z powodu blokady karnetu (${powod}). Zwrócono ${doZwrotu} wejść.`
         }]);
       }
       showToast(`Karnet został zablokowany do ${bDo}.`); 
@@ -4502,8 +4518,10 @@ export default function DashboardPage() {
         }
         return checkPassAllowsClass(k, selectedClass.title, dostepneKarnety);
       });
+      // Dostęp dodatkowy (np. HYROX Kraków) wystarcza obok aktywnego karnetu (sprawdzonego wyżej) i nie zabiera wejścia.
+      const dostepNaZajecia = dostepObejmujeZajecia(currentUser, selectedClass.title, calcClassDateStr);
 
-      if (!passAllowsThisClass) {
+      if (!passAllowsThisClass && !dostepNaZajecia) {
         const activePassesOnDate = karnetyUzytkownika.filter((k: any) => {
           const pStart = getPassStartDate(k);
           if (pStart && calcClassDateStr < pStart) return false;
@@ -4793,6 +4811,7 @@ export default function DashboardPage() {
       if (passIndex === -1) {
         passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && parseInt(k.pozostaloWejsc, 10) > 0);
       }
+      if (dostepNaZajecia) passIndex = -1; // zajęcia z dostępu dodatkowego – bez zabierania wejścia
 
       if (passIndex !== -1) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10);
@@ -4836,7 +4855,7 @@ export default function DashboardPage() {
         klient_id: currentUser.id, 
         typ_operacji: 'zajecia_zapis', 
         class_key: classKey, 
-        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Zapis na trening: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). Status: ✅ Lista główna. Obłożenie: ${oblozenieStr}` 
+        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Zapis na trening: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). Status: ✅ Lista główna. Obłożenie: ${oblozenieStr}${dostepNaZajecia ? ` (dostęp dodatkowy: ${dostepNaZajecia.nazwa} – bez wejścia)` : ''}` 
       }]);
 
       await supabase.from('booking_logs').insert([{
@@ -4935,6 +4954,7 @@ export default function DashboardPage() {
       if (passIndex === -1) {
         passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && parseInt(k.pozostaloWejsc, 10) > 0);
       }
+      if (dostepObejmujeZajecia(currentUser, selectedClass.title, waitlistClassDateStr)) passIndex = -1; // dostęp dodatkowy – bez wejścia
 
       if (passIndex !== -1) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10);
@@ -5097,7 +5117,8 @@ export default function DashboardPage() {
 
     let updatedKarnety = [...(currentUser.karnetyKlubowicza || [])];
     const passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-    if (passIndex !== -1) {
+    const bezWejscia = !!dostepObejmujeZajecia(currentUser, selectedClass.title, selectedClass.isoDate || `${classYear}-${mStr.padStart(2, '0')}-${dStr.padStart(2, '0')}`);
+    if (passIndex !== -1 && !bezWejscia) {
       const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
       updatedKarnety[passIndex] = {
         ...updatedKarnety[passIndex],
@@ -5123,7 +5144,7 @@ export default function DashboardPage() {
         klient_id: currentUser.id, 
         typ_operacji: 'zajecia_wypis', 
         class_key: classKey, 
-        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej (krzesełka)' : 'zajęć'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). Zwrócono 1 wejście.` 
+        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej (krzesełka)' : 'zajęć'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : 'Zwrócono 1 wejście.'}` 
       },
       { 
         klient_id: currentUser.id, 
@@ -5223,7 +5244,8 @@ export default function DashboardPage() {
 
     let updatedKarnety = [...(currentUser.karnetyKlubowicza || [])];
     const passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-    if (passIndex !== -1) {
+    const bezWejscia = !!dostepObejmujeZajecia(currentUser, title, `${yearStr}-${monthStr}-${dayStr}`);
+    if (passIndex !== -1 && !bezWejscia) {
       const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
       updatedKarnety[passIndex] = {
         ...updatedKarnety[passIndex],
@@ -5247,7 +5269,7 @@ export default function DashboardPage() {
         klient_id: currentUser.id, 
         typ_operacji: 'zajecia_wypis', 
         class_key: classKey, 
-        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej' : 'zajęć'}: ${title} (${formattedFullDate} ${startStr}). Zwrócono 1 wejście.` 
+        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej' : 'zajęć'}: ${title} (${formattedFullDate} ${startStr}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : 'Zwrócono 1 wejście.'}` 
       },
       { 
         klient_id: currentUser.id, 
@@ -5360,7 +5382,9 @@ export default function DashboardPage() {
         return checkPassAllowsClass(k, selectedClass.title, dostepneKarnety);
       });
 
-      if (klient.karnetyKlubowicza && klient.karnetyKlubowicza.length > 0 && hasAnyValidPassOnClassDate && !passAllowsClass) {
+      const dostepKlienta = dostepObejmujeZajecia(klient, selectedClass.title, calcClassDateStr);
+
+      if (klient.karnetyKlubowicza && klient.karnetyKlubowicza.length > 0 && hasAnyValidPassOnClassDate && !passAllowsClass && !dostepKlienta) {
         const activeOnDateNames = klient.karnetyKlubowicza
           .filter((k: any) => isPassValidForClassDate(k, calcClassDateStr, dzisiajData))
           .map((k: any) => k.nazwa)
@@ -5461,6 +5485,7 @@ export default function DashboardPage() {
       if (passIndex === -1) {
         passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && parseInt(k.pozostaloWejsc, 10) > 0);
       }
+      if (dostepKlienta) passIndex = -1; // dostęp dodatkowy – bez wejścia
 
       if (passIndex !== -1) {
         const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10);
@@ -5505,7 +5530,7 @@ export default function DashboardPage() {
         klient_id: klient.id, 
         typ_operacji: 'zajecia_zapis', 
         class_key: classKey, 
-        opis: `${klient.firstName} ${klient.lastName} - Zapis na trening: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). Status: ${statusLabel}. Obłożenie: ${oblozenieStr}` 
+        opis: `${klient.firstName} ${klient.lastName} - Zapis na trening: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). Status: ${statusLabel}. Obłożenie: ${oblozenieStr}${dostepKlienta ? ` (dostęp dodatkowy: ${dostepKlienta.nazwa} – bez wejścia)` : ''}` 
       }]);
 
       await sendPushNotification(klient.id, {
@@ -5558,7 +5583,9 @@ export default function DashboardPage() {
     }
 
     let zwrocicWejscie = false;
-    if (appRole === 'admin') {
+    // Zajęcia z dostępu dodatkowego nie zabrały wejścia – nie ma czego zwracać.
+    const bezWejscia = !!dostepObejmujeZajecia(clientToUnregister, selectedClass.title, selectedClass.isoDate || dataZKluczaZajec(`x_${selectedClass.displayDate}`, classYear));
+    if (appRole === 'admin' && !bezWejscia) {
       zwrocicWejscie = confirm("Czy zwrócić klubowiczowi wejście na karnet?");
     } else {
       zwrocicWejscie = false;
@@ -5604,7 +5631,7 @@ export default function DashboardPage() {
         klient_id: clientToUnregister.id, 
         typ_operacji: 'zajecia_wypis', 
         class_key: classKey, 
-        opis: `${clientToUnregister.firstName} ${clientToUnregister.lastName} - Wypisanie z treningu przez ${appRole === 'trener' ? 'trenera' : 'klub'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}).${zwrocicWejscie ? ' Zwrócono 1 wejście.' : ' Wejście NIE zostało zwrócone.'}` 
+        opis: `${clientToUnregister.firstName} ${clientToUnregister.lastName} - Wypisanie z treningu przez ${appRole === 'trener' ? 'trenera' : 'klub'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}).${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : zwrocicWejscie ? ' Zwrócono 1 wejście.' : ' Wejście NIE zostało zwrócone.'}` 
       },
       { 
         klient_id: clientToUnregister.id, 
@@ -5653,7 +5680,7 @@ export default function DashboardPage() {
     await loadData();
     showToast(autoCancelled 
       ? "Wypisano klienta. Trening został automatycznie odwołany ze względu na brak minimalnej liczby uczestników." 
-      : `Wypisano klienta z zajęć.${!zwrocicWejscie ? ' Wejście nie zostało zwrócone.' : ''}`
+      : `Wypisano klienta z zajęć.${bezWejscia ? ' Dostęp dodatkowy – bez wejścia.' : !zwrocicWejscie ? ' Wejście nie zostało zwrócone.' : ''}`
     );
   };
 
@@ -6821,7 +6848,8 @@ export default function DashboardPage() {
                         const hasValidPassOnColDate = appRole === 'klubowicz' && currentUser?.karnetyKlubowicza?.some((k: any) => isPassValidForClassDate(k, col.isoDate, todayStr));
                         const isPassRestrictedForClass = Boolean(
                           hasValidPassOnColDate &&
-                          !currentUser.karnetyKlubowicza.some((k: any) => isPassValidForClassDate(k, col.isoDate, todayStr) && checkPassAllowsClass(k, item.title, dostepneKarnety))
+                          !currentUser.karnetyKlubowicza.some((k: any) => isPassValidForClassDate(k, col.isoDate, todayStr) && checkPassAllowsClass(k, item.title, dostepneKarnety)) &&
+                          !dostepObejmujeZajecia(currentUser, item.title, col.isoDate)
                         );
 
                         const cancelDeadlineInfo = getCancelDeadlineInfo(item, col.date);
@@ -7797,10 +7825,10 @@ export default function DashboardPage() {
                         isPassValidForClassDate(k, calcClassDateStr, todayDateOnly)
                       );
 
-                      const allowsThisClass = hasValidPassOnClassDate && currentUser.karnetyKlubowicza.some((k: any) =>
+                      const allowsThisClass = hasValidPassOnClassDate && (currentUser.karnetyKlubowicza.some((k: any) =>
                         isPassValidForClassDate(k, calcClassDateStr, todayDateOnly) &&
                         checkPassAllowsClass(k, selectedClass.title, dostepneKarnety)
-                      );
+                      ) || !!dostepObejmujeZajecia(currentUser, selectedClass.title, calcClassDateStr));
 
                       if (appRole === 'klubowicz' && hasActivePass && !hasValidPassOnClassDate) {
                         const futurePass = currentUser.karnetyKlubowicza.find((k: any) => {
@@ -8455,6 +8483,21 @@ export default function DashboardPage() {
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Dostępy dodatkowe (np. HYROX Kraków) – osobno od karnetów */}
+              <div className="border-t border-slate-200 pt-4 mt-4">
+                <DostepyDodatkowe
+                  key={`dostepy-${profileClient.id}`}
+                  klient={profileClient}
+                  zajeciaGrafiku={[...zapisaneZajecia, ...jednorazoweZajecia]}
+                  edycja={appRole === 'admin'}
+                  onZapisz={async (lista) => {
+                    const ok = await updateSupabaseClient({ ...profileClient, dostepy_dodatkowe: lista }, { dostepy_dodatkowe: lista });
+                    if (!ok) showToast('Nie udało się zapisać dostępu dodatkowego.', 'error');
+                    return ok;
+                  }}
+                />
               </div>
 
               {/* Portfel */}
