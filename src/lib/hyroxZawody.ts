@@ -5,6 +5,12 @@ export type RodzajZawodow = 'hyrox' | 'bieg' | 'inne';
 
 export type PozycjaHarmonogramu = { dzien: string; kategoria: string; od: string; do: string | null };
 
+// Start znaleziony na liście startowej HYROX (startlist.hyrox.com).
+export type StartZListy = {
+  dywizja: string; fala: string; godzina: string; kategoria: string; dzien: string | null;
+  numer: string | null; zawodnicy: string; grupa?: string; znaleziono?: string;
+};
+
 export type Zawody = {
   id: number;
   klient_id: number;
@@ -21,6 +27,10 @@ export type Zawody = {
   godzina_startu: string | null;
   harmonogram: PozycjaHarmonogramu[];
   notatka: string | null;
+  start_lista: StartZListy | null;      // godzina z listy startowej (null = wpisana ręcznie albo brak)
+  start_kandydaci: StartZListy[] | null; // kilka pasujących startów do wyboru
+  start_sprawdzono_at: string | null;
+  start_komunikat: string | null;
 };
 
 // Zawody z hyroxpoland.com (lista do wyboru u administratora).
@@ -134,6 +144,17 @@ export function poprawnyHarmonogram(v: unknown): PozycjaHarmonogramu[] {
     .filter(p => czyData(p.dzien) && p.kategoria && /^\d{2}:\d{2}$/.test(p.od));
 }
 
+function startZListy(v: unknown): StartZListy | null {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const s = v as Record<string, unknown>;
+  if (!/^\d{2}:\d{2}$/.test(String(s.godzina || ''))) return null;
+  return {
+    dywizja: String(s.dywizja || ''), fala: String(s.fala || ''), godzina: String(s.godzina), kategoria: String(s.kategoria || ''),
+    dzien: czyData(s.dzien) ? s.dzien : null, numer: s.numer ? String(s.numer) : null, zawodnicy: String(s.zawodnicy || ''),
+    grupa: s.grupa ? String(s.grupa) : undefined, znaleziono: s.znaleziono ? String(s.znaleziono) : undefined,
+  };
+}
+
 export function poprawneZawody(v: unknown): Zawody | null {
   if (!v || typeof v !== 'object') return null;
   const z = v as Record<string, unknown>;
@@ -155,6 +176,10 @@ export function poprawneZawody(v: unknown): Zawody | null {
     godzina_startu: z.godzina_startu ? godzina(String(z.godzina_startu)) : null,
     harmonogram: poprawnyHarmonogram(z.harmonogram),
     notatka: z.notatka ? String(z.notatka) : null,
+    start_lista: startZListy(z.start_lista),
+    start_kandydaci: Array.isArray(z.start_kandydaci) ? z.start_kandydaci.map(startZListy).filter((x): x is StartZListy => !!x) : null,
+    start_sprawdzono_at: z.start_sprawdzono_at ? String(z.start_sprawdzono_at) : null,
+    start_komunikat: z.start_komunikat ? String(z.start_komunikat) : null,
   };
 }
 

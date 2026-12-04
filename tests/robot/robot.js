@@ -2581,6 +2581,129 @@ async function flowHyroxZawody(browser, shotsDir) {
   await ctxA.close(); await ctxK.close();
 }
 
+async function flowHyroxListaStartowa(browser, shotsDir) {
+  // HYROX: automatyczna godzina startu z listy startowej (startlist.hyrox.com)
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kId = await ownClientId();
+  const proba = await rest('hyrox_zawody?select=start_lista&limit=1', 'get', undefined, tokA);
+  if (!Array.isArray(proba)) { record('admin', 'czynność', 'HYROX lista startowa: kolumny w bazie', false, { note: 'brak kolumn listy startowej' }); return; }
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${kId}`, 'get', undefined, tokA) || [];
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: true }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: kId, aktywny: true }, tokA);
+  await rest(`hyrox_zawody?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  const zawody = async () => (await rest(`hyrox_zawody?select=*&klient_id=eq.${kId}&order=data_od`, 'get', undefined, tokA)) || [];
+
+  const lokalne = await require('playwright').request.newContext(); // bez pośrednika sieci (aplikacja działa lokalnie)
+  const post = async (adres, tok, dane, naglowki = {}) => lokalne.post(`${BASE_URL}${adres}`, {
+    headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: `Bearer ${tok}` } : {}), ...naglowki }, data: dane, timeout: 90000,
+  });
+  const ok = { brakListy: false, wybor: false, zawodnik: false, zachowuje: false, reczna: false };
+  let uwagi = '';
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const lista = await (await post('/api/hyrox/zawody', tokA, {})).json();
+    const kr = (lista.zawody || []).find(x => /krakow/i.test(x.zrodlo_id || ''));
+    if (!kr) throw new Error('brak Krakowa na hyroxpoland.com');
+    const [wiersz] = await rest('hyrox_zawody', 'post', {
+      klient_id: kId, rodzaj: 'hyrox', zrodlo: 'hyroxpoland', zrodlo_id: kr.zrodlo_id, nazwa: kr.nazwa, data_od: kr.data_od, data_do: kr.data_do,
+      miejsce: kr.miejsce, harmonogram: kr.harmonogram,
+    }, tokA) || [];
+    const id = wiersz?.id;
+    const jedne = async () => (await zawody()).find(x => x.id === id) || {};
+
+    const page = await ctxA.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    const otworz = async () => {
+      await page.goto(BASE_URL + '/hyrox'); await waitForApp(page);
+      await page.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Testowy' }).first().click({ timeout: 20000 });
+      await page.locator('[data-testid=hyrox-zawody-glowne]').waitFor({ timeout: 20000 });
+    };
+    const sprawdz = async tekst => {
+      await page.locator('[data-testid=hyrox-zawody-glowne] [data-testid=hyrox-zawody-sprawdz-liste]').click();
+      await page.locator('[data-testid=hyrox-zawody-komunikat]', { hasText: tekst }).waitFor({ timeout: 90000 });
+    };
+    await login(page, 'admin');
+    await otworz();
+
+    // 1) lista Krakowa jeszcze nieopublikowana – zapis „sprawdzono”, bez godziny
+    await sprawdz('nie jest jeszcze opublikowana');
+    let z = await jedne();
+    ok.brakListy = !!z.start_sprawdzono_at && /nie jest jeszcze opublikowana/.test(z.start_komunikat || '') && !z.godzina_startu && !z.start_lista
+      && (await page.locator('[data-testid=hyrox-zawody-lista-komunikat]').count()) === 1;
+    if (!ok.brakListy) uwagi += ` brak=${JSON.stringify({ s: z.start_sprawdzono_at, k: z.start_komunikat, g: z.godzina_startu })}`;
+
+    // 2) kilka pasujących startów – admin wybiera właściwy
+    const dzien2 = kr.data_do || kr.data_od;
+    await rest(`hyrox_zawody?id=eq.${id}`, 'patch', { start_kandydaci: [
+      { dywizja: 'HYROX - Saturday', fala: '9:20 HYROX MEN', godzina: '09:20', kategoria: 'HYROX MEN', dzien: kr.data_od, numer: '90001', zawodnicy: 'Testowy, Klient' },
+      { dywizja: 'HYROX DOUBLES - Sunday', fala: '15:50 HYROX DOUBLES MEN', godzina: '15:50', kategoria: 'HYROX DOUBLES MEN', dzien: dzien2, numer: '132001', zawodnicy: 'Klient Testowy, Jan Robot' },
+    ], start_komunikat: 'Na liście jest kilka pasujących startów – wybierz właściwy.' }, tokA);
+    await otworz();
+    const ileKand = await page.locator('[data-testid=hyrox-zawody-kandydaci] [data-testid=hyrox-zawody-kandydat-wybierz]').count();
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_lista_kandydaci.png') }).catch(() => {});
+    await page.locator('[data-testid=hyrox-zawody-kandydat-wybierz]').nth(1).click();
+    await page.locator('[data-testid=hyrox-zawody-z-listy]').waitFor({ timeout: 15000 });
+    z = await jedne();
+    ok.wybor = ileKand === 2 && String(z.godzina_startu || '').startsWith('15:50') && z.dzien_startu === dzien2 && z.kategoria === 'HYROX DOUBLES MEN'
+      && z.start_lista?.numer === '132001' && !z.start_kandydaci
+      && (await page.locator('[data-testid=hyrox-zawody-z-listy]').innerText()).includes('132001');
+    if (!ok.wybor) uwagi += ` wybor=${ileKand}/${z.godzina_startu}/${z.dzien_startu}/${JSON.stringify(z.start_lista)}`;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_lista_wybrany.png') }).catch(() => {});
+
+    // 3) zawodnik widzi godzinę z listy, bez komunikatów i przycisków admina
+    const pk = await ctxK.newPage();
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
+    await pk.locator('[data-testid=hyrox-zawody-glowne]').waitFor({ timeout: 20000 });
+    ok.zawodnik = (await pk.locator('[data-testid=hyrox-zawody-z-listy]').count()) === 1
+      && (await pk.locator('[data-testid=hyrox-zawody-glowne]').innerText()).includes('15:50')
+      && (await pk.locator('[data-testid=hyrox-zawody-sprawdz-liste], [data-testid=hyrox-zawody-lista-komunikat], [data-testid=hyrox-zawody-kandydaci]').count()) === 0;
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_hyrox_lista_startowa.png') }).catch(() => {});
+
+    // 4) ponowne sprawdzenie, gdy listy nie ma – wybrany start zostaje
+    await sprawdz('nie jest jeszcze opublikowana');
+    z = await jedne();
+    ok.zachowuje = String(z.godzina_startu || '').startsWith('15:50') && z.start_lista?.numer === '132001';
+
+    // 5) godzina wpisana ręcznie wyłącza automat
+    await page.locator('[data-testid=hyrox-zawody-glowne] [data-testid=hyrox-zawody-start]').click();
+    const ed = page.locator('[data-testid=hyrox-zawody-start-edycja]');
+    await ed.locator('[data-testid=hyrox-zawody-godzina]').fill('10:00');
+    await ed.locator('[data-testid=hyrox-zawody-start-zapisz]').click();
+    await page.locator('[data-testid=hyrox-zawody-komunikat]', { hasText: 'Zapisano start' }).waitFor({ timeout: 10000 });
+    const poRecznej = await jedne();
+    await sprawdz('wpisana ręcznie');
+    z = await jedne();
+    ok.reczna = String(poRecznej.godzina_startu || '').startsWith('10:00') && !poRecznej.start_lista && String(z.godzina_startu || '').startsWith('10:00') && !z.start_lista
+      && (await page.locator('[data-testid=hyrox-zawody-z-listy]').count()) === 0;
+    if (!ok.reczna) uwagi += ` reczna=${poRecznej.godzina_startu}/${JSON.stringify(poRecznej.start_lista)}`;
+  } catch (e) { uwagi += ` ${e.message.slice(0, 200)}`; }
+  record('admin', 'czynność', 'HYROX lista startowa: sprawdzenie, gdy lista nie jest opublikowana', ok.brakListy, { note: uwagi });
+  record('admin', 'czynność', 'HYROX lista startowa: wybór jednego z kilku startów', ok.wybor, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX lista startowa: zawodnik widzi godzinę z listy (bez opcji admina)', ok.zawodnik, { note: '' });
+  record('admin', 'czynność', 'HYROX lista startowa: wybrany start zostaje, gdy listy chwilowo nie ma', ok.zachowuje, { note: '' });
+  record('admin', 'czynność', 'HYROX lista startowa: godzina wpisana ręcznie wyłącza automat', ok.reczna, { note: '' });
+
+  // zabezpieczenia
+  const [z0] = await zawody();
+  const sK = z0 ? (await post('/api/hyrox/zawody', tokK, { akcja: 'sprawdz_start', id: z0.id })).status() : 0;
+  record('klubowicz', 'zabezpieczenie', 'HYROX lista startowa: zawodnik nie uruchomi sprawdzania', sK === 403, { note: `status ${sK}` });
+  const sBez = (await post('/api/hyrox/zawody/start', null, { zawody_id: z0?.id || 1 })).status();
+  const sZly = (await post('/api/hyrox/zawody/start', null, { zawody_id: z0?.id || 1 }, { 'x-automaty-token': 'zly-klucz' })).status();
+  record('admin', 'zabezpieczenie', 'HYROX lista startowa: harmonogram tylko z kluczem', sBez === 401 && sZly === 401, { note: `bez klucza ${sBez}, zły klucz ${sZly}` });
+  const doSpr = await rest('rpc/hyrox_zawody_start_do_sprawdzenia', 'post', {}, tokA);
+  record('admin', 'zabezpieczenie', 'HYROX lista startowa: lista do sprawdzenia niedostępna z aplikacji', !Array.isArray(doSpr), { note: Array.isArray(doSpr) ? 'DOSTĘPNA' : '' });
+  if (z0) await rest(`hyrox_zawody?id=eq.${z0.id}`, 'patch', { start_lista: { godzina: '06:00', fala: 'x', dywizja: 'x', kategoria: 'x', zawodnicy: 'x' } }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX lista startowa: zawodnik nie zmieni startu', !(await zawody()).some(x => x.start_lista?.godzina === '06:00'), { note: '' });
+
+  await lokalne.dispose();
+  await rest(`hyrox_zawody?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'patch', { aktywny: przed.aktywny }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${kId}`, 'delete', undefined, tokA);
+  await ctxA.close(); await ctxK.close();
+}
+
 async function flowPortfelBonusUI(browser, shotsDir) {
   const nazwa = 'admin: okienko „doładowanie / bonus” przy uzupełnianiu portfela';
   const tokA = await tokenFor('admin');
@@ -2644,7 +2767,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
-    if (process.env.ONLY_ZAWODY) await flowHyroxZawody(b, shotsDir);
+    if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
@@ -2724,6 +2847,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHyrox(browser, shotsDir);
   await flowHyroxRodzajUI(browser, shotsDir);
   await flowHyroxZawody(browser, shotsDir);
+  await flowHyroxListaStartowa(browser, shotsDir);
   await securityProbes();
   await flowRecipes();
   await flowNotificationsDb();
