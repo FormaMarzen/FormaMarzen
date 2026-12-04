@@ -6391,6 +6391,45 @@ export default function DashboardPage() {
         </div>
       )}
 
+      {/* KOMUNIKAT DLA ADMINA: KLUBOWICZE BEZ AKTYWNEGO KARNETU, KTÓRZY MAJĄ ŚRODKI W PORTFELU */}
+      {appRole === 'admin' && (() => {
+        const bezKarnetuZeSrodkami = klienciList
+          .map((c: any) => ({ c, kwota: parseFloat(String(c.wallet || '0').replace(/[^0-9.-]/g, '')) || 0 }))
+          .filter(({ c, kwota }) => {
+            if (kwota <= 0) return false;
+            const maAktywny = (c.karnetyKlubowicza || []).some((k: any) =>
+              isContractPass(k) ||
+              k.statusTekst?.includes('Oczekujący') ||
+              ((k.waznyDo ? k.waznyDo >= todayStr : true) && !(k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && k.pozostaloWejsc <= 0))
+            );
+            return !maAktywny;
+          })
+          .sort((a, b) => b.kwota - a.kwota);
+        if (bezKarnetuZeSrodkami.length === 0) return null;
+        return (
+          <section data-testid="bez-karnetu-z-portfelem" className="bg-amber-50 border border-amber-300 rounded-2xl p-4 shadow-sm space-y-2">
+            <div className="text-xs font-black uppercase tracking-wider text-amber-900">
+              💰 Bez karnetu, ale ze środkami w portfelu ({bezKarnetuZeSrodkami.length})
+            </div>
+            <div className="text-[11px] text-amber-800">
+              Ci klubowicze nie mają aktywnego karnetu, a mają pieniądze w portfelu. Kliknij, żeby otworzyć profil.
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {bezKarnetuZeSrodkami.map(({ c, kwota }) => (
+                <button
+                  key={c.id}
+                  onClick={() => openProfile(c)}
+                  className="bg-white border border-amber-300 hover:border-amber-500 rounded-xl px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer transition-colors"
+                >
+                  {`${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || `#${c.id}`}
+                  <span className="ml-2 text-emerald-700">{kwota.toFixed(2)} PLN</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
+
       {/* PANEL GŁÓWNY: PRZEŁĄCZNIK WIDOKÓW DLA ADMINA */}
       {appRole === 'admin' && (
         <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-sky-200 p-3 rounded-2xl shadow-sm">
