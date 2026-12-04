@@ -2846,13 +2846,13 @@ export default function DashboardPage() {
 
     const effectiveDateTo = eventModeType === 'jednodniowe' ? multiDayFrom : multiDayTo;
 
-    const { error } = await supabase.from('wydarzenia_kilkudniowe').insert([
+    const { data: noweWydarzenie, error } = await supabase.from('wydarzenia_kilkudniowe').insert([
       {
         title: multiDayTitle.toUpperCase(),
         date_from: multiDayFrom,
         date_to: effectiveDateTo
       }
-    ]);
+    ]).select('id').maybeSingle();
 
     if (error) {
       console.error("Błąd dodawania wydarzenia:", error);
@@ -2860,85 +2860,29 @@ export default function DashboardPage() {
       return;
     }
 
-    const currentMon = getMonday(selectedWeekDate);
-    const daysList = Array.from({ length: 5 }).map((_, index) => {
-      const dayDate = new Date(currentMon);
-      dayDate.setDate(currentMon.getDate() + index);
-      const keys = ['pon', 'wt', 'sr', 'czw', 'pt'];
-      const dayStr = String(dayDate.getDate()).padStart(2, '0');
-      const monthStr = String(dayDate.getMonth() + 1).padStart(2, '0');
-      return { 
-        key: keys[index], 
-        date: `${dayStr}/${monthStr}`, 
-        isoDate: `${dayDate.getFullYear()}-${monthStr}-${dayStr}`, 
-        fullDate: dayDate 
-      };
-    });
-
-    for (const col of daysList) {
-      if (col.isoDate >= multiDayFrom && col.isoDate <= effectiveDateTo) {
-        const standardoweDnia = zapisaneZajecia
-          .filter((item: any) => item.days && item.days[col.key])
-          .map((item: any) => {
-            const classKey = `${item.id}_${col.date}`;
-            const override = nadpisaneZajeciaDni[classKey];
-            return override ? { ...item, ...override } : item;
+    // Serwer odwołuje wszystkie zajęcia w dniach wydarzenia (każdy tydzień, także weekend):
+    // wypisuje zapisanych i rezerwowych, zwraca wejścia, zapisuje historię. Tu tylko powiadomienia.
+    let wypisanych = 0;
+    if (noweWydarzenie?.id) {
+      const { data: wynik, error: bladOdwolania } = await supabase.rpc('wydarzenie_odwolaj_zajecia', { p_wydarzenie_id: noweWydarzenie.id });
+      if (bladOdwolania) {
+        console.error("Błąd odwoływania zajęć wydarzenia:", bladOdwolania);
+        showToast("Wydarzenie zapisane, ale nie udało się wypisać uczestników: " + bladOdwolania.message, 'error');
+      } else {
+        const lista: { klient_id: number; tytul: string; data: string; start: string }[] = Array.isArray(wynik?.lista) ? wynik.lista : [];
+        wypisanych = lista.length;
+        const grupy = new Map<string, { tytul: string; data: string; start: string; ids: number[] }>();
+        for (const w of lista) {
+          const klucz = `${w.tytul}|${w.data}|${w.start}`;
+          if (!grupy.has(klucz)) grupy.set(klucz, { tytul: w.tytul, data: w.data, start: w.start, ids: [] });
+          grupy.get(klucz)!.ids.push(Number(w.klient_id));
+        }
+        for (const g of grupy.values()) {
+          await sendPushNotification(g.ids, {
+            title: `Odwołano zajęcia: ${g.tytul}`,
+            body: `Zajęcia "${g.tytul}" w dniu ${g.data}${g.start ? ` o godz. ${g.start}` : ''} zostały odwołane z powodu wydarzenia "${multiDayTitle.toUpperCase()}". Szczegóły w historii konta.`,
+            url: '/'
           });
-
-        const jednorazoweDnia = jednorazoweZajecia.filter((item: any) => item.displayDate === col.date);
-        const zajeciaDnia = [...standardoweDnia, ...jednorazoweDnia];
-
-        for (const item of zajeciaDnia) {
-          const classKey = `${item.id}_${col.date}`;
-          const keysToDelete = getKeysVariants(item.id, col.date, col.fullDate.getFullYear());
-          const zapisani = zapisyNaZajecia[classKey] || [];
-          const participantIds: number[] = [];
-          
-          const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
-          const dayName = dayNames[col.fullDate.getDay()];
-          const formattedDate = `${dayName}, ${col.date}.${col.fullDate.getFullYear()}`;
-          const durationText = calculateDuration(item.start, item.end);
-
-          for (const u of zapisani) {
-            participantIds.push(u.id);
-            const { data: clientData } = await supabase.from('klienci').select('*').eq('id', u.id).maybeSingle();
-            if (clientData) {
-              let parsedKarnety = [];
-              if (Array.isArray(clientData.karnetyKlubowicza)) parsedKarnety = clientData.karnetyKlubowicza;
-              else if (typeof clientData.karnetyKlubowicza === 'string') {
-                try { parsedKarnety = JSON.parse(clientData.karnetyKlubowicza); } catch(e) {}
-              }
-
-              const passIndex = parsedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
-              const bezWejscia = !!dostepObejmujeZajecia(clientData, item.title, col.isoDate);
-              if (passIndex !== -1 && !bezWejscia) {
-                const currentRemaining = parseInt(parsedKarnety[passIndex].pozostaloWejsc, 10) || 0;
-                parsedKarnety[passIndex] = {
-                  ...parsedKarnety[passIndex],
-                  pozostaloWejsc: currentRemaining + 1,
-                  zeroEntriesGraceUntil: null
-                };
-                await supabase.from('klienci').update({ karnetyKlubowicza: parsedKarnety }).eq('id', u.id);
-              }
-
-              await supabase.from('transakcje').insert([{
-                klient_id: u.id,
-                typ_operacji: 'zajecia_wypis',
-                class_key: classKey,
-                opis: `Wypisano z zajęć: ${item.title} (${formattedDate} ${item.start}-${item.end || ''}, ${durationText}) z powodu wydarzenia "${multiDayTitle}".${bezWejscia ? ' Bez zwrotu wejścia (dostęp dodatkowy).' : ' Zwrócono 1 wejście.'}`
-              }]);
-            }
-          }
-
-          if (participantIds.length > 0) {
-            await sendPushNotification(participantIds, {
-              title: `Odwołano zajęcia: ${item.title}`,
-              body: `Zajęcia "${item.title}" w dniu ${col.date} o godz. ${item.start} zostały odwołany z powodu wydarzenia "${multiDayTitle}". Zwrócono wejście.`,
-              url: '/'
-            });
-          }
-
-          await supabase.from('zapisy_zajec').delete().in('class_key', keysToDelete);
         }
       }
     }
@@ -2946,7 +2890,7 @@ export default function DashboardPage() {
     setIsMultiDayModalOpen(false);
     setMultiDayTitle('OBÓZ W WAŁCZU');
     loadData();
-    showToast(`Pomyślnie dodano wydarzenie "${multiDayTitle.toUpperCase()}"!`);
+    showToast(`Pomyślnie dodano wydarzenie "${multiDayTitle.toUpperCase()}"!${wypisanych > 0 ? ` Wypisano ${wypisanych} ${wypisanych === 1 ? 'zapis' : ([2, 3, 4].includes(wypisanych % 10) && ![12, 13, 14].includes(wypisanych % 100)) ? 'zapisy' : 'zapisów'} z zajęć w dniach wydarzenia.` : ''}`);
   };
 
   const handleDeleteMultiDayEvent = async (id: number) => {
