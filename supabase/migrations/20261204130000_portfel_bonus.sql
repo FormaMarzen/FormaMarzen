@@ -86,7 +86,7 @@ begin
       nowy := coalesce(new.portfel, public.portfel_liczba(new."Portfel"), 0);
       ustaw := true;
     else
-      -- portfel bez zmian: nie ruszamy kwot (stare niezgodności poprawiamy osobno, po zgodzie właściciela)
+      -- portfel bez zmian: nie ruszamy kwot (stare niezgodności wyrównuje jednorazowo ta migracja, niżej)
       stary := coalesce(public.portfel_liczba(old."Portfel"), old.portfel, 0);
       nowy := stary;
     end if;
@@ -128,6 +128,14 @@ begin
   return new;
 end;
 $$;
+
+-- Jednorazowe wyrównanie starych niezgodności (przed włączeniem wyzwalacza): pole liczbowe przyjmuje kwotę
+-- z pola tekstowego – to ją widzieli klubowicz i administrator, a historia transakcji potwierdziła ją
+-- u wszystkich 5 osób z niezgodnością na 04.12.2026 (np. dług spłacony przez Autopay, który zapisał tylko tekst).
+update public.klienci
+   set portfel = public.portfel_liczba("Portfel")
+ where public.portfel_liczba("Portfel") is not null
+   and portfel is distinct from public.portfel_liczba("Portfel");
 
 drop trigger if exists klienci_portfel_synchronizuj_trg on public.klienci;
 create trigger klienci_portfel_synchronizuj_trg
