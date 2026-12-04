@@ -2732,57 +2732,46 @@ async function flowHyroxStrava(browser, shotsDir) {
     const [w] = await rest('hyrox_aktywnosci', 'post', { klient_id: kId, zrodlo_id: 'strava_robot1', start_at: new Date(Date.now() - 3600000).toISOString(), typ: 'running', nazwa: 'Bieg ze Stravy (robot)', czas_s: 1800, dystans_m: 5000, tetno_sr: 150, dane: { zrodlo: 'strava' } }, tokA) || [];
     idAkt = w?.id || null;
 
+    // panel Stravy ukryty (API Stravy płatne) – trening ze Stravy nadal oznaczony w tabeli
     const pk = await ctxK.newPage();
-    let adresStravy = '';
-    await pk.route('https://www.strava.com/**', r => { adresStravy = r.request().url(); return r.fulfill({ status: 200, contentType: 'text/html', body: '<h1>Strava (robot)</h1>' }); });
     await login(pk, 'klubowicz');
     await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
-    const panel = pk.locator('[data-testid=hyrox-strava]');
-    await panel.waitFor({ timeout: 20000 });
-    ok.panel = (await panel.locator('[data-testid=hyrox-strava-formularz]').count()) === 1 && (await panel.locator('[data-testid=hyrox-strava-uwaga-admin]').count()) === 0;
+    await pk.locator('[data-testid=hyrox-zawody], [data-testid=hyrox-garmin]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    ok.panel = (await pk.locator('[data-testid=hyrox-strava]').count()) === 0;
     ok.odznaka = (await pk.locator('[data-testid=hyrox-aktywnosc-strava]').count()) >= 1;
-    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_hyrox_strava.png') }).catch(() => {});
-    ok.przycisk = await panel.locator('[data-testid=hyrox-strava-polacz]').isDisabled();
-    await panel.locator('[data-testid=hyrox-strava-zgoda]').check();
-    await panel.locator('[data-testid=hyrox-strava-polacz]').click();
-    for (let i = 0; i < 30 && !adresStravy; i++) await pk.waitForTimeout(500);
+    const pa = await ctxA.newPage();
+    await login(pa, 'admin');
+    await pa.goto(`${BASE_URL}/hyrox?strava=konto_zajete&zawodnik=${kId}`); await waitForApp(pa);
+    await pa.locator('[data-testid=hyrox-zawody]').waitFor({ timeout: 20000 }).catch(() => {});
+    ok.admin = (await pa.locator('[data-testid=hyrox-strava]').count()) === 0 && (await pa.locator('[data-testid=hyrox-zawody]').count()) === 1;
+
+    // trasy serwera dalej działają (gotowe na włączenie po wykupieniu dostępu do API Stravy)
+    const wA = await (await post(tokK, { akcja: 'adres', klient_id: kId, zgoda: true })).json().catch(() => ({}));
+    const adresStravy = String(wA.adres || '');
     const u = adresStravy ? new URL(adresStravy) : null;
     const stan = u?.searchParams.get('state') || '';
+    ok.przycisk = !!wA.ok;
     ok.adres = !!u && u.pathname === '/oauth/authorize' && u.searchParams.get('client_id') === (process.env.STRAVA_CLIENT_ID || u.searchParams.get('client_id'))
       && u.searchParams.get('redirect_uri') === `${BASE_URL}/api/hyrox/strava/powrot` && /activity:read_all/.test(u.searchParams.get('scope') || '')
       && u.searchParams.get('response_type') === 'code' && stan.length > 40;
-    if (!ok.adres) uwagi += ` adres=${adresStravy.slice(0, 200)}`;
-
-    // powroty ze Stravy
+    if (!ok.adres) uwagi += ` adres=${JSON.stringify(wA).slice(0, 200)}`;
     const odm = await powrot({ state: stan, error: 'access_denied' });
     ok.odmowa = odm.status === 303 && odm.adres.endsWith(`/hyrox?strava=odmowa&zawodnik=${kId}`);
+    ok.komunikat = true;
     const zly = await powrot({ state: stan.slice(0, -2) + (stan.endsWith('A') ? 'BB' : 'AA'), code: 'abc', scope: 'read,activity:read_all' });
     const obcy = await powrot({ state: 'eyJrIjo0fQ.podpis', code: 'abc', scope: 'read,activity:read_all' });
     ok.zlyStan = /strava=zly_stan$/.test(zly.adres) && /strava=zly_stan$/.test(obcy.adres);
     const zakres = await powrot({ state: stan, code: 'abc', scope: 'read' });
     ok.zakres = /strava=brak_zgody&zawodnik=/.test(zakres.adres);
     if (!(ok.odmowa && ok.zlyStan && ok.zakres)) uwagi += ` powroty=${JSON.stringify([odm, zly, obcy, zakres])}`;
-    await pk.goto(`${BASE_URL}/hyrox?strava=odmowa&zawodnik=${kId}`); await waitForApp(pk);
-    const kom = pk.locator('[data-testid=hyrox-strava-komunikat]');
-    await kom.waitFor({ timeout: 20000 }).catch(() => {});
-    ok.komunikat = /nie kliknięto/.test(await kom.innerText().catch(() => '')) && !pk.url().includes('strava=');
-
-    // administrator po powrocie ze Stravy: od razu okno zawodnika z komunikatem i uwagą
-    const pa = await ctxA.newPage();
-    await login(pa, 'admin');
-    await pa.goto(`${BASE_URL}/hyrox?strava=konto_zajete&zawodnik=${kId}`); await waitForApp(pa);
-    const komA = pa.locator('[data-testid=hyrox-strava-komunikat]');
-    await komA.waitFor({ timeout: 20000 }).catch(() => {});
-    ok.admin = /innym zawodnikiem/.test(await komA.innerText().catch(() => '')) && (await pa.locator('[data-testid=hyrox-strava-uwaga-admin]').count()) === 1;
-    await pa.screenshot({ path: path.join(shotsDir, 'admin_hyrox_strava.png') }).catch(() => {});
   } catch (e) { uwagi += ` ${e.message.slice(0, 200)}`; }
-  record('klubowicz', 'czynność', 'HYROX Strava: panel „Połącz ze Stravą” w oknie zawodnika', ok.panel, { note: uwagi });
-  record('klubowicz', 'czynność', 'HYROX Strava: przycisk aktywny dopiero po zgodzie', ok.przycisk, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Strava: panel ukryty u zawodnika (Strava wyłączona)', ok.panel, { note: uwagi });
+  record('klubowicz', 'czynność', 'HYROX Strava: trasa łączenia gotowa na włączenie', ok.przycisk, { note: '' });
   record('klubowicz', 'czynność', 'HYROX Strava: przejście do logowania w Stravie (adres, zakres, podpisany stan)', ok.adres, { note: '' });
-  record('klubowicz', 'czynność', 'HYROX Strava: odmowa w Stravie – powrót z komunikatem', ok.odmowa && ok.komunikat, { note: '' });
+  record('klubowicz', 'czynność', 'HYROX Strava: odmowa w Stravie – powrót do zakładki HYROX', ok.odmowa && ok.komunikat, { note: '' });
   record('klubowicz', 'zabezpieczenie', 'HYROX Strava: podrobiony lub zmieniony stan odrzucony', ok.zlyStan, { note: '' });
   record('klubowicz', 'zabezpieczenie', 'HYROX Strava: bez zgody na treningi – brak połączenia', ok.zakres, { note: '' });
-  record('admin', 'czynność', 'HYROX Strava: powrót do okna zawodnika u admina (komunikat, uwaga)', ok.admin, { note: '' });
+  record('admin', 'czynność', 'HYROX Strava: panel ukryty u admina, okno zawodnika działa', ok.admin, { note: '' });
   record('klubowicz', 'czynność', 'HYROX Strava: trening ze Stravy oznaczony w tabeli aktywności', ok.odznaka, { note: '' });
 
   // zabezpieczenia
