@@ -185,7 +185,8 @@ export default function PublicSchedulePage() {
         supabase.from('grafik_zajec').select('*').limit(2000),
         supabase.from('zajecia_jednorazowe').select('*').limit(2000),
         supabase.from('nadpisania_zajec').select('*').limit(3000),
-        supabase.from('zapisy_zajec').select('*').limit(10000),
+        // tylko liczby zapisów (bez danych osób) – tabela zapisów jest zamknięta dla niezalogowanych
+        supabase.rpc('zapisy_publiczne'),
         supabase.from('wydarzenia_kilkudniowe').select('*').limit(1000),
         supabase.from('rodzaje_zajec').select('*').limit(1000),
         supabase.from('katalog_karnetow').select('*').order('kolejnosc', { ascending: true }).limit(1000)
@@ -303,7 +304,13 @@ export default function PublicSchedulePage() {
           grouped[cleanKey].push(item);
         };
 
-        zapisyRes.value.data.forEach((z: any) => {
+        // funkcja zwraca (klucz, status, liczba) – rozwijamy do listy, żeby liczenie działało jak dotąd
+        const rozwiniete: { class_key: string; status: string }[] = [];
+        (zapisyRes.value.data as { class_key: string; status: string; liczba: number }[]).forEach((r) => {
+          for (let i = 0; i < Number(r.liczba || 0); i++) rozwiniete.push({ class_key: r.class_key, status: r.status });
+        });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dalsza obsługa jak dla dawnych wierszy tabeli
+        rozwiniete.forEach((z: any) => {
           const status = z.status || (z.is_cancelled ? 'odwolany' : 'zapisany');
           const signupItem = { ...z, status };
 

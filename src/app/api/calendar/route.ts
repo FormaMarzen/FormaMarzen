@@ -2,8 +2,10 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+// Kalendarz w telefonie pobiera plik bez logowania, a tabele klientów i zapisów są zamknięte dla niezalogowanych –
+// dlatego serwer czyta je kluczem serwera (Vercel). Klucz publiczny tylko awaryjnie (np. lokalnie bez klucza serwera).
+const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
+const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
 export async function GET(request: Request) {
   try {

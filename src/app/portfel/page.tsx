@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { exactEmailPattern } from '@/lib/admin';
+import { authFetch } from '@/lib/authFetch';
 import { bonusPortfela, OPIS_BONUSU } from '@/lib/portfel';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -318,7 +319,7 @@ export default function PortfelPage() {
     setIsProcessingPayment(true);
 
     try {
-      const response = await fetch('/api/autopay/init', {
+      const response = await authFetch('/api/autopay/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

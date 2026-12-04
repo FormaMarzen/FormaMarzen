@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "../raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
+import { authFetch } from '@/lib/authFetch';
 
 export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
@@ -1057,7 +1058,7 @@ export default function WydarzeniaPage() {
       const orderId = `TSH-${selectedEvent.id}-${uId}-${Date.now()}`.substring(0, 32);
       const opisOperacji = `Koszulka: ${selectedEvent.tytul} (${memberKoszulkaRozmiar}, ${memberKoszulkaTyp})`;
 
-      const response = await fetch('/api/autopay/init', {
+      const response = await authFetch('/api/autopay/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

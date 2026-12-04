@@ -997,7 +997,7 @@ export default function KarnetyPage() {
   // NAPRAWIONA FUNKCJA PRZEKIEROWANIA DO AUTOPAY
   const redirectToAutopay = async (amount: number, orderId: string, description: string, type: string, metadata: any) => {
     try {
-      const response = await fetch('/api/autopay/init', {
+      const response = await authFetch('/api/autopay/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

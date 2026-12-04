@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import Image from 'next/image';
 import { supabase } from '../raporty/klienci/supabase';
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
+import { authFetch } from '@/lib/authFetch';
 import { 
   Search, 
   ShoppingBag, 
@@ -772,7 +773,7 @@ export default function ShopPage() {
       const userId = currentClientRecord?.id || Date.now();
       const clientEmail = formData.customerEmail.trim();
 
-      const response = await fetch('/api/autopay/init', {
+      const response = await authFetch('/api/autopay/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "../raporty/klienci/supabase";
+import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 interface Klient {
@@ -1945,7 +1946,7 @@ export default function AnalizaFormyPage() {
   const redirectToAutopay = async (amount: number, orderId: string, description: string, type: string) => {
     setIsProcessingPayment(true);
     try {
-      const response = await fetch('/api/autopay/init', {
+      const response = await authFetch('/api/autopay/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

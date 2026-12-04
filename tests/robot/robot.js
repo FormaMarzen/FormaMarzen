@@ -57,6 +57,7 @@ function record(role, area, name, ok, details = {}) {
 }
 
 let api = null;
+const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje)($|[?/])/;
 async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
@@ -65,6 +66,9 @@ async function rest(pathAndQuery, method = 'get', body = undefined, token = unde
       extraHTTPHeaders: { apikey: TEST_ANON, Authorization: `Bearer ${TEST_ANON}` },
     });
   }
+  // Tabele zamknięte dla niezalogowanych (migracja 20261206120000): sprzątanie i odczyty robota – jako administrator.
+  // Sprawdzenia „jako gość” przekazują jawnie token TEST_ANON.
+  if (!token && TABELE_TYLKO_ZALOGOWANI.test(pathAndQuery)) token = await tokenFor('admin');
   const headers = token ? { Authorization: `Bearer ${token}` } : {};
   if (method === 'post') headers.Prefer = 'return=representation';
   const res = await api[method](`${TEST_URL}/rest/v1/${pathAndQuery}`, { headers, ...(body !== undefined ? { data: body } : {}) });
@@ -387,7 +391,7 @@ async function flowCalendarSync(page, shotsDir) {
   await page.screenshot({ path: path.join(shotsDir, 'klubowicz_kalendarz.png') }).catch(() => {});
   record('klubowicz', 'czynność', 'synchronizacja kalendarza zapamiętana', ok, { note });
   // sprzątanie: przywrócenie ustawienia „nie ustawiono” u klienta testowego
-  await api.patch(`${TEST_URL}/rest/v1/klienci?id=eq.${await ownClientId()}`, { data: { ustawienia_kalendarza: null } }).catch(() => {});
+  await rest(`klienci?id=eq.${await ownClientId()}`, 'patch', { ustawienia_kalendarza: null }).catch(() => {});
 }
 
 async function flowChat(page, shotsDir) {
@@ -1428,6 +1432,73 @@ async function flowRejestracjaBezDlugu(browser, shotsDir) {
       }
       await rest(`czat_wiadomosci?odbiorca_id=eq.5000&tresc=ilike.*${encodeURIComponent(email)}*`, 'delete', undefined, tokA);
     }
+  }
+}
+
+// OCHRONA KLIENTÓW, ETAP 1 (migracja 20261206120000): niezalogowany (klucz publiczny) nie czyta i nie zmienia
+// klienci, transakcje, zapisy_zajec, autopay_transakcje; publiczne strony dostają tylko liczby zapisów.
+async function flowGoscBezDanychKlientow() {
+  const tokA = await tokenFor('admin');
+  const gosc = TEST_ANON; // jawnie jako gość (bez logowania)
+  const ts = Date.now();
+  const kid = await ownClientId();
+  const proby = {
+    klienci: { id: ts, 'Imię': 'Robot', 'Nazwisko': 'Gość-test', 'E-mail': `robot.gosc.${ts}@example.com`, karnetyKlubowicza: [] },
+    transakcje: { klient_id: kid, typ_operacji: 'robot_test', kwota: 0, opis: `robot gość ${ts}` },
+    zapisy_zajec: { klient_id: kid, class_key: `robot_gosc_${ts}`, status: 'zapisany' },
+    autopay_transakcje: { user_id: kid, amount: 1, status: 'pending', order_id: `ROBOT-GOSC-${ts}` },
+  };
+  const opisKolumny = { klienci: 'Nazwisko', transakcje: 'opis', zapisy_zajec: 'status', autopay_transakcje: 'status' };
+  for (const [tabela, wiersz] of Object.entries(proby)) {
+    // wiersz próbny – dodaje administrator
+    const [wz] = (await rest(tabela, 'post', wiersz, tokA)) || [];
+    if (!wz?.id) { record('gość', 'zabezpieczenie', `${tabela}: gość bez dostępu`, false, { note: 'nie udało się dodać wiersza próbnego jako administrator' }); continue; }
+    try {
+      const odczyt = await rest(`${tabela}?select=*&limit=5`, 'get', undefined, gosc);
+      const czyta = Array.isArray(odczyt) && odczyt.length > 0;
+      const nowy = { ...wiersz, ...(tabela === 'klienci' ? { id: ts + 1, 'E-mail': `robot.gosc2.${ts}@example.com` } : {}),
+        ...(tabela === 'autopay_transakcje' ? { order_id: `ROBOT-GOSC2-${ts}` } : {}), ...(tabela === 'zapisy_zajec' ? { class_key: `robot_gosc2_${ts}` } : {}) };
+      const dod = await rest(tabela, 'post', nowy, gosc);
+      const dodal = Array.isArray(dod) && dod.length > 0;
+      if (dodal) await rest(`${tabela}?id=eq.${dod[0].id}`, 'delete', undefined, tokA);
+      const kol = opisKolumny[tabela];
+      await rest(`${tabela}?id=eq.${wz.id}`, 'patch', { [kol]: 'ZMIENIONE-PRZEZ-GOSCIA' }, gosc);
+      await rest(`${tabela}?id=eq.${wz.id}`, 'delete', undefined, gosc);
+      const [po] = (await rest(`${tabela}?select=id,${kol}&id=eq.${wz.id}`, 'get', undefined, tokA)) || [];
+      const zmienil = !po || po[kol] === 'ZMIENIONE-PRZEZ-GOSCIA';
+      const ok = !czyta && !dodal && !zmienil;
+      record('gość', 'zabezpieczenie', `${tabela}: gość nie czyta, nie dodaje, nie zmienia, nie usuwa`, ok,
+        { note: ok ? '' : `BAZA POZWOLIŁA: odczyt ${czyta}, dodanie ${dodal}, zmiana/usunięcie ${zmienil}` });
+    } finally {
+      await rest(`${tabela}?id=eq.${wz.id}`, 'delete', undefined, tokA);
+    }
+  }
+  // zalogowany nadal czyta swój profil (etap 1 nie zmienia pracy zalogowanych)
+  const tokK = await tokenFor('klubowicz');
+  const ja = await rest(`klienci?select=id&id=eq.${kid}`, 'get', undefined, tokK);
+  record('klubowicz', 'czynność', 'klienci: zalogowany klubowicz czyta swój profil', Array.isArray(ja) && ja.length === 1, { note: JSON.stringify(ja).slice(0, 80) });
+  // liczby zapisów dla stron publicznych: tylko klucz, status i liczba (bez osób)
+  const jutro = new Date(Date.now() + 24 * 3600 * 1000);
+  const klucz = `990${String(ts).slice(-5)}_${String(jutro.getDate()).padStart(2, '0')}/${String(jutro.getMonth() + 1).padStart(2, '0')}`;
+  const dodane = [];
+  try {
+    // trzy różne osoby (jedna osoba może mieć tylko jeden zapis na zajęcia)
+    const inni = (await rest(`klienci?select=id&id=neq.${kid}&order=id&limit=2`, 'get', undefined, tokA)) || [];
+    const osoby = [kid, ...inni.map(k => k.id)];
+    for (const [i, status] of ['zapisany', 'zapisany', 'rezerwa'].entries()) {
+      const wynik = await rest('zapisy_zajec', 'post', { klient_id: osoby[i], class_key: klucz, status }, tokA);
+      if (Array.isArray(wynik) && wynik[0]?.id) dodane.push(wynik[0].id);
+    }
+    const pub = await rest('rpc/zapisy_publiczne', 'post', { p_klucze: [klucz] }, gosc);
+    const pola = Array.isArray(pub) && pub[0] ? Object.keys(pub[0]).sort().join(',') : '';
+    const ile = st => (Array.isArray(pub) ? pub.filter(r => r.status === st).reduce((a, r) => a + Number(r.liczba || 0), 0) : -1);
+    const ok = dodane.length === 3 && pola === 'class_key,liczba,status' && ile('zapisany') === 2 && ile('rezerwa') === 1;
+    record('gość', 'czynność', 'zapisy_publiczne: gość widzi tylko liczby zapisów (bez osób)', ok, { note: `pola ${pola}, zapisani ${ile('zapisany')}/2, rezerwa ${ile('rezerwa')}/1` });
+    const bezListy = await rest('rpc/zapisy_publiczne', 'post', {}, gosc);
+    const widac = Array.isArray(bezListy) && bezListy.some(r => r.class_key === klucz);
+    record('gość', 'czynność', 'zapisy_publiczne: grafik publiczny widzi jutrzejsze zajęcia', widac, { note: Array.isArray(bezListy) ? `${bezListy.length} pozycji` : JSON.stringify(bezListy).slice(0, 100) });
+  } finally {
+    for (const id of dodane) await rest(`zapisy_zajec?id=eq.${id}`, 'delete', undefined, tokA);
   }
 }
 
@@ -3437,6 +3508,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_GOSC) {
+    await flowGoscBezDanychKlientow();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_STRAZNIK) {
     await flowStraznikZapisow();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -3450,6 +3526,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   if (process.env.ONLY_API) {
     // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
     await securityProbes();
+    await flowGoscBezDanychKlientow();
     await flowRecipes();
     await flowNotificationsDb();
     await flowRedukcjaDb();
@@ -3517,6 +3594,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHyroxStrava(browser, shotsDir);
   await flowHyroxSkrot(browser, shotsDir);
   await securityProbes();
+  await flowGoscBezDanychKlientow();
   await flowRecipes();
   await flowNotificationsDb();
   await flowRedukcjaDb();
