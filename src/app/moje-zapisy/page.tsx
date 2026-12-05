@@ -4,6 +4,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia } from '@/lib/dostepyDodatkowe';
+import { authFetch } from '@/lib/authFetch';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -403,14 +404,8 @@ export default function MojeZapisyPage() {
 
     setIsUnregistering(true);
     const classKey = itemToUnregister.classKey;
-    const limitZajec = itemToUnregister.limit || 12;
 
     try {
-      const { data: allParticipants } = await supabase
-        .from('zapisy_zajec')
-        .select('*')
-        .eq('class_key', classKey);
-
       const { error } = await supabase
         .from('zapisy_zajec')
         .delete()
@@ -459,44 +454,26 @@ export default function MojeZapisyPage() {
         }])
       ]);
 
-      if (allParticipants) {
-        const pozostali = allParticipants.filter((p: any) => p.klient_id !== currentUser.id);
-        const mainList = pozostali.filter((p: any) => p.status === 'zapisany');
-        const firstWaitlist = pozostali.find((p: any) => p.status === 'krzesełko');
-
-        if (mainList.length < limitZajec && firstWaitlist) {
-          await supabase
-            .from('zapisy_zajec')
-            .update({ status: 'zapisany' })
-            .eq('class_key', classKey)
-            .eq('klient_id', firstWaitlist.klient_id);
-
-          const { data: promotedClient } = await supabase
-            .from('klienci')
-            .select('*')
-            .eq('id', firstWaitlist.klient_id)
-            .single();
-
-          const pClient = promotedClient as any;
-          const imieP = pClient ? (pClient['Imię'] || pClient.Imię || pClient.firstName || '') : '';
-          const nazwiskoP = pClient ? (pClient['Nazwisko'] || pClient.Nazwisko || pClient.lastName || '') : '';
-          const name = `${imieP} ${nazwiskoP}`.trim() || `ID: ${firstWaitlist.klient_id}`;
-
-          await Promise.allSettled([
-            supabase.from('transakcje').insert([{
-              klient_id: firstWaitlist.klient_id,
-              typ_operacji: 'zajecia_awans_rezerwa',
-              class_key: classKey,
-              opis: `Automatyczny awans: ${name} przepisany z listy rezerwowej (krzesełka) na listę główną.`
-            }]),
-            supabase.from('booking_logs').insert([{
-              action_type: 'WAITLIST_PROMOTED',
-              status: 'SUCCESS',
-              reason: `${name} awansował na listę główną w ${classKey}`,
-              rule_applied: 'waitlist_auto_promote',
-              payload: { klient_id: firstWaitlist.klient_id, class_key: classKey }
-            }])
-          ]);
+      // Po wypisaniu: odwołanie przy zbyt małej liczbie osób albo awans z listy rezerwowej wykonuje baza
+      // (funkcja automat_po_wypisie – ta sama co w grafiku; sama sprawdza warunki, zwraca wejścia i wpisy w historii).
+      // Przeglądarka nie czyta już profili innych osób.
+      const idZajec = String(classKey || '').replace(/_[^_]+$/, '');
+      const rd2: Date = itemToUnregister.rawDate;
+      const dataIso = `${rd2.getFullYear()}-${String(rd2.getMonth() + 1).padStart(2, '0')}-${String(rd2.getDate()).padStart(2, '0')}`;
+      if (/^(j_)?[0-9]+$/.test(idZajec)) {
+        const { data: poWypisie, error: poWypisieErr } = await supabase.rpc('automat_po_wypisie', { p_id: idZajec, p_data: dataIso, p_odwolanie: true });
+        if (poWypisieErr) {
+          console.error('Automaty po wypisie:', poWypisieErr.message);
+        } else {
+          for (const p of (((poWypisie as any)?.push || []) as any[])) {
+            const ids = (p.ids || []).map((x: any) => Number(x)).filter((x: number) => !isNaN(x) && x > 0);
+            if (ids.length === 0) continue;
+            await authFetch('/api/push/send', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ clientIds: ids, payload: { title: p.title, body: p.body, url: '/' } }),
+            }).catch(() => {});
+          }
         }
       }
 
