@@ -3393,6 +3393,108 @@ async function flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir) {
   }
 }
 
+// Obecności (05.12.2026): tabelka „Nie sprawdzono obecności” na górze strony głównej – trener widzi tylko swoje zajęcia,
+// admin wszystkie, klubowicz nic. Kliknięcie otwiera okno zajęć; po oznaczeniu wszystkich zajęcia znikają z listy.
+async function flowObecnosciNiesprawdzone(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const wcz = dzisWarszawa(-1);
+  const [y, m, d] = wcz.split('-');
+  const dm = `${d}/${m}`;
+  const tytA = `Obecność ROBOT ${ts} A`, tytB = `Obecność ROBOT ${ts} B`, innyTrener = 'Ktoś Inny ROBOT';
+  const utworz = async (title, trainer) => {
+    const r = await rest('zajecia_jednorazowe', 'post', { title, start_time: '10:00', end_time: '11:00', trainer, limit_miejsc: 12, display_date: dm, full_date_str: wcz }, tokA);
+    return Array.isArray(r) ? r[0] : null;
+  };
+  const A = await utworz(tytA, 'Trener Testowy');
+  const B = await utworz(tytB, innyTrener);
+  const nowyKontekst = () => browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const tekstTabelki = async (page) => {
+    const sekcja = page.locator('[data-testid=obecnosci-niesprawdzone]');
+    if (!(await sekcja.count())) return '';
+    return (await sekcja.first().innerText().catch(() => '')) || '';
+  };
+  try {
+    if (!A || !B) throw new Error('nie utworzono zajęć testowych');
+    for (const z of [A, B]) {
+      await rest('zapisy_zajec', 'post', { class_key: `j_${z.id}_${dm}`, klient_id: kid, status: 'zapisany', obecny: false, nieobecny: false }, tokA);
+    }
+
+    // Trener: widzi swoje (A), nie widzi cudzych (B); klik → okno zajęć → OBECNY → zajęcia znikają z tabelki
+    const ctxT = await nowyKontekst();
+    try {
+      const page = await ctxT.newPage();
+      page.on('dialog', dl => dl.accept().catch(() => {}));
+      await login(page, 'trener');
+      await page.locator(`[data-testid=obecnosci-wiersz]:has-text("${tytA}")`).first().waitFor({ timeout: 30000 }).catch(() => {});
+      const t1 = await tekstTabelki(page);
+      record('trener', 'czynność', 'obecności: tabelka na górze strony głównej – trener widzi swoje zajęcia z niesprawdzoną obecnością, bez cudzych',
+        t1.includes(tytA) && !t1.includes(tytB) && /oznaczono 0\/1/.test(t1),
+        { note: `swoje ${t1.includes(tytA)}, cudze ${t1.includes(tytB)}` });
+
+      await page.locator(`[data-testid=obecnosci-wiersz]:has-text("${tytA}")`).first().click({ timeout: 5000 });
+      await page.waitForTimeout(1500);
+      const okno = await page.locator(`text=${d}.${m}.${y}`).first().isVisible().catch(() => false);
+      const obecny = page.locator('label:has-text("OBECNY")').first();
+      const widacListe = await obecny.isVisible().catch(() => false);
+      record('trener', 'czynność', 'obecności: kliknięcie zajęć w tabelce otwiera okno tych zajęć z listą obecności', okno && widacListe,
+        { note: `data w oknie ${okno}, lista obecności ${widacListe}` });
+      if (widacListe) await obecny.click({ timeout: 5000 }).catch(() => {});
+      let znikly = false;
+      for (let i = 0; i < 15 && !znikly; i++) {
+        await page.waitForTimeout(1000);
+        znikly = !(await tekstTabelki(page)).includes(tytA);
+      }
+      const [zap] = await rest(`zapisy_zajec?select=obecny&class_key=eq.${encodeURIComponent(`j_${A.id}_${dm}`)}`, 'get', undefined, tokA) || [];
+      await page.screenshot({ path: path.join(shotsDir, 'trener_obecnosci_tabelka.png') }).catch(() => {});
+      record('trener', 'czynność', 'obecności: po oznaczeniu wszystkich osób zajęcia znikają z tabelki', znikly && zap?.obecny === true,
+        { note: `zniknęły ${znikly}, obecny w bazie ${zap?.obecny}` });
+    } finally {
+      await ctxT.close();
+    }
+
+    // Admin: widzi wszystkie zajęcia (B, z nazwiskiem trenera); A już sprawdzone – brak
+    const ctxA = await nowyKontekst();
+    try {
+      const page = await ctxA.newPage();
+      page.on('dialog', dl => dl.accept().catch(() => {}));
+      await login(page, 'admin');
+      await page.locator(`[data-testid=obecnosci-wiersz]:has-text("${tytB}")`).first().waitFor({ timeout: 30000 }).catch(() => {});
+      const t2 = await tekstTabelki(page);
+      await page.screenshot({ path: path.join(shotsDir, 'admin_obecnosci_tabelka.png') }).catch(() => {});
+      record('admin', 'czynność', 'obecności: admin widzi w tabelce zajęcia wszystkich trenerów (z nazwiskiem trenera), bez sprawdzonych',
+        t2.includes(tytB) && t2.includes(innyTrener) && !t2.includes(tytA), { note: `B ${t2.includes(tytB)}, trener ${t2.includes(innyTrener)}, A ${t2.includes(tytA)}` });
+    } finally {
+      await ctxA.close();
+    }
+
+    // Klubowicz: brak tabelki; baza odmawia
+    const ctxK = await nowyKontekst();
+    try {
+      const page = await ctxK.newPage();
+      page.on('dialog', dl => dl.accept().catch(() => {}));
+      await login(page, 'klubowicz');
+      await page.waitForTimeout(5000);
+      const ile = await page.locator('[data-testid=obecnosci-niesprawdzone]').count();
+      const rpc = await rest('rpc/obecnosci_niesprawdzone', 'post', { p_dni: 14 }, await tokenFor('klubowicz'));
+      const rpcGosc = await rest('rpc/obecnosci_niesprawdzone', 'post', { p_dni: 14 }, TEST_ANON);
+      const odmowa = (r) => !Array.isArray(r);
+      record('klubowicz', 'zabezpieczenie', 'obecności: klubowicz i gość nie widzą tabelki ani listy zajęć z niesprawdzoną obecnością',
+        ile === 0 && odmowa(rpc) && odmowa(rpcGosc), { note: `tabelka ${ile}, klubowicz ${JSON.stringify(rpc).slice(0, 60)}, gość ${JSON.stringify(rpcGosc).slice(0, 60)}` });
+    } finally {
+      await ctxK.close();
+    }
+  } catch (e) {
+    record('trener', 'czynność', 'obecności: tabelka niesprawdzonych obecności', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    for (const z of [A, B].filter(Boolean)) {
+      await rest(`zapisy_zajec?class_key=like.j_${z.id}_*`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 // ETAP 3e3: płatność AutoPay za karnet – serwer sprawdza w bazie, kto płaci, cenę, rabaty i kwotę, zanim wyśle do banku.
 // (Rozliczenie po potwierdzeniu z banku – karnet_autopay_rozlicz – działa tylko z kluczem serwera; testowane w bazie TEST.)
 async function flowKarnetAutopay(browser, shotsDir) {
@@ -4417,7 +4519,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4438,6 +4540,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_KARNET_ZAWIESZENIE) await flowKarnetZawieszenie(b, shotsDir);
     if (process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA) await flowBezAutoPrzedluzenia(b, shotsDir);
     if (process.env.ONLY_BEZ_ZAPISU_KARNETU) await flowBezZapisuKarnetuZPrzegladarki(b, shotsDir);
+    if (process.env.ONLY_OBECNOSCI) await flowObecnosciNiesprawdzone(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4590,6 +4693,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);
+  await flowObecnosciNiesprawdzone(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

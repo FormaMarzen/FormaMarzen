@@ -882,6 +882,8 @@ export default function DashboardPage() {
 
   const [showAllMyClasses, setShowAllMyClasses] = useState(false);
   const [selectedWeekDate, setSelectedWeekDate] = useState<Date>(new Date());
+  // Obecności: zajęcia z ostatnich 14 dni z niesprawdzoną obecnością (admin – wszystkie, trener – swoje; liczy baza)
+  const [niesprawdzoneObecnosci, setNiesprawdzoneObecnosci] = useState<any[]>([]);
 
   const [bookingRules, setBookingRules] = useState<any>({
     cancel_deadline_minutes: 90,
@@ -1886,6 +1888,46 @@ export default function DashboardPage() {
       return { percent: continuityInfo.percent, label: `(-${continuityInfo.percent}% ciągłość)`, type: 'system' };
     }
     return { percent: 0, label: '', type: 'none' };
+  };
+
+  // Lista zajęć z niesprawdzoną obecnością – odświeżana po każdej zmianie zapisów (także po zaznaczeniu obecności).
+  // Gdy funkcji w bazie jeszcze nie ma albo baza odmówi, tabelka się nie pokazuje.
+  useEffect(() => {
+    if (appRole !== 'admin' && appRole !== 'trener') return; // klubowicz: tabelka i tak się nie pokazuje
+    const t = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('obecnosci_niesprawdzone', { p_dni: 14 });
+      setNiesprawdzoneObecnosci(!error && Array.isArray(data) ? data : []);
+    }, 800);
+    return () => clearTimeout(t);
+  }, [appRole, zapisyNaZajecia]);
+
+  // Kliknięcie w zajęcia w tabelce: przejście do tygodnia tych zajęć i otwarcie okna z listą obecności
+  const otworzZajeciaDoObecnosci = (z: any) => {
+    const [y, m, d] = String(z.data || '').split('-').map(Number);
+    if (!y || !m || !d) return;
+    const displayDate = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+    const isoDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const zid = String(z.zajecia_id || '');
+    const baza = zid.startsWith('j_')
+      ? jednorazoweZajecia.find((i: any) => String(i.id) === zid)
+      : zapisaneZajecia.find((i: any) => String(i.id) === zid);
+    if (!baza) {
+      showToast('Nie znaleziono tych zajęć w grafiku. Odśwież stronę.', 'warning');
+      return;
+    }
+    const nadpisanie = nadpisaneZajeciaDni[`${zid}_${displayDate}`];
+    const item = nadpisanie ? { ...baza, ...nadpisanie } : baza;
+    setSelectedWeekDate(new Date(y, m - 1, d, 12));
+    if (appRole === 'admin') setAdminViewTab('grafik');
+    setSelectedClass({
+      ...item,
+      displayDate,
+      isoDate,
+      durationText: calculateDuration(item.start, item.end),
+      programmedWorkout: getProgrammedWorkout(item, isoDate, displayDate)
+    });
+    setIsSearchingClient(false);
+    setSearchClientQuery('');
   };
 
   const shiftWeek = (direction: number) => {
@@ -5816,6 +5858,51 @@ export default function DashboardPage() {
           </span>
           <p className="text-xs font-bold tracking-wide text-white">{toastMessage.text}</p>
         </div>
+      )}
+
+      {/* OBECNOŚCI: ZAJĘCIA Z NIESPRAWDZONĄ OBECNOŚCIĄ (ADMIN – WSZYSTKIE, TRENER – SWOJE; OSTATNIE 14 DNI) */}
+      {(appRole === 'admin' || appRole === 'trener') && niesprawdzoneObecnosci.length > 0 && (
+        <section data-testid="obecnosci-niesprawdzone" className="bg-amber-50 border border-amber-300 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 animate-in fade-in">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center text-xl shrink-0">📋</div>
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-amber-950 uppercase tracking-wide">
+                Nie sprawdzono obecności ({niesprawdzoneObecnosci.length})
+              </h2>
+              <p className="text-[11px] sm:text-xs text-amber-900/80 font-medium">
+                Ostatnie 14 dni. Kliknij zajęcia i oznacz każdą osobę jako obecną lub nieobecną – wtedy zajęcia znikną z listy.
+              </p>
+            </div>
+          </div>
+          <div className="bg-white border border-amber-200 rounded-xl divide-y divide-amber-100 overflow-hidden">
+            {niesprawdzoneObecnosci.map((z: any) => {
+              const [zy, zm, zd] = String(z.data || '').split('-').map(Number);
+              const dzien = zy ? ['nd', 'pon', 'wt', 'śr', 'czw', 'pt', 'sob'][new Date(zy, zm - 1, zd).getDay()] : '';
+              return (
+                <button
+                  key={`${z.zajecia_id}_${z.data}`}
+                  type="button"
+                  data-testid="obecnosci-wiersz"
+                  onClick={() => otworzZajeciaDoObecnosci(z)}
+                  className="w-full text-left px-3 sm:px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 hover:bg-amber-50 transition-colors cursor-pointer"
+                >
+                  <span className="text-xs font-black text-slate-900 w-24 shrink-0">
+                    {zd ? `${String(zd).padStart(2, '0')}.${String(zm).padStart(2, '0')} (${dzien})` : z.data}
+                  </span>
+                  <span className="text-xs font-bold text-slate-700 w-24 shrink-0">{z.start}{z.koniec ? `–${z.koniec}` : ''}</span>
+                  <span className="text-xs font-bold text-slate-900 flex-1 min-w-[8rem] truncate">{z.tytul}</span>
+                  {appRole === 'admin' && (
+                    <span className="text-[11px] font-semibold text-slate-500 w-36 truncate">{z.trener}</span>
+                  )}
+                  <span className="text-[11px] font-black text-amber-800 bg-amber-100 border border-amber-200 rounded-md px-2 py-0.5 shrink-0">
+                    oznaczono {z.oznaczonych}/{z.zapisanych}
+                  </span>
+                  <span className="text-[11px] font-black text-sky-700 shrink-0">Sprawdź →</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* ZAWODY ZAWODNIKA HYROX (odliczanie do najbliższych; tylko zawodnik z dostępem HYROX) */}
