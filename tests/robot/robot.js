@@ -1593,7 +1593,7 @@ async function flowObserwacjaKlienci() {
   }
 }
 
-// ETAP 3b: zapis na zajęcia zabiera wejście z karnetu przez funkcję w bazie (karnet_zuzyj_wejscie).
+// ETAP 3b/3c: zapis na zajęcia zabiera wejście z karnetu (karnet_zuzyj_wejscie), wypis je zwraca (zapis_wypisz).
 // Zajęcia robota: w weekend – najbliższy poniedziałek (grafik pokazuje wtedy przyszły tydzień), pn–czw – jutro,
 // w piątek – dziś za 4 godziny.
 async function flowZapisWejscie(browser, shotsDir) {
@@ -1621,6 +1621,7 @@ async function flowZapisWejscie(browser, shotsDir) {
   };
   const ostatniWpis = async () => (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let kluczGrafik = null;
   try {
     await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, tokA);
     const waznyDo = dzisWarszawa(30);
@@ -1672,12 +1673,79 @@ async function flowZapisWejscie(browser, shotsDir) {
     record('klubowicz', 'zabezpieczenie', 'etap 3b: baza nie zabiera wejścia bez wejść, bez zapisu ani z cudzego karnetu',
       rZero?.ok === false && rBez?.ok === false && (!anna || rCudzy?.ok === false) && koniec.pozostaloWejsc === 0,
       { note: `${rZero?.powod} / ${rBez?.powod} / ${rCudzy?.powod}, wejść ${koniec.pozostaloWejsc}` });
+
+    // ETAP 3c: wypis z zajęć i zwrot wejścia przez bazę (zapis_wypisz)
+    // 4. Grafik („Twoje aktywne zapisy”): wypis – wejście wraca (0 → 1), opis „Ważny do”, bez wpisu w dzienniku
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const cancel = page.locator('button[title="Wypisz się z zajęć"]').first();
+    await cancel.waitFor({ timeout: 30000 }).catch(() => {});
+    const jestWypis = await cancel.isVisible().catch(() => false);
+    if (jestWypis) { await cancel.click(); await page.waitForTimeout(3500); }
+    const zapisyPo = await rest(`zapisy_zajec?select=id&klient_id=eq.${kid}&class_key=in.${inK}`, 'get', undefined, tokA) || [];
+    const poWypisie = await robotKarnet();
+    const wpisyPo = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${start}`, 'get', undefined, tokA) || [];
+    const [trW] = await rest(`transakcje?select=opis&klient_id=eq.${kid}&typ_operacji=eq.zajecia_wypis&class_key=in.${inK}&order=created_at.desc&limit=1`, 'get', undefined, tokA) || [];
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wypis_zwrot.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3c: wypis w grafiku zwraca 1 wejście (przez bazę, bez wpisu w dzienniku)',
+      jestWypis && zapisyPo.length === 0 && poWypisie.pozostaloWejsc === 1 && poWypisie.statusTekst === `Ważny do: ${waznyDo}` && wpisyPo.length === 0 && /Zwrócono 1 wejście\./.test(trW?.opis || ''),
+      { note: `przycisk ${jestWypis}, zapisów ${zapisyPo.length}, wejść ${poWypisie.pozostaloWejsc}, „${poWypisie.statusTekst}”, dziennik ${wpisyPo.length}, historia „${(trW?.opis || '').slice(-30)}”` });
+
+    // 5. „Moje zapisy”: wypis – wejście wraca (1 → 2). Zwykłe zajęcia z grafiku za 2 dni
+    //    (ta strona nie rozpoznaje zajęć jednorazowych „j_…” – osobna sprawa, poza etapem 3c)
+    const [g] = await rest('grafik_zajec?select=id&order=id.asc&limit=1', 'get', undefined, tokA) || [];
+    kluczGrafik = g ? `${g.id}_${dzisWarszawa(2)}` : null;
+    if (kluczGrafik) await rest('zapisy_zajec', 'post', { class_key: kluczGrafik, klient_id: kid, status: 'zapisany' }, tokA);
+    await page.goto(BASE_URL + '/moje-zapisy');
+    await waitForApp(page);
+    const wypiszMoje = page.locator('button:has-text("Wypisz się")').first();
+    await wypiszMoje.waitFor({ timeout: 30000 }).catch(() => {});
+    const jestMoje = await wypiszMoje.isVisible().catch(() => false);
+    if (jestMoje) {
+      await wypiszMoje.click();
+      await page.locator('button:has-text("Tak, wypisz się")').first().click({ timeout: 5000 }).catch(() => {});
+      await page.waitForTimeout(3500);
+    }
+    const zapisyMoje = kluczGrafik ? await rest(`zapisy_zajec?select=id&klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(kluczGrafik)}`, 'get', undefined, tokA) || [] : [1];
+    const poMoje = await robotKarnet();
+    const wpisyMoje = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${start}`, 'get', undefined, tokA) || [];
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_moje_zapisy_wypis.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3c: wypis w „Moich zapisach” zwraca 1 wejście (przez bazę)',
+      jestMoje && zapisyMoje.length === 0 && poMoje.pozostaloWejsc === 2 && wpisyMoje.length === 0,
+      { note: `przycisk ${jestMoje}, zapisów ${zapisyMoje.length}, wejść ${poMoje.pozostaloWejsc}, dziennik ${wpisyMoje.length}` });
+
+    // 6. Zabezpieczenia: drugi wypis bez zapisu, cudzy profil, zajęcia z przeszłości, karnet z pełną liczbą wejść
+    const wyp = (klient, klucz2, tok) => rest('rpc/zapis_wypisz', 'post', { p_klient_id: klient, p_klucze: [klucz2], p_zwrot: true, p_indeks: 0, p_karnet_id: String(ts), p_nazwa: 'ROBOT 10 wejść' }, tok);
+    const rDrugi = await wyp(kid, klucze[0], tokK);
+    const rCudzyW = anna ? await wyp(anna.id, klucze[0], tokK) : null;
+    const wczorajKlucz = `j_${z.id}_${dzisWarszawa(-1)}`;
+    await rest('zapisy_zajec', 'post', { class_key: wczorajKlucz, klient_id: kid, status: 'zapisany' }, tokA);
+    const rPrzeszle = await wyp(kid, wczorajKlucz, tokK);
+    const [zostal] = await rest(`zapisy_zajec?select=id&klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(wczorajKlucz)}`, 'get', undefined, tokA) || [];
+    await rest(`zapisy_zajec?klient_id=eq.${kid}&class_key=eq.${encodeURIComponent(wczorajKlucz)}`, 'delete', undefined, tokA);
+    const wejsciaPrzed = await robotKarnet();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [{ ...wejsciaPrzed, pozostaloWejsc: 10 }] }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: klucze[0], klient_id: kid, status: 'zapisany' }, tokA);
+    const rPelny = await wyp(kid, klucze[0], tokK);
+    const poPelnym = await robotKarnet();
+    record('klubowicz', 'zabezpieczenie', 'etap 3c: zwrot tylko za istniejący zapis, swój, z dzisiaj lub później, do liczby wejść z zakupu',
+      rDrugi?.ok === true && rDrugi?.zwrocono === false && wejsciaPrzed.pozostaloWejsc === 2
+        && (!anna || rCudzyW?.powod === 'brak uprawnień')
+        && rPrzeszle?.powod === 'zajęcia już się odbyły' && !!zostal
+        && rPelny?.usunieto === 1 && rPelny?.zwrocono === false && poPelnym.pozostaloWejsc === 10,
+      { note: `drugi ${rDrugi?.zwrocono}/${wejsciaPrzed.pozostaloWejsc}, cudzy ${rCudzyW?.powod}, przeszłe ${rPrzeszle?.powod}/${!!zostal}, pełny ${rPelny?.powod}/${poPelnym.pozostaloWejsc}` });
   } catch (e) {
     record('klubowicz', 'czynność', 'etap 3b: zapis zabiera wejście', false, { note: e.message.slice(0, 120) });
   } finally {
     await ctx.close();
     await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    if (kluczGrafik) {
+      await rest(`zapisy_zajec?class_key=eq.${encodeURIComponent(kluczGrafik)}&klient_id=eq.${kid}`, 'delete', undefined, tokA);
+      await rest(`transakcje?class_key=eq.${encodeURIComponent(kluczGrafik)}&klient_id=eq.${kid}`, 'delete', undefined, tokA);
+    }
+    await rest(`zapisy_zajec?class_key=like.${encodeURIComponent(`j_${z.id}_%`)}&klient_id=eq.${kid}`, 'delete', undefined, tokA);
     await rest(`transakcje?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`transakcje?class_key=like.${encodeURIComponent(`j_${z.id}_%`)}`, 'delete', undefined, tokA);
     await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
     await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
   }

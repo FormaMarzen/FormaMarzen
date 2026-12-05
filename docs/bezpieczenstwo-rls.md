@@ -270,6 +270,17 @@ wybiera karnet jak wcześniej i woła funkcję zamiast zapisywać całą listę 
 Robot: `flowZapisWejscie` (`ONLY_ZAPIS_WEJSCIE=1`). Cofnięcie: `supabase/rollback/20261208100000_karnet_zuzyj_wejscie.sql`
 (strona sama wraca wtedy do starego zapisu).
 
+**05.12.2026 – etap 3c – wypis z zajęć zwraca wejście przez bazę (migracja `20261208110000_zapis_wypisz`):**
+funkcja `zapis_wypisz(klient, klucze, id_zapisu, zwrot, numer_karnetu, id, nazwa)` (security definer) – swój profil,
+trener albo administrator; klubowicz nie wypisze się z zajęć z poprzednich dni; usuwa zapis i TYLKO gdy zapis naprawdę
+był, zwraca 1 wejście na wskazany karnet (nigdy ponad liczbę wejść z zakupu `poczatkoweWejsc`); opis
+„Wykorzystano…/Zarezerwowano…” wraca do „Ważny do: …”. Strona (grafik: dwa miejsca wypisu, „Moje zapisy”) woła funkcję
+zamiast usuwać zapis i zapisywać całą listę karnetów; gdy funkcji brak w bazie – po staremu. Ograniczenie: o tym, czy
+zwrot się należy (zajęcia z dostępu dodatkowego – bez zwrotu), decyduje strona (`p_zwrot`); nadużycie ogranicza wymóg
+istniejącego zapisu i limit wejść z zakupu. Robot: `flowZapisWejscie` (`ONLY_ZAPIS_WEJSCIE=1`, kroki 4–6).
+Znane osobno (poza 3c): „Moje zapisy” nie rozpoznaje zajęć jednorazowych (klucz `j_…`) – pokazuje je w historii.
+Cofnięcie: `supabase/rollback/20261208110000_zapis_wypisz.sql` (strona sama wraca wtedy do starego sposobu).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
