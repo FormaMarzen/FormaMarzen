@@ -8,6 +8,8 @@ import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia, dataZKluczaZajec } from '@/lib/dostepyDodatkowe';
 import { wypiszZZajecPrzezBaze } from '@/lib/wypisZZajec';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
+import OplacRateUmowy from '@/components/OplacRateUmowy';
+import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
@@ -796,6 +798,11 @@ export default function DashboardPage() {
   const [profileClient, setProfileClient] = useState<any | null>(null);
   
   const [isExtendPassModalOpen, setIsExtendPassModalOpen] = useState(false);
+  // umowa 12M: zamiast „Przedłuż” – „Opłać ratę” (wpłata gotówką / przelewem, cena z karnetu klubowicza)
+  const [rataDoOplaty, setRataDoOplaty] = useState<{ klientId: number; imieNazwisko: string; karnet: KarnetUmowy } | null>(null);
+  const otworzOplateRaty = (klient: KlientRaty, karnet: KarnetUmowy) =>
+    setRataDoOplaty({ klientId: klient.id, imieNazwisko: `${klient.firstName || ''} ${klient.lastName || ''}`.trim(), karnet });
+  const jestUmowa = (karnet?: KarnetUmowy | null) => !!karnet && (isContractPass(karnet) || isContractPass(dostepneKarnety.find(k => k.nazwa === karnet.nazwa)));
   const [extendPassTarget, setExtendPassTarget] = useState<any | null>(null);
   const [extendSelectedNewPassName, setExtendSelectedNewPassName] = useState('');
   const [extendNewDate, setExtendNewDate] = useState('');
@@ -8170,7 +8177,9 @@ export default function DashboardPage() {
               <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-700 text-center">
                 <button onClick={() => { 
                   openProfile(tableActionClient); 
-                  if(tableActionClient.karnetyKlubowicza?.length > 0) {
+                  if (jestUmowa(tableActionClient.karnetyKlubowicza?.[0])) {
+                    otworzOplateRaty(tableActionClient, tableActionClient.karnetyKlubowicza[0]);
+                  } else if(tableActionClient.karnetyKlubowicza?.length > 0) {
                     const pass = tableActionClient.karnetyKlubowicza[0];
                     setExtendPassTarget(pass);
                     setExtendSelectedNewPassName(pass.nazwa);
@@ -8179,15 +8188,19 @@ export default function DashboardPage() {
                     if (isContract) {
                       setExtendNewDate(getContractEndOfMonthDate(pass.waznyDo));
                     } else {
-                      const curDate = new Date(pass.waznyDo || Date.now());
+                      const curDate = (pass.waznyDo ? new Date(pass.waznyDo) : new Date());
                       curDate.setMonth(curDate.getMonth() + 1);
                       setExtendNewDate(curDate.toISOString().split('T')[0]);
                     }
+                    setIsExtendPassModalOpen(true); 
+                  } else {
+                    setIsExtendPassModalOpen(true); 
                   }
-                  setIsExtendPassModalOpen(true); 
                   setTableActionClient(null); 
                 }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🕒</span> Przedłuż karnet
+                  {jestUmowa(tableActionClient.karnetyKlubowicza?.[0])
+                    ? <><span className="text-base">💳</span> Opłać ratę</>
+                    : <><span className="text-base">🕒</span> Przedłuż karnet</>}
                 </button>
                 <button onClick={() => { 
                   openProfile(tableActionClient); 
@@ -8290,7 +8303,9 @@ export default function DashboardPage() {
                       {isGlobalPassMenuOpen && (
                         <div className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-2xl shadow-2xl py-2 z-[70] text-xs">
                           <button onClick={() => {
-                            if(profileClient.karnetyKlubowicza?.length > 0) {
+                            if (jestUmowa(profileClient.karnetyKlubowicza?.[0])) {
+                              otworzOplateRaty(profileClient, profileClient.karnetyKlubowicza[0]);
+                            } else if(profileClient.karnetyKlubowicza?.length > 0) {
                               const pass = profileClient.karnetyKlubowicza[0];
                               setExtendPassTarget(pass);
                               setExtendSelectedNewPassName(pass.nazwa);
@@ -8299,7 +8314,7 @@ export default function DashboardPage() {
                               if (isContract) {
                                 setExtendNewDate(getContractEndOfMonthDate(pass.waznyDo));
                               } else {
-                                const curDate = new Date(pass.waznyDo || Date.now());
+                                const curDate = (pass.waznyDo ? new Date(pass.waznyDo) : new Date());
                                 curDate.setMonth(curDate.getMonth() + 1);
                                 setExtendNewDate(curDate.toISOString().split('T')[0]);
                               }
@@ -8308,7 +8323,7 @@ export default function DashboardPage() {
                               showToast("Brak aktywnego karnetu do przedłużenia.", 'info');
                             }
                             setIsGlobalPassMenuOpen(false);
-                          }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">🕒 Przedłuż karnet</button>
+                          }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">{jestUmowa(profileClient.karnetyKlubowicza?.[0]) ? '💳 Opłać ratę' : '🕒 Przedłuż karnet'}</button>
                           <button onClick={() => { showToast("Umowa została oznaczona jako wypowiedziana.", 'info'); setIsGlobalPassMenuOpen(false); }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">📄 Wypowiedz umowę</button>
                           <button onClick={() => {
                             if(profileClient.karnetyKlubowicza?.length > 0) {
@@ -8441,6 +8456,10 @@ export default function DashboardPage() {
                                 )}
                                 <button
                                   onClick={() => {
+                                    if (jestUmowa(karnet)) {
+                                      otworzOplateRaty(profileClient, karnet);
+                                      return;
+                                    }
                                     setExtendPassTarget(karnet);
                                     setExtendSelectedNewPassName(karnet.nazwa);
                                     const defK = dostepneKarnety.find(k => k.nazwa === karnet.nazwa);
@@ -8448,15 +8467,17 @@ export default function DashboardPage() {
                                     if (isContract) {
                                       setExtendNewDate(getContractEndOfMonthDate(karnet.waznyDo));
                                     } else {
-                                      const curDate = new Date(karnet.waznyDo || Date.now());
+                                      const curDate = (karnet.waznyDo ? new Date(karnet.waznyDo) : new Date());
                                       curDate.setMonth(curDate.getMonth() + 1);
                                       setExtendNewDate(curDate.toISOString().split('T')[0]);
                                     }
                                     setIsExtendPassModalOpen(true);
                                   }}
-                                  className="bg-sky-50 hover:bg-sky-100 text-sky-800 px-3.5 py-2 rounded-xl text-xs font-bold border border-sky-200 cursor-pointer shadow-sm"
+                                  className={jestUmowa(karnet)
+                                    ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3.5 py-2 rounded-xl text-xs font-bold border border-emerald-200 cursor-pointer shadow-sm"
+                                    : "bg-sky-50 hover:bg-sky-100 text-sky-800 px-3.5 py-2 rounded-xl text-xs font-bold border border-sky-200 cursor-pointer shadow-sm"}
                                 >
-                                  🕒 Przedłuż
+                                  {jestUmowa(karnet) ? '💳 Opłać ratę' : '🕒 Przedłuż'}
                                 </button>
                                 <button
                                   onClick={() => setEditingPassModal({ ...karnet })}
@@ -8828,6 +8849,38 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL: OPŁAĆ RATĘ UMOWY (wpłata gotówką / przelewem) */}
+      {rataDoOplaty && (
+        <OplacRateUmowy
+          supabase={supabase}
+          klientId={rataDoOplaty.klientId}
+          imieNazwisko={rataDoOplaty.imieNazwisko}
+          karnet={rataDoOplaty.karnet}
+          cenaCennik={parseFloat(String(dostepneKarnety.find(k => k.nazwa === rataDoOplaty.karnet?.nazwa)?.cena ?? '')) || null}
+          onClose={() => setRataDoOplaty(null)}
+          onOplacono={(wynik) => {
+            const id = rataDoOplaty.klientId;
+            setRataDoOplaty(null);
+            const popraw = <T extends { id?: unknown; powodBlokady?: unknown } | null>(c: T) => {
+              if (!c || c.id !== id) return c;
+              const blokadaZaUmowe = /(umow|wpłat|wplat)/i.test(String(c.powodBlokady || ''));
+              return {
+                ...c,
+                karnetyKlubowicza: wynik.karnety,
+                umowa_oplacona_do: wynik.waznyDo,
+                price: `${(wynik.cena || 0).toFixed(2)} PLN`,
+                expiresDate: wynik.wygasa,
+                ...(blokadaZaUmowe ? { blokadaDo: null, powodBlokady: null } : {}),
+              };
+            };
+            setKlienciList(prev => prev.map(popraw));
+            setProfileClient((prev: { id?: unknown; powodBlokady?: unknown } | null) => popraw(prev));
+            showToast(`Opłacono ratę ${wynik.rata} (${(wynik.cena || 0).toFixed(2)} PLN). Umowa ważna do ${wynik.waznyDo}.`);
+            loadData();
+          }}
+        />
       )}
 
       {/* MODAL: PRZEDŁUŻ KARNET */}

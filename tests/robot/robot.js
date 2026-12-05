@@ -3208,6 +3208,85 @@ async function flowKarnetPrzedluzPortfelem(browser, shotsDir) {
   }
 }
 
+// PANEL ADMINA: „Opłać ratę” przy umowie 12M – wpłata gotówką / przelewem, cena z karnetu klubowicza (promocyjna)
+async function flowAdminOplataRaty(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  // lista klientów u administratora sama przelicza rabat ciągłości – kopia obejmuje też te pola
+  const pola = '"karnetyKlubowicza","Wygasa","Cena",umowa_oplacona_do,"blokadaDo","powodBlokady",portfel,rabat,discount,system_discount_offset,"hasLostContinuity",has_lost_continuity,"cyklCiaglosci"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const start = new Date().toISOString();
+  const d = dzisWarszawa();
+  const [rr, mm] = d.split('-').map(Number);
+  const koniecMies = (r, m) => new Date(Date.UTC(r, m, 0)).toISOString().slice(0, 10); // m: 1–12
+  const eom = koniecMies(rr, mm), eomNast = koniecMies(mm === 12 ? rr + 1 : rr, mm === 12 ? 1 : mm + 1);
+  const umowa = { id: 1790000000888, nazwa: 'OPEN - umowa 12 miesięcy', cena: '249.00 PLN', cykl: 1, rata: '3 / 12', isContract12M: true, waznyDo: eom, pozostaloWejsc: null };
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa], blokadaDo: '2099-01-01', powodBlokady: 'Brak wpłaty raty umowy (robot)' }, tokA);
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/raporty/klienci');
+    await waitForApp(page);
+    await page.locator('text=Testowy').first().waitFor({ timeout: 30000 });
+    await page.getByText('Klient Testowy', { exact: false }).first().click().catch(async () => {
+      await page.locator('text=Testowy').nth(1).click();
+    });
+    await page.getByRole('button', { name: /Opłać ratę/ }).last().click({ timeout: 20000 });
+    const okno = page.locator('[data-testid=okno-oplac-rate]');
+    await okno.waitFor({ timeout: 10000 });
+    const kwota = (await okno.locator('[data-testid=kwota-raty]').innerText().catch(() => '')).trim();
+    const przedluzWidoczny = await page.getByRole('button', { name: /^🕒 Przedłuż$/ }).count();
+    await okno.screenshot({ path: path.join(shotsDir, 'admin_oplac_rate.png') }).catch(() => {});
+    await okno.getByRole('button', { name: /Przelew/ }).click({ timeout: 10000 });
+    await okno.waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const po = await stan();
+    const u = (po.karnetyKlubowicza || []).find(k => k.id === umowa.id) || {};
+    const [t] = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    const ostatniWpis = (u.historiaPrzedluzen || []).slice(-1)[0] || {};
+    record('admin', 'czynność', 'umowa: „Opłać ratę” w profilu klubowicza (przelew) – cena promocyjna z karnetu, rata, ważność, blokada',
+      kwota === '249.00 PLN' && przedluzWidoczny === 0 && u.rata === '4 / 12' && u.waznyDo === eomNast && u.cena === '249.00 PLN'
+        && po.umowa_oplacona_do === eomNast && !po.powodBlokady && Number(po.portfel) === Number(kopia.portfel)
+        && Number(t?.kwota) === 249 && /Przelew na konto/.test(t?.opis || '') && /cena promocyjna/.test(t?.opis || '')
+        && ostatniWpis.metodaPlatnosci === 'Przelew na konto',
+      { note: `kwota w oknie ${kwota}, „Przedłuż” przy umowie: ${przedluzWidoczny}, rata ${u.rata}, ważna ${u.waznyDo}, cena ${u.cena}, opłacona do ${po.umowa_oplacona_do}, blokada ${po.powodBlokady || 'brak'}, historia: ${t?.kwota} ${t?.opis || '-'}` });
+
+    // ten sam przycisk na stronie głównej administratora (lista klientów → ✏️ → „Opłać ratę”), wpłata gotówką
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa] }, tokA);
+    const start2 = new Date().toISOString();
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.getByPlaceholder(/Szukaj klienta/).fill('Testowy');
+    await page.locator('div.rounded-xl', { has: page.getByRole('heading', { name: /Klient Testowy/ }) }).last().getByTitle('Zarządzaj klubowiczem').click({ timeout: 20000 });
+    await page.getByRole('button', { name: /Opłać ratę/ }).first().click({ timeout: 10000 });
+    await okno.waitFor({ timeout: 10000 });
+    const kwota2 = (await okno.locator('[data-testid=kwota-raty]').innerText().catch(() => '')).trim();
+    await okno.getByRole('button', { name: /Gotówka/ }).click({ timeout: 10000 });
+    await okno.waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const po2 = await stan();
+    const u2 = (po2.karnetyKlubowicza || []).find(k => k.id === umowa.id) || {};
+    const [t2] = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start2)}`, 'get', undefined, tokA) || [];
+    record('admin', 'czynność', 'umowa: „Opłać ratę” na stronie głównej administratora (gotówka) – cena z karnetu',
+      kwota2 === '249.00 PLN' && u2.rata === '4 / 12' && u2.cena === '249.00 PLN' && Number(t2?.kwota) === 249 && /- Gotówka/.test(t2?.opis || ''),
+      { note: `kwota w oknie ${kwota2}, rata ${u2.rata}, cena ${u2.cena}, historia: ${t2?.kwota} ${t2?.opis || '-'}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'admin_oplac_rate_blad.png') }).catch(() => {});
+    record('admin', 'czynność', 'umowa: „Opłać ratę” w profilu klubowicza', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString())}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+    }
+  }
+}
+
 const dzisWarszawa = (plusDni = 0) => new Date(Date.now() + plusDni * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
 
 async function flowBuforUI(browser, shotsDir) {
@@ -4063,7 +4142,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4079,6 +4158,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PORTFEL_ZAKUP) await flowPortfelZakupy(b, shotsDir);
     if (process.env.ONLY_KARNET_KUP) await flowKarnetKupPortfelem(b, shotsDir);
     if (process.env.ONLY_KARNET_PRZEDLUZ) await flowKarnetPrzedluzPortfelem(b, shotsDir);
+    if (process.env.ONLY_OPLATA_RATY) await flowAdminOplataRaty(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4226,6 +4306,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowPortfelZakupy(browser, shotsDir);
   await flowKarnetKupPortfelem(browser, shotsDir);
   await flowKarnetPrzedluzPortfelem(browser, shotsDir);
+  await flowAdminOplataRaty(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

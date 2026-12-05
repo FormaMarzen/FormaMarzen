@@ -8,6 +8,8 @@ import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } from '@/lib/dostepyDodatkowe';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
+import OplacRateUmowy from '@/components/OplacRateUmowy';
+import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -637,6 +639,10 @@ export default function KlienciPage() {
   const [actionMenuPos, setActionMenuPos] = useState<{ top: number; right: number; client: any } | null>(null);
 
   const [isExtendPassModalOpen, setIsExtendPassModalOpen] = useState(false);
+  // umowa 12M: zamiast „Przedłuż” – „Opłać ratę” (wpłata gotówką / przelewem, cena z karnetu klubowicza)
+  const [rataDoOplaty, setRataDoOplaty] = useState<{ klientId: number; imieNazwisko: string; karnet: KarnetUmowy } | null>(null);
+  const otworzOplateRaty = (klient: KlientRaty, karnet: KarnetUmowy) =>
+    setRataDoOplaty({ klientId: klient.id, imieNazwisko: `${klient.firstName || ''} ${klient.lastName || ''}`.trim(), karnet });
   const [extendPassTarget, setExtendPassTarget] = useState<any | null>(null);
   const [extendSelectedNewPassName, setExtendSelectedNewPassName] = useState('');
   const [extendNewDate, setExtendNewDate] = useState('');
@@ -3647,6 +3653,11 @@ export default function KlienciPage() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-bold text-slate-700 text-center">
                 <button onClick={() => { 
                   openProfile(tableActionClient); 
+                  if (tableActionClient.karnetyKlubowicza?.length > 0 && isContractPassCheck(tableActionClient.karnetyKlubowicza[0], dostepneKarnety.find(dk => dk.nazwa === tableActionClient.karnetyKlubowicza[0].nazwa))) {
+                    otworzOplateRaty(tableActionClient, tableActionClient.karnetyKlubowicza[0]);
+                    setTableActionClient(null);
+                    return;
+                  }
                   if(tableActionClient.karnetyKlubowicza?.length > 0) {
                     const pass = tableActionClient.karnetyKlubowicza[0];
                     setExtendPassTarget(pass);
@@ -3659,7 +3670,9 @@ export default function KlienciPage() {
                   setIsExtendPassModalOpen(true); 
                   setTableActionClient(null); 
                 }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🕒</span> Przedłuż karnet
+                  {tableActionClient.karnetyKlubowicza?.length > 0 && isContractPassCheck(tableActionClient.karnetyKlubowicza[0], dostepneKarnety.find(dk => dk.nazwa === tableActionClient.karnetyKlubowicza[0].nazwa))
+                    ? <><span className="text-base">💳</span> Opłać ratę</>
+                    : <><span className="text-base">🕒</span> Przedłuż karnet</>}
                 </button>
                 <button onClick={() => { 
                   openProfile(tableActionClient); 
@@ -3936,7 +3949,9 @@ export default function KlienciPage() {
                       {isGlobalPassMenuOpen && (
                         <div className="absolute right-0 mt-2 w-60 bg-white border border-slate-200 rounded-2xl shadow-2xl py-2 z-[70] text-xs">
                           <button onClick={() => { 
-                            if(profileClient.karnetyKlubowicza?.length > 0) {
+                            if (profileClient.karnetyKlubowicza?.length > 0 && isContractPassCheck(profileClient.karnetyKlubowicza[0], dostepneKarnety.find(dk => dk.nazwa === profileClient.karnetyKlubowicza[0].nazwa))) {
+                              otworzOplateRaty(profileClient, profileClient.karnetyKlubowicza[0]);
+                            } else if(profileClient.karnetyKlubowicza?.length > 0) {
                               const pass = profileClient.karnetyKlubowicza[0];
                               setExtendPassTarget(pass);
                               setExtendSelectedNewPassName(pass.nazwa);
@@ -3949,7 +3964,7 @@ export default function KlienciPage() {
                               alert("Brak aktywnego karnetu do przedłużenia.");
                             }
                             setIsGlobalPassMenuOpen(false); 
-                          }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">🕒 Przedłuż karnet</button>
+                          }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">{profileClient.karnetyKlubowicza?.length > 0 && isContractPassCheck(profileClient.karnetyKlubowicza[0], dostepneKarnety.find(dk => dk.nazwa === profileClient.karnetyKlubowicza[0].nazwa)) ? '💳 Opłać ratę' : '🕒 Przedłuż karnet'}</button>
                           <button onClick={() => { alert("Umowa wypowiedziana"); setIsGlobalPassMenuOpen(false); }} className="w-full text-left px-4 py-2.5 text-slate-700 hover:bg-slate-50 font-bold flex items-center gap-2.5 cursor-pointer whitespace-nowrap">📄 Wypowiedz umowę</button>
                           <button onClick={() => { 
                             if(profileClient.karnetyKlubowicza?.length > 0) { 
@@ -4092,6 +4107,10 @@ export default function KlienciPage() {
                               )}
                               <button 
                                 onClick={() => {
+                                  if (isContractPassCheck(karnet, dostepneKarnety.find(dk => dk.nazwa === karnet.nazwa))) {
+                                    otworzOplateRaty(profileClient, karnet);
+                                    return;
+                                  }
                                   setExtendPassTarget(karnet);
                                   setExtendSelectedNewPassName(karnet.nazwa);
                                   setExtendCustomPriceInput(karnet.cena ? karnet.cena.replace(/[^0-9.]/g, '') : '');
@@ -4100,9 +4119,11 @@ export default function KlienciPage() {
                                   setExtendNewDate(isContractCheck ? getContractEndOfMonthDate(karnet.waznyDo) : getCalendarExpiryDate(karnet.waznyDo, defK?.limitCzasowy));
                                   setIsExtendPassModalOpen(true);
                                 }} 
-                                className="bg-sky-50 hover:bg-sky-100 text-sky-800 px-3 py-1.5 rounded-xl text-xs font-bold border border-sky-200 cursor-pointer shadow-sm"
+                                className={isContractPassCheck(karnet, dostepneKarnety.find(dk => dk.nazwa === karnet.nazwa))
+                                  ? "bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-200 cursor-pointer shadow-sm"
+                                  : "bg-sky-50 hover:bg-sky-100 text-sky-800 px-3 py-1.5 rounded-xl text-xs font-bold border border-sky-200 cursor-pointer shadow-sm"}
                               >
-                                🕒 Przedłuż
+                                {isContractPassCheck(karnet, dostepneKarnety.find(dk => dk.nazwa === karnet.nazwa)) ? '💳 Opłać ratę' : '🕒 Przedłuż'}
                               </button>
                               <button 
                                 onClick={() => setEditingPassModal({ ...karnet })} 
@@ -4867,6 +4888,24 @@ export default function KlienciPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* MODAL: OPŁAĆ RATĘ UMOWY (wpłata gotówką / przelewem) */}
+      {rataDoOplaty && (
+        <OplacRateUmowy
+          supabase={supabase}
+          klientId={rataDoOplaty.klientId}
+          imieNazwisko={rataDoOplaty.imieNazwisko}
+          karnet={rataDoOplaty.karnet}
+          cenaCennik={parseFloat(String(dostepneKarnety.find(dk => dk.nazwa === rataDoOplaty.karnet?.nazwa)?.cena ?? '')) || null}
+          onClose={() => setRataDoOplaty(null)}
+          onOplacono={(wynik) => {
+            const klientId = rataDoOplaty.klientId;
+            setRataDoOplaty(null);
+            alert(`Opłacono ratę ${wynik.rata} (${(wynik.cena || 0).toFixed(2)} PLN). Umowa ważna do ${wynik.waznyDo}.`);
+            loadData(klientId);
+          }}
+        />
       )}
 
       {/* MODAL: PRZEDŁUŻ KARNET */}
