@@ -74,8 +74,9 @@ begin
              or coalesce(gz.is_odwolane, false) or coalesce(gz."is-usuniete", false) as odw,
            (gz.id is not null or j.id is not null) as istnieje
       from grupy g
-      left join public.grafik_zajec gz on g.zid ~ '^[0-9]+$' and gz.id = g.zid::bigint
-      left join public.zajecia_jednorazowe j on g.zid ~ '^j_[0-9]+$' and j.id = substring(g.zid from 3)::bigint
+      -- zamiana na liczbę tylko wewnątrz CASE: baza nie gwarantuje kolejności warunków w „and”, a klucze „j_…” nie są liczbą
+      left join public.grafik_zajec gz on gz.id = (case when g.zid ~ '^[0-9]{1,18}$' then g.zid::bigint end)
+      left join public.zajecia_jednorazowe j on j.id = (case when g.zid ~ '^j_[0-9]{1,18}$' then substring(g.zid from 3)::bigint end)
       left join lateral (
         select x.start, x."end", x.trainer, x.is_odwolane, x.is_usuniete
           from nadp x where x.zid = g.zid and x.d = g.d
@@ -87,8 +88,8 @@ begin
    where zaj.istnieje and not zaj.odw and zaj.nieozn > 0
      and (zaj.d < v_dzis
           or (zaj.d = v_dzis
-              and (case when coalesce(nullif(zaj.en, ''), zaj.st) ~ '^[0-9]{1,2}:[0-9]{2}'
-                        then substring(coalesce(nullif(zaj.en, ''), zaj.st) from '^[0-9]{1,2}:[0-9]{2}')::time end) <= v_teraz))
+              and (case when coalesce(nullif(zaj.en, ''), zaj.st) ~ '^([01]?[0-9]|2[0-3]):[0-5][0-9]'
+                        then substring(coalesce(nullif(zaj.en, ''), zaj.st) from '^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]')::time end) <= v_teraz))
      and (v_admin or lower(regexp_replace(trim(coalesce(zaj.tr, '')), '\s+', ' ', 'g')) = v_trener)
    order by zaj.d desc, zaj.st desc;
 end;
