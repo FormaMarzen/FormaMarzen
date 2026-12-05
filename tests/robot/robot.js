@@ -3468,6 +3468,16 @@ async function flowObecnosciNiesprawdzone(browser, shotsDir) {
       const klienciTabela = await page.locator('input[placeholder^="Szukaj klienta po imieniu"]').count();
       record('admin', 'czynność', 'strona główna admina bez tabeli KLIENCI (lista klientów w Raporty → Klienci)', klienciTabela === 0,
         { note: `pole wyszukiwania klientów: ${klienciTabela}` });
+      // Podsumowanie zamiast tabeli: osoby w aplikacji, aktywne karnety, wartość aktywnych karnetów na miesiąc
+      const wszyscy = await rest('klienci?select=id', 'get', undefined, tokA) || [];
+      const osobyBaza = wszyscy.filter(c => ![5000, 999999999].includes(Number(c.id))).length;
+      const liczba = async (id) => (await page.locator(`[data-testid=${id}]`).first().innerText().catch(() => '')).replace(/\s/g, '');
+      const osobyStrona = await liczba('podsumowanie-osoby');
+      const karnetyStrona = await liczba('podsumowanie-karnety');
+      const sumaStrona = await liczba('podsumowanie-suma');
+      record('admin', 'czynność', 'strona główna admina: podsumowanie – osoby w aplikacji, aktywne karnety, wartość karnetów na miesiąc',
+        Number(osobyStrona) === osobyBaza && /^\d+/.test(karnetyStrona) && /zł$/.test(sumaStrona),
+        { note: `osoby ${osobyStrona} (baza ${osobyBaza}), karnety ${karnetyStrona}, wartość ${sumaStrona}` });
     } finally {
       await ctxA.close();
     }

@@ -374,7 +374,10 @@ porównanie z `trenerzy.imie_nazwisko` dla jego e-maila, bez względu na wielko�
 Strona główna pokazuje tabelkę na górze (admin i trener), kliknięcie otwiera okno zajęć, lista odświeża się po zmianie zapisów.
 Robot: `flowObecnosciNiesprawdzone` (`ONLY_OBECNOSCI=1`). Cofnięcie: `supabase/rollback/20261211090000_obecnosci_niesprawdzone.sql`
 + wycofanie PR (bez funkcji w bazie tabelka się po prostu nie pokazuje).
-Przy okazji (decyzja właściciela): tabela KLIENCI na dole strony głównej admina usunięta – lista klientów jest w Raporty → Klienci.
+Przy okazji (decyzja właściciela): tabela KLIENCI na dole strony głównej admina usunięta – lista klientów jest w Raporty → Klienci. Zamiast niej
+małe podsumowanie: osoby w aplikacji, aktywne karnety (zaczęte i niewygasłe, z umowami 12M; w tym zawieszone) i ich wartość na
+miesiąc (karnet kilkumiesięczny – cena podzielona przez liczbę miesięcy, umowa 12M – jedna rata). Liczone z danych już
+wczytanych przez stronę, bez zmian w bazie.
 
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 

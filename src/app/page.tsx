@@ -7086,7 +7086,58 @@ export default function DashboardPage() {
         </section>
       )}
 
-      {/* Tabela KLIENCI usunięta ze strony głównej (05.12.2026, decyzja właściciela) – lista klientów jest w Raporty → Klienci. */}
+      {/* Tabela KLIENCI usunięta ze strony głównej (05.12.2026, decyzja właściciela) – lista klientów jest w Raporty → Klienci.
+          Zamiast niej małe podsumowanie: liczba osób, aktywne karnety (zaczęte i niewygasłe, z umowami 12M; w tym zawieszone)
+          i ich wartość na miesiąc (decyzja właściciela 05.12.2026): cena karnetu z profilu, karnet kilkumiesięczny – cena
+          podzielona przez liczbę miesięcy, umowa 12M – jedna rata (tak jest zapisana jej cena). */}
+      {appRole === 'admin' && (() => {
+        const osoby = klienciList.filter((c: any) => ![5000, 999999999].includes(Number(c.id)));
+        let aktywne = 0;
+        let zawieszone = 0;
+        let wartoscMiesiac = 0;
+        const miesiaceKarnetu = (k: any): number => {
+          if (isContractPass(k)) return 1;
+          const opis = `${k.nazwa || ''} ${k.dlugosc || ''}`.toLowerCase();
+          if (/\b1\s*rok\b|12\s*miesi/.test(opis)) return 12;
+          const m = opis.match(/(\d+)\s*miesi/);
+          return m ? Math.max(1, Number(m[1])) : 1;
+        };
+        for (const c of osoby) {
+          for (const k of (Array.isArray(c.karnetyKlubowicza) ? c.karnetyKlubowicza : [])) {
+            const start = getPassStartDate(k);
+            if (start && start > todayStr) continue;
+            if (!isContractPass(k) && k.waznyDo && k.waznyDo < todayStr) continue;
+            aktywne++;
+            if (isPassCurrentlySuspended(k, todayStr)) zawieszone++;
+            const cena = parseFloat(String(k.cena ?? '0').replace(',', '.').replace(/[^0-9.]/g, '')) || 0;
+            wartoscMiesiac += cena / miesiaceKarnetu(k);
+          }
+        }
+        return (
+          <section data-testid="admin-podsumowanie" className="pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Osoby w aplikacji</div>
+                <div data-testid="podsumowanie-osoby" className="text-2xl font-black text-sky-950 mt-1">{osoby.length}</div>
+              </div>
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Aktywne karnety</div>
+                <div data-testid="podsumowanie-karnety" className="text-2xl font-black text-sky-950 mt-1">
+                  {aktywne}
+                  {zawieszone > 0 && <span className="text-xs font-bold text-amber-700 ml-2">(w tym {zawieszone} zawieszone)</span>}
+                </div>
+              </div>
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Wartość aktywnych karnetów / miesiąc</div>
+                <div data-testid="podsumowanie-suma" className="text-2xl font-black text-sky-950 mt-1">
+                  {wartoscMiesiac.toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} zł
+                </div>
+                <div className="text-[10px] text-slate-400 font-medium mt-0.5">karnet kilkumiesięczny – część na 1 miesiąc, umowa 12M – 1 rata</div>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* MODAL: KUP KARNET */}
       {isBuyPassModalOpen && (() => {
