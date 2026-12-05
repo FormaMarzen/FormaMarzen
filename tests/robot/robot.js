@@ -436,6 +436,8 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const classes = await rest(`grafik_zajec?select=id,title,days,trainer&trainer=eq.Trener%20Testowy`);
   const now = new Date();
   const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  // w sobotę i niedzielę grafik pokazuje już przyszły tydzień (jak getMonday w aplikacji)
+  if (now.getDay() === 6 || now.getDay() === 0) monday.setDate(monday.getDate() + 7);
   const keys = ['pon', 'wt', 'sr', 'czw', 'pt'];
   let pick = null;
   for (let i = 0; i < 5 && !pick; i++) {
@@ -3654,6 +3656,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await ctx.close();
   }
   if (role_filtr) {
+    if (role_filtr.includes('trener')) await flowTrainerAttendance(browser, shotsDir);
     await browser.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedR = results.filter(r => !r.ok).length;
