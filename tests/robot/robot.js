@@ -2611,7 +2611,7 @@ async function flowStraznikZapisow() {
       po.length === 1 && po[0].klient_id === anna.id && log.length === 1, { note: `zostało ${po.map(x => x.klient_id)}, dziennik ${log.length}` });
 
     // 2. gość też nie
-    await usunAnne(undefined);
+    await usunAnne(TEST_ANON); // jawnie jako gość (bez tokenu robot czyta i sprząta jako administrator)
     record('gość', 'zabezpieczenie', 'strażnik zapisów: gość nie usuwa cudzych zapisów', (await annaZapis()).length === 1);
 
     // 3. cudze krzesełko (lista rezerwowa) – klubowicz może usunąć (zwalnianie po czasie gotowości)
@@ -3555,7 +3555,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3571,6 +3571,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
     if (process.env.ONLY_REJESTRACJA_KARNET) await flowRejestracjaBezDlugu(b, shotsDir);
+    if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
