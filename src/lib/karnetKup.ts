@@ -35,3 +35,26 @@ export async function kupKarnetPrzezBaze(
   }
   return (data as WynikKupnaKarnetu) || { ok: false, powod: 'brak odpowiedzi' };
 }
+
+// Przedłużenie karnetu / opłacenie raty umowy (albo bonus za zawieszenie) w całości z portfela lub bezpłatnie –
+// funkcja karnet_przedluz_portfelem (etap 3e2). Baza bierze karnet z aktualnej listy po id, sama ustala ratę,
+// ważność umowy i opłacenie; dla innych karnetów sprawdza ważność od strony. null = brak funkcji w bazie.
+export type WynikPrzedluzenia = WynikKupnaKarnetu & { rata?: string; bonus?: boolean };
+
+export async function przedluzKarnetPrzezBaze(
+  supabase: SupabaseClient,
+  dane: { karnetId: string | number; cena: number; karnet: unknown; profil: Record<string, unknown>; kodId?: string | null }
+): Promise<WynikPrzedluzenia | null> {
+  const { data, error } = await supabase.rpc('karnet_przedluz_portfelem', {
+    p_karnet_id: String(dane.karnetId),
+    p_cena: Math.round((Number(dane.cena) || 0) * 100) / 100,
+    p_karnet: dane.karnet || {},
+    p_profil: dane.profil,
+    p_kod_id: dane.kodId || null,
+  });
+  if (error) {
+    if (error.code === 'PGRST202' || /could not find the function/i.test(error.message || '')) return null;
+    return { ok: false, powod: error.message };
+  }
+  return (data as WynikPrzedluzenia) || { ok: false, powod: 'brak odpowiedzi' };
+}

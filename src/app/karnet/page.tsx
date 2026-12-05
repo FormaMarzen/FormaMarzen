@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../raporty/klienci/supabase';
 import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
-import { kupKarnetPrzezBaze } from '@/lib/karnetKup';
+import { kupKarnetPrzezBaze, przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
 import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
@@ -2147,15 +2147,56 @@ export default function KarnetyPage() {
         }
       }
 
-      const { error: updateError } = await supabase.from('klienci').update(dbPayload).eq('id', currentUser.id);
+      // Przedłużenie / rata przez bazę (etap 3e2): baza bierze karnet z aktualnej listy, sprawdza cenę, pobiera portfel.
+      // Gdy funkcji jeszcze nie ma w bazie (null) – po staremu poniżej.
+      let karnetyPoZmianie = updatedKarnetyList;
+      let wygasaPoZmianie = latestExpiryDate;
+      let portfelPoZmianieStr = nowyStanPortfelaStr;
+      const profilDoBazy: Record<string, unknown> = { etykieta: appliedLabel || '' };
+      for (const pole of ['rabat', 'cyklCiaglosci', 'urodziny_rabat_rok', 'ambassador_claimed_tier_id']) {
+        if (dbPayload[pole] !== undefined && dbPayload[pole] !== null) profilDoBazy[pole] = dbPayload[pole];
+      }
+      const wynikBazy = await przedluzKarnetPrzezBaze(supabase, {
+        karnetId: passToExtend.id,
+        cena: isBonus13thPeriod ? 0 : cenaPoRabacie,
+        karnet: updatedKarnetyList.find(k => k.id === passToExtend.id) || {},
+        profil: profilDoBazy,
+        kodId: isBonus13thPeriod ? null : (appliedDiscountCode?.id || null),
+      });
+      if (wynikBazy && !wynikBazy.ok) {
+        showToast(`Nie udało się opłacić karnetu: ${wynikBazy.powod || 'błąd'}`, 'error');
+        setIsExtendModalOpen(false);
+        resetDiscountState();
+        loadData();
+        return;
+      }
+      if (wynikBazy?.ok) {
+        if (Array.isArray(wynikBazy.karnety)) karnetyPoZmianie = wynikBazy.karnety;
+        if (wynikBazy.wygasa) wygasaPoZmianie = wynikBazy.wygasa;
+        if (wynikBazy.portfel !== undefined && wynikBazy.portfel !== null) {
+          portfelPoZmianieStr = kwotaPortfelaTekst(wynikBazy.portfel);
+          dbPayload.Portfel = portfelPoZmianieStr;
+          dbPayload.portfel = Number(wynikBazy.portfel);
+        }
+        const zm = wynikBazy.zmiany || {};
+        for (const pole of ['rabat', 'cyklCiaglosci', 'urodziny_rabat_rok', 'ambassador_claimed_tier_id', 'umowa_oplacona_do', 'blokadaDo', 'powodBlokady']) {
+          if (pole in zm) dbPayload[pole] = zm[pole]; else delete dbPayload[pole];
+        }
+      }
+
+      const { error: updateError } = wynikBazy
+        ? { error: null }
+        : await supabase.from('klienci').update(dbPayload).eq('id', currentUser.id);
 
       if (updateError) {
         showToast(`Błąd bazy: ${updateError.message}`, 'error');
         return;
       }
 
-      let createdTransactionId: number | null = null;
-      if (cenaPoRabacie > 0) {
+      let createdTransactionId: number | null = wynikBazy?.transakcja_id ?? null;
+      if (wynikBazy) {
+        // historię i użycie kodu zapisała już baza
+      } else if (cenaPoRabacie > 0) {
         const opisOperacji = isContract 
           ? `Opłacenie raty ${nextRataStr} umowy 12M: ${passToExtend.nazwa} (Portfel: -${walletDeduction.toFixed(2)} PLN)${appliedLabel ? ` ${appliedLabel}` : ''}`
           : `Przedłużenie: ${passToExtend.nazwa} (Portfel: -${walletDeduction.toFixed(2)} PLN)${appliedLabel ? ` ${appliedLabel}` : ''}`;
@@ -2198,7 +2239,7 @@ export default function KarnetyPage() {
         if (transData?.id) createdTransactionId = transData.id;
       }
 
-      if (appliedDiscountCode) {
+      if (appliedDiscountCode && !wynikBazy) {
         await incrementCodeUsage(
           appliedDiscountCode.id, 
           currentUser.id, 
@@ -2216,19 +2257,19 @@ export default function KarnetyPage() {
 
       setCurrentUser({
         ...currentUser,
-        karnetyKlubowicza: updatedKarnetyList,
-        Wygasa: latestExpiryDate,
+        karnetyKlubowicza: karnetyPoZmianie,
+        Wygasa: wygasaPoZmianie,
         urodziny_rabat_rok: dbPayload.urodziny_rabat_rok !== undefined ? dbPayload.urodziny_rabat_rok : currentUser.urodziny_rabat_rok,
-        rabat: finalRabatInt,
-        cyklCiaglosci: finalCyklInt,
+        rabat: wynikBazy ? (dbPayload.rabat ?? currentUser.rabat) : finalRabatInt,
+        cyklCiaglosci: wynikBazy ? (dbPayload.cyklCiaglosci ?? currentUser.cyklCiaglosci) : finalCyklInt,
         hasLostContinuity: dbPayload.hasLostContinuity !== undefined ? dbPayload.hasLostContinuity : currentUser.hasLostContinuity,
         has_lost_continuity: dbPayload.has_lost_continuity !== undefined ? dbPayload.has_lost_continuity : currentUser.has_lost_continuity,
         Portfel: dbPayload.Portfel !== undefined ? dbPayload.Portfel : currentUser.Portfel,
         portfel: dbPayload.portfel !== undefined ? dbPayload.portfel : currentUser.portfel,
-        wallet: nowyStanPortfelaStr,
+        wallet: portfelPoZmianieStr,
         umowa_oplacona_do: dbPayload.umowa_oplacona_do !== undefined ? dbPayload.umowa_oplacona_do : currentUser.umowa_oplacona_do,
         ambassador_claimed_tier_id: dbPayload.ambassador_claimed_tier_id !== undefined ? dbPayload.ambassador_claimed_tier_id : currentUser.ambassador_claimed_tier_id,
-        ambassadorDiscountPercent: ambassadorClaimedTierToPersist ? 0 : currentUser.ambassadorDiscountPercent,
+        ambassadorDiscountPercent: (ambassadorClaimedTierToPersist || dbPayload.ambassador_claimed_tier_id) ? 0 : currentUser.ambassadorDiscountPercent,
         blokadaDo: dbPayload.blokadaDo !== undefined ? dbPayload.blokadaDo : currentUser.blokadaDo,
         powodBlokady: dbPayload.powodBlokady !== undefined ? dbPayload.powodBlokady : currentUser.powodBlokady
       });
