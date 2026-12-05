@@ -1154,7 +1154,6 @@ export default function KarnetyPage() {
 
             const futureBookingDates = clientFutureBookingDatesMap.get(Number(c.id)) || [];
             const hasFutureBookings = futureBookingDates.length > 0;
-            let karnetyChanged = false;
             const currentWalletAmount = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? 0).replace(/[^0-9.-]/g, '')) || 0;
             let continuityBroken = c.hasLostContinuity === true || c.hasLostContinuity === 'true' || c.has_lost_continuity === true;
 
@@ -1168,14 +1167,12 @@ export default function KarnetyPage() {
                   const truePaidUntil = c.umowa_oplacona_do || k.umowa_oplacona_do;
                   if (truePaidUntil && isLastDayOfMonth(truePaidUntil) && k.waznyDo !== truePaidUntil) {
                     k.waznyDo = truePaidUntil;
-                    karnetyChanged = true;
                   } else if (k.waznyDo && !isLastDayOfMonth(k.waznyDo)) {
                     const parts = k.waznyDo.split('-').map(Number);
                     if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1])) {
                       const prevMonthLast = new Date(parts[0], parts[1] - 1, 0);
                       const fixedDate = `${prevMonthLast.getFullYear()}-${String(prevMonthLast.getMonth() + 1).padStart(2, '0')}-${String(prevMonthLast.getDate()).padStart(2, '0')}`;
                       k.waznyDo = fixedDate;
-                      karnetyChanged = true;
                     }
                   }
                 }
@@ -1189,7 +1186,6 @@ export default function KarnetyPage() {
               const isExpiredDate = k.waznyDo && k.waznyDo < todayDateOnly;
 
               if (!isContractPassCheck(k) && isExpiredDate && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && k.pozostaloWejsc > 0 && !hasFutureBookings) {
-                karnetyChanged = true;
                 return {
                   ...k,
                   pozostaloWejsc: 0,
@@ -1208,7 +1204,6 @@ export default function KarnetyPage() {
                     : 'Wykorzystano wejścia';
 
                   if (k.zeroEntriesGraceUntil !== null || k.statusTekst !== labelWejsc) {
-                    karnetyChanged = true;
                     return {
                       ...k,
                       zeroEntriesGraceUntil: null,
@@ -1225,7 +1220,6 @@ export default function KarnetyPage() {
                   const targetStatus = `Zarezerwowano wejścia (wygasa ${targetWaznyDo})`;
 
                   if (k.zeroEntriesGraceUntil !== null || k.waznyDo !== targetWaznyDo || k.statusTekst !== targetStatus) {
-                    karnetyChanged = true;
                     return {
                       ...k,
                       waznyDo: targetWaznyDo,
@@ -1239,7 +1233,6 @@ export default function KarnetyPage() {
                   const tomorrowStr = tomorrowDate.toISOString().split('T')[0];
                   
                   if (!k.zeroEntriesGraceUntil || k.zeroEntriesGraceUntil !== tomorrowStr) {
-                    karnetyChanged = true;
                     return {
                       ...k,
                       zeroEntriesGraceUntil: tomorrowStr,
@@ -1275,7 +1268,6 @@ export default function KarnetyPage() {
                   waznyDo: nextNewExpiry,
                   statusTekst: `Ważny do: ${nextNewExpiry}`
                 };
-                karnetyChanged = true;
               }
               // Automatyczne przedłużanie karnetu z obciążeniem portfela (gdy po końcu karnetu były zapisy w grafiku)
               // zostało usunięte – właściciel zrezygnował z tej zasady (etap 3h, 05.12.2026).
@@ -1283,7 +1275,6 @@ export default function KarnetyPage() {
 
             if (continuityNotice && continuityNotice.expiresAt && continuityNotice.expiresAt < todayDateOnly) {
               continuityNotice = null;
-              karnetyChanged = true;
             }
 
             const verifiedKarnety = tempKarnety.filter((k: any) => {
@@ -1292,7 +1283,6 @@ export default function KarnetyPage() {
                 if (hasFutureBookings) {
                   return true;
                 }
-                karnetyChanged = true;
                 return false;
               }
               return true;
@@ -1332,30 +1322,9 @@ export default function KarnetyPage() {
               continuityBroken = true;
             }
 
-            const shouldPersistContinuityLoss = continuityBroken && (c.has_lost_continuity !== true && c.hasLostContinuity !== true || (c.rabat !== undefined && c.rabat !== null && Number(c.rabat) > 0));
-
-            if (karnetyChanged || shouldPersistContinuityLoss) {
-              try {
-                const latestExpiryDate = verifiedKarnety.map(k => k.waznyDo).filter(Boolean).sort().reverse()[0] || c.Wygasa;
-
-                const updatePayload: any = {
-                  karnetyKlubowicza: verifiedKarnety,
-                  has_lost_continuity: continuityBroken,
-                  hasLostContinuity: continuityBroken,
-                  continuityBreakNotice: continuityNotice,
-                  Wygasa: latestExpiryDate,
-                  ...(continuityBroken ? { 
-                    rabat: 0, 
-                    cyklCiaglosci: 1 
-                  } : {})
-                };
-
-
-                await supabase.from('klienci').update(updatePayload).eq('id', c.id);
-              } catch (errDb) {
-                console.error("Błąd aktualizacji bazy w procesie ciągłości/karnetów:", errDb);
-              }
-            }
+            // Zapis karnetów / ciągłości z przeglądarki usunięty (05.12.2026): baza zawsze go odrzucała (nieistniejąca kolumna
+            // continuityBreakNotice), więc nic się nie zapisywało. Koniec karnetu, bufor i utratę ciągłości liczy serwer
+            // (karnety_bufor_przelicz, co godzinę), zawieszenia – karnet_zawieszenia_zakoncz. Strona tylko wyświetla stan.
 
             const rawContinuity = extractClientContinuityDiscount(c);
 
