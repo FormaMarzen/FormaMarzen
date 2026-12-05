@@ -293,6 +293,21 @@ administrator (bez zmian). Do etapu końcowego: klubowicz wciąż może sam ozna
 zablokujemy to razem z polami portfela. Robot: `flowPortfelZakupy` (`ONLY_PORTFEL_ZAKUP=1`).
 Cofnięcie: `supabase/rollback/20261208120000_portfel_zaplac_zakup.sql`.
 
+**05.12.2026 – etap 3e – kupno karnetu z portfela / bezpłatnego przez bazę (migracja `20261208130000_karnet_kup_portfelem`):**
+funkcja `karnet_kup_portfelem(nazwa, cena, karnet, profil, kod)` (security definer), tylko swój profil. Strona liczy cenę
+i rabaty jak dotąd, a baza: bierze karnet z oferty (`karnety`), sprawdza, że cena nie jest niższa niż cena z oferty po
+rabatach, do których klubowicz ma prawo – urodziny (okno 5 dni od dnia urodzin, raz w roku), rabat stały albo jego
+ciągłość (zapisany rabat / poziom z cyklu, do 25%), jego próg ambasadora (jednorazowo, tylko karnet z progu), rabat
+z polecenia (próg polecającego, przed pierwszym płatnym karnetem) – albo po ważnym kodzie rabatowym; nie wyżej niż cena
+z oferty. Blokuje profil, pobiera całą kwotę z portfela (bez długu), dopisuje karnet do AKTUALNEJ listy z bazy (zużyte
+i przeterminowane odpadają, karnet na wejścia przejmuje wejścia poprzedniego), sama ustala wejścia, ważność (nie dłużej
+niż długość z oferty), cenę, „Wygasa”, opłacenie umowy i zdjęcie blokady za umowę; rabat ciągłości i cykl podnosi
+najwyżej o krok; rok rabatu urodzinowego i próg ambasadora zapisuje jako wykorzystane (także gdy bez nich cena byłaby
+za niska). Zapisuje historię (`zakup_karnetu`) i od razu użycie kodu rabatowego (licznik + limit na osobę – dotąd strona
+robiła to osobno i dało się to pominąć). Płatność przez AutoPay i przedłużenia/raty umowy – kroki 3e2 i 3e3.
+Strona: Karnety (zakup); gdy funkcji brak – po staremu. Robot: `flowKarnetKupPortfelem` (`ONLY_KARNET_KUP=1`).
+Cofnięcie: `supabase/rollback/20261208130000_karnet_kup_portfelem.sql`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

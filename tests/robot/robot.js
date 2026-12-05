@@ -3016,6 +3016,100 @@ async function flowPortfelZakupy(browser, shotsDir) {
   }
 }
 
+async function flowKarnetKupPortfelem(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",rabat,"cyklCiaglosci","Wygasa","Cena",urodziny_rabat_rok,"Urodziny","hasLostContinuity",has_lost_continuity';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const ustaw = async (kwota, bonus = 0) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota - bonus, Portfel: `${(kwota - bonus).toFixed(2)} PLN` }, tokA);
+    if (bonus > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: bonus, p_rodzaj: 'bonus', p_opis: 'robot' }, tokA);
+  };
+  const kup = (nazwa, cena, karnet, profil = {}, kodId = null) =>
+    rest('rpc/karnet_kup_portfelem', 'post', { p_nazwa: nazwa, p_cena: cena, p_karnet: karnet, p_profil: profil, p_kod_id: kodId }, tokK);
+  const start = new Date().toISOString();
+  const za14 = dzisWarszawa(14);
+  const staryKarnet = { id: 1790000000777, nazwa: '5 wejść', cena: '175.00 PLN', cykl: 1, waznyDo: dzisWarszawa(5), pozostaloWejsc: 3, poczatkoweWejsc: 5, isContract12M: false, rata: '1 / 1' };
+  let kod = null;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [staryKarnet], rabat: 0, cyklCiaglosci: 1, Urodziny: null, urodziny_rabat_rok: null, hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    const ostatniWpis = (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+
+    // 1. Zaniżona cena, za mało w portfelu, za długa ważność – baza odmawia, nic się nie zmienia
+    await ustaw(100);
+    const r1 = await kup('5 wejść', 1, { waznyDo: za14, cykl: 1 });
+    const r2 = await kup('5 wejść', 175, { waznyDo: za14, cykl: 1 });
+    await ustaw(500);
+    const r3 = await kup('5 wejść', 175, { waznyDo: dzisWarszawa(60), cykl: 1 });
+    const po1 = await stan();
+    record('klubowicz', 'zabezpieczenie', 'etap 3e: karnet z portfela – zaniżona cena, brak środków i za długa ważność odrzucone',
+      r1?.powod === 'nieprawidłowa cena' && r2?.powod === 'brak środków w portfelu' && r3?.powod === 'nieprawidłowa data ważności'
+        && Number(po1.portfel) === 500 && (po1.karnetyKlubowicza || []).length === 1,
+      { note: `${r1?.powod} / ${r2?.powod} / ${r3?.powod}, portfel ${po1.portfel}, karnetów ${(po1.karnetyKlubowicza || []).length}` });
+
+    // 2. Kod rabatowy (−50%, raz na osobę): baza zapisuje użycie razem z zakupem, drugi raz odmawia
+    [kod] = await rest('kody_rabatowe', 'post', { kod: `ROBOT3E${Date.now()}`, typ_znizki: 'procentowa', wartosc_znizki: 50, aktywny: true, limit_ogolny: 0, limit_na_osobe: 1, wszystkie_karnety: true, wszystkie_produkty: true, wykorzystano_ogolnie: 0 }, tokA) || [];
+    const r4 = kod ? await kup('1 wejście', 25, { waznyDo: dzisWarszawa(7), cykl: 1 }, {}, kod.id) : null;
+    const r5 = kod ? await kup('1 wejście', 25, { waznyDo: dzisWarszawa(7), cykl: 1 }, {}, kod.id) : null;
+    const uzycia = kod ? await rest(`kody_rabatowe_uzycia?select=transakcja_id&kod_id=eq.${kod.id}`, 'get', undefined, tokA) || [] : [];
+    const po2 = await stan();
+    record('klubowicz', 'zabezpieczenie', 'etap 3e: kod rabatowy przy zakupie z portfela – użycie zapisane przez bazę, drugi raz odmowa',
+      r4?.ok === true && r4?.kod_zapisany === true && r5?.powod === 'kod rabatowy jest nieważny' && uzycia.length === 1
+        && Number(uzycia[0]?.transakcja_id) === Number(r4?.transakcja_id) && Number(po2.portfel) === 475,
+      { note: `${r4?.ok}/${r4?.kod_zapisany}, drugi: ${r5?.powod}, użyć ${uzycia.length}, portfel ${po2.portfel}` });
+
+    // 3. Ekran: zakup „5 wejść” z portfela – przeniesienie 3 wejść, zapis przez bazę (nie telefon)
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [staryKarnet] }, tokA);
+    await ustaw(300);
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.getByRole('button', { name: /KUP NOWY KARNET/ }).first().click();
+    const wybor = page.locator('#buy-pass-form select').first();
+    await wybor.waitFor({ timeout: 15000 });
+    await wybor.selectOption('5 wejść');
+    await page.locator('#buy-pass-form input[type="checkbox"]').first().check({ timeout: 10000 });
+    await page.locator('#buy-pass-form').getByRole('button', { name: /OPŁAĆ ZE ŚRODKÓW PORTFELA/ }).click({ timeout: 10000 });
+    await page.getByRole('button', { name: /Rozumiem i kupuję/ }).click({ timeout: 15000 });
+    await page.getByText(/Aktywowano karnet ze środków portfela/).first().waitFor({ timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(2000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_karnet_z_portfela.png') }).catch(() => {});
+    const po3 = await stan();
+    const nowe = (po3.karnetyKlubowicza || []).filter(k => k.nazwa === '5 wejść' && k.id !== staryKarnet.id);
+    const [t3] = await rest(`transakcje?select=kwota,kwota_portfel,opis&klient_id=eq.${kid}&typ_operacji=eq.zakup_karnetu&created_at=gte.${encodeURIComponent(start)}&opis=like.${encodeURIComponent('Zakup z portfela: 5 wejść*')}`, 'get', undefined, tokA) || [];
+    const wpisy = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${ostatniWpis}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3e: kupno karnetu z portfela (ekran) przez bazę – przeniesienie wejść, portfel, historia',
+      nowe.length === 1 && Number(nowe[0].pozostaloWejsc) === 8 && Number(nowe[0].transferredEntries) === 3
+        && !(po3.karnetyKlubowicza || []).some(k => k.id === staryKarnet.id)
+        // poprzedni karnet 175 zł (cykl 1) daje 2% za ciągłość: 171,50 zł; rabat ciągłości rośnie do 4%
+        && Number(po3.portfel) === 128.5 && po3.Cena === '171.50 PLN' && Number(t3?.kwota) === -171.5 && Number(po3.rabat) === 4
+        && wpisy.length === 0,
+      { note: `nowy: ${nowe.length}/${nowe[0]?.pozostaloWejsc}/${nowe[0]?.transferredEntries}, portfel ${po3.portfel}, cena ${po3.Cena}, rabat ${po3.rabat}, historia ${t3?.kwota}, dziennik ${wpisy.length}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_karnet_z_portfela_blad.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3e: kupno karnetu z portfela', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    if (kod) {
+      await rest(`kody_rabatowe_uzycia?kod_id=eq.${kod.id}`, 'delete', undefined, tokA);
+      await rest(`kody_rabatowe?id=eq.${kod.id}`, 'delete', undefined, tokA);
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.zakup_karnetu&created_at=gte.${encodeURIComponent(start)}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+      await ustaw(Number(portfel) || 0, Number(portfel_bonus) || 0).catch(() => {});
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+  }
+}
+
 const dzisWarszawa = (plusDni = 0) => new Date(Date.now() + plusDni * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
 
 async function flowBuforUI(browser, shotsDir) {
@@ -3871,7 +3965,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3885,6 +3979,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
     if (process.env.ONLY_ZAPIS_WEJSCIE) await flowZapisWejscie(b, shotsDir);
     if (process.env.ONLY_PORTFEL_ZAKUP) await flowPortfelZakupy(b, shotsDir);
+    if (process.env.ONLY_KARNET_KUP) await flowKarnetKupPortfelem(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4030,6 +4125,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowDostepyDodatkowe(browser, shotsDir);
   await flowZapisWejscie(browser, shotsDir);
   await flowPortfelZakupy(browser, shotsDir);
+  await flowKarnetKupPortfelem(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
