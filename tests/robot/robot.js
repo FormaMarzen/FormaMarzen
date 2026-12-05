@@ -3465,6 +3465,9 @@ async function flowObecnosciNiesprawdzone(browser, shotsDir) {
       await page.screenshot({ path: path.join(shotsDir, 'admin_obecnosci_tabelka.png') }).catch(() => {});
       record('admin', 'czynność', 'obecności: admin widzi w tabelce zajęcia wszystkich trenerów (z nazwiskiem trenera), bez sprawdzonych',
         t2.includes(tytB) && t2.includes(innyTrener) && !t2.includes(tytA), { note: `B ${t2.includes(tytB)}, trener ${t2.includes(innyTrener)}, A ${t2.includes(tytA)}` });
+      const klienciTabela = await page.locator('input[placeholder^="Szukaj klienta po imieniu"]').count();
+      record('admin', 'czynność', 'strona główna admina bez tabeli KLIENCI (lista klientów w Raporty → Klienci)', klienciTabela === 0,
+        { note: `pole wyszukiwania klientów: ${klienciTabela}` });
     } finally {
       await ctxA.close();
     }

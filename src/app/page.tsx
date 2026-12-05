@@ -771,7 +771,6 @@ export default function DashboardPage() {
 
   // STANY DANYCH I WIDOKU
   const [adminViewTab, setAdminViewTab] = useState<'grafik' | 'operacje'>('grafik');
-  const [clientSearch, setClientSearch] = useState('');
   const [operationsSearchQuery, setOperationsSearchQuery] = useState('');
   const [operationsDateRange, setOperationsDateRange] = useState({
     from: `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-01`,
@@ -5662,21 +5661,6 @@ export default function DashboardPage() {
     showToast(`Oznaczono nieobecność dla ${clientToMarkAbsent.firstName} ${clientToMarkAbsent.lastName}.`);
   };
 
-  const filteredClients = klienciList.filter(client => {
-    const fullName = `${client.firstName || ''} ${client.lastName || ''}`.toLowerCase();
-    const email = (client.email || '').toLowerCase();
-    const query = clientSearch.toLowerCase();
-    return fullName.includes(query) || email.includes(query);
-  }).sort((a, b) => {
-    const getEarliestExpirationDate = (client: any) => {
-      let karnety = client.karnetyKlubowicza || [];
-      if (karnety.length === 0) return '9999-12-31';
-      let earliest = '9999-12-31';
-      for (const k of karnety) { if (k.waznyDo && k.waznyDo < earliest) { earliest = k.waznyDo; } }
-      return earliest;
-    };
-    return getEarliestExpirationDate(a).localeCompare(getEarliestExpirationDate(b));
-  });
 
   const today = new Date();
   const currentMonday = getMonday(selectedWeekDate);
@@ -7102,159 +7086,7 @@ export default function DashboardPage() {
         </section>
       )}
 
-      {/* SEKCJA DLA ADMINA: KLIENCI */}
-      {appRole === 'admin' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-4">
-          <section className="lg:col-span-12 space-y-3">
-            <div className="flex items-center justify-between">
-              <Link
-                href="/raporty/klienci"
-                className="text-base font-bold uppercase tracking-wider text-sky-900 hover:text-sky-700 flex items-center gap-2 transition-colors cursor-pointer group"
-              >
-                KLIENCI ({klienciList.length}) <span className="text-xs group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform">↗</span>
-              </Link>
-            </div>
-            <div className="bg-white border border-sky-200 rounded-2xl p-5 space-y-4 shadow-sm">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Szukaj klienta po imieniu, nazwisku lub e-mail..."
-                  value={clientSearch}
-                  onChange={(e) => setClientSearch(e.target.value)}
-                  className="flex-1 bg-sky-50 border border-sky-200 rounded-xl px-4 py-2.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-sky-500 transition-colors"
-                />
-              </div>
-              <div className="space-y-3 max-h-[450px] overflow-y-auto pr-1">
-                {filteredClients.length === 0 ? (
-                  <div className="text-center py-10 text-slate-400 text-xs font-medium">
-                    Brak klientów pasujących do wyszukiwania.
-                  </div>
-                ) : (
-                  filteredClients.map((client) => {
-                    const maKarnet = client.karnetyKlubowicza && client.karnetyKlubowicza.length > 0;
-                    const nazwaKarnetu = maKarnet ? client.karnetyKlubowicza.map((k: any) => k.nazwa).join(', ') : (client.pass || 'Brak karnetu');
-                    const aktywnyKarnetZawieszony = (client.karnetyKlubowicza || []).find((k: any) => isPassCurrentlySuspended(k, todayStr));
-                    const aktywnaBlokada = (client.karnetyKlubowicza || []).find((k: any) => k.blokadaDo && k.blokadaDo >= todayStr) || (client.blokadaDo && client.blokadaDo >= todayStr);
-                    let ostatecznaData = 'Brak';
-                    let badgeColorClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
-                    let firstPass = null;
-
-                    if (maKarnet) {
-                      firstPass = client.karnetyKlubowicza[0];
-                      const earliestPass = client.karnetyKlubowicza.reduce((earliest: any, k: any) => {
-                        if (!earliest) return k;
-                        return (k.waznyDo < earliest.waznyDo) ? k : earliest;
-                      }, null);
-                      if (earliestPass) {
-                        ostatecznaData = earliestPass.waznyDo;
-                        let isPending = earliestPass.statusTekst?.includes('Oczekujący');
-                        let isExpiring = false;
-                        if (!isPending) {
-                          const todayDate = new Date();
-                          todayDate.setHours(0, 0, 0, 0);
-                          const expDate = new Date(earliestPass.waznyDo);
-                          expDate.setHours(0, 0, 0, 0);
-                          const diffDays = Math.ceil((expDate.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24));
-                          if (diffDays <= 5) isExpiring = true;
-                          if (isQuantityPass(earliestPass) && earliestPass.pozostaloWejsc !== null && earliestPass.pozostaloWejsc !== undefined) {
-                            if (earliestPass.pozostaloWejsc <= 2) isExpiring = true;
-                          }
-                        }
-                        if (isPending) {
-                          badgeColorClass = 'bg-amber-100 text-amber-800 border-amber-200';
-                        } else if (isExpiring) {
-                          badgeColorClass = 'bg-rose-100 text-rose-800 border-rose-200';
-                        }
-                      }
-                    }
-                    return (
-                      <div
-                        key={client.id}
-                        className="bg-sky-50/50 border border-sky-100 rounded-xl p-4 space-y-3 hover:border-sky-300 transition-all shadow-sm"
-                      >
-                        <div className="flex justify-between items-start">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 bg-sky-100 border-2 border-amber-500 rounded-full overflow-hidden flex items-center justify-center font-bold text-sky-900 text-xs shrink-0 shadow-sm">
-                              {client.avatarUrl ? (
-                                <img src={client.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
-                              ) : (
-                                '👤'
-                              )}
-                            </div>
-                            <div>
-                              <h4 className="font-bold text-slate-900 text-xs">{client.firstName} {client.lastName}</h4>
-                              <span className="text-[10px] text-slate-500 block mt-0.5">📞 {client.phone || 'Brak telefonu'}</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-slate-400 text-xs">
-                            <button onClick={() => setTableActionClient(client)} className="hover:text-slate-700 cursor-pointer p-1.5 bg-white border border-slate-200 rounded-md shadow-sm" title="Zarządzaj klubowiczem">✏️</button>
-                          </div>
-                        </div>
-                        <div className="text-[11px] font-bold text-sky-900 pl-1 flex flex-col gap-1 items-start">
-                          <div className="flex flex-wrap gap-2 items-center">
-                            <span>Karnet: {nazwaKarnetu}</span>
-                            {maKarnet && (
-                              <span className={`px-2 py-0.5 rounded-md border text-[9px] uppercase tracking-wider ${badgeColorClass}`}>
-                                Wygasa: {ostatecznaData}
-                              </span>
-                            )}
-                            {maKarnet && firstPass && isContractPass(firstPass) && (
-                              <>
-                                <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-amber-200 flex items-center gap-1">
-                                  <span>💳 Rata:</span>
-                                  <span className="text-amber-950 font-bold">{firstPass.rata || '1 / 12'}</span>
-                                </span>
-                                <span className="bg-sky-100 text-sky-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-sky-200 flex items-center gap-1">
-                                  <span>❄️ Zawieszenie:</span>
-                                  <span className="text-sky-950 font-bold">{firstPass.contractSuspensionDaysLeft !== undefined ? firstPass.contractSuspensionDaysLeft : 30} / 30 dni</span>
-                                </span>
-                              </>
-                            )}
-                            {maKarnet && firstPass && isQuantityPass(firstPass) && firstPass.pozostaloWejsc !== null && firstPass.pozostaloWejsc !== undefined && (
-                              <span className="bg-sky-100 text-sky-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-sky-200 flex items-center gap-1">
-                                <span>🎟️ Wejścia:</span> 
-                                <span className="text-amber-700">{firstPass.pozostaloWejsc}</span> / <span>{firstPass.poczatkoweWejsc || firstPass.pozostaloWejsc}</span>
-                                {firstPass.transferredEntries > 0 && (
-                                  <span className="text-emerald-700 text-[9px] font-extrabold">(+{firstPass.transferredEntries})</span>
-                                )}
-                              </span>
-                            )}
-                          </div>
-                          {aktywnyKarnetZawieszony && (
-                            <span className="bg-amber-100 text-amber-900 text-[9px] uppercase tracking-wider font-black px-2 py-1 rounded border border-amber-200 block">
-                              ⏸️ ZAWIESZONE: OD {aktywnyKarnetZawieszony.zawieszonyOd} {aktywnyKarnetZawieszony.zawieszonyDo ? `DO ${aktywnyKarnetZawieszony.zawieszonyDo}` : ''}
-                            </span>
-                          )}
-                          {aktywnaBlokada && (
-                            <span className="bg-rose-100 text-rose-800 text-[9px] uppercase tracking-wider font-black px-2 py-1 rounded border border-rose-200 block">
-                              ⚠️ ZABLOKOWANE: DO {client.blokadaDo || (client.karnetyKlubowicza && client.karnetyKlubowicza[0]?.blokadaDo)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {aktywnaBlokada ? (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-rose-100 text-rose-800 border border-rose-200 uppercase">
-                              ZABLOKOWANE
-                            </span>
-                          ) : aktywnyKarnetZawieszony ? (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-amber-100 text-amber-900 border border-amber-300 uppercase">
-                              ZAWIESZONY
-                            </span>
-                          ) : (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase">
-                              {client.status || 'AKTYWNY'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          </section>
-        </div>
-      )}
+      {/* Tabela KLIENCI usunięta ze strony głównej (05.12.2026, decyzja właściciela) – lista klientów jest w Raporty → Klienci. */}
 
       {/* MODAL: KUP KARNET */}
       {isBuyPassModalOpen && (() => {
