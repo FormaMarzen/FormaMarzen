@@ -366,6 +366,19 @@ przeglądarki: koniec karnetu, bufor i ciągłość liczy serwer (`karnety_bufor
 Strony tylko wyświetlają stan. Zostaje zapis `last_seen`. Raporty → Klienci (admin) zapisuje jak dotąd – do przeniesienia
 w etapie 3. Robot: `flowBezZapisuKarnetuZPrzegladarki` (`ONLY_BEZ_ZAPISU_KARNETU=1`). Cofnięcie: wycofanie PR.
 
+**Obecności – tabelka „Nie sprawdzono obecności” (05.12.2026, migracja `20261211090000_obecnosci_niesprawdzone`):** funkcja
+`obecnosci_niesprawdzone(p_dni default 14)` (tylko odczyt, `security definer`) zwraca zajęcia z ostatnich 14 dni, które już się
+skończyły, nie są odwołane ani usunięte i mają na liście głównej (`status = 'zapisany'`) choć jedną osobę bez „obecny”/„nieobecny”.
+Admin – wszystkie zajęcia; trener – tylko te, które prowadzi (prowadzący z nadpisania, inaczej z grafiku / zajęć jednorazowych,
+porównanie z `trenerzy.imie_nazwisko` dla jego e-maila, bez względu na wielkość liter i spacje); klubowicz i gość – odmowa (42501).
+Strona główna pokazuje tabelkę na górze (admin i trener), kliknięcie otwiera okno zajęć, lista odświeża się po zmianie zapisów.
+Robot: `flowObecnosciNiesprawdzone` (`ONLY_OBECNOSCI=1`). Cofnięcie: `supabase/rollback/20261211090000_obecnosci_niesprawdzone.sql`
++ wycofanie PR (bez funkcji w bazie tabelka się po prostu nie pokazuje).
+Przy okazji (decyzja właściciela): tabela KLIENCI na dole strony głównej admina usunięta – lista klientów jest w Raporty → Klienci. Zamiast niej
+małe podsumowanie: osoby w aplikacji, aktywne karnety (zaczęte i niewygasłe, z umowami 12M; w tym zawieszone) i ich wartość na
+miesiąc (karnet kilkumiesięczny – cena podzielona przez liczbę miesięcy, umowa 12M – jedna rata). Liczone z danych już
+wczytanych przez stronę, bez zmian w bazie.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

@@ -771,7 +771,6 @@ export default function DashboardPage() {
 
   // STANY DANYCH I WIDOKU
   const [adminViewTab, setAdminViewTab] = useState<'grafik' | 'operacje'>('grafik');
-  const [clientSearch, setClientSearch] = useState('');
   const [operationsSearchQuery, setOperationsSearchQuery] = useState('');
   const [operationsDateRange, setOperationsDateRange] = useState({
     from: `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-01`,
@@ -794,7 +793,6 @@ export default function DashboardPage() {
   const [currentTrenerProfile, setCurrentTrenerProfile] = useState<any>(null);
   const [ogloszeniaList, setOgloszeniaList] = useState<any[]>([]);
   
-  const [tableActionClient, setTableActionClient] = useState<any | null>(null);
   const [profileClient, setProfileClient] = useState<any | null>(null);
   
   const [isExtendPassModalOpen, setIsExtendPassModalOpen] = useState(false);
@@ -882,6 +880,8 @@ export default function DashboardPage() {
 
   const [showAllMyClasses, setShowAllMyClasses] = useState(false);
   const [selectedWeekDate, setSelectedWeekDate] = useState<Date>(new Date());
+  // Obecności: zajęcia z ostatnich 14 dni z niesprawdzoną obecnością (admin – wszystkie, trener – swoje; liczy baza)
+  const [niesprawdzoneObecnosci, setNiesprawdzoneObecnosci] = useState<any[]>([]);
 
   const [bookingRules, setBookingRules] = useState<any>({
     cancel_deadline_minutes: 90,
@@ -1886,6 +1886,46 @@ export default function DashboardPage() {
       return { percent: continuityInfo.percent, label: `(-${continuityInfo.percent}% ciągłość)`, type: 'system' };
     }
     return { percent: 0, label: '', type: 'none' };
+  };
+
+  // Lista zajęć z niesprawdzoną obecnością – odświeżana po każdej zmianie zapisów (także po zaznaczeniu obecności).
+  // Gdy funkcji w bazie jeszcze nie ma albo baza odmówi, tabelka się nie pokazuje.
+  useEffect(() => {
+    if (appRole !== 'admin' && appRole !== 'trener') return; // klubowicz: tabelka i tak się nie pokazuje
+    const t = setTimeout(async () => {
+      const { data, error } = await supabase.rpc('obecnosci_niesprawdzone', { p_dni: 14 });
+      setNiesprawdzoneObecnosci(!error && Array.isArray(data) ? data : []);
+    }, 800);
+    return () => clearTimeout(t);
+  }, [appRole, zapisyNaZajecia]);
+
+  // Kliknięcie w zajęcia w tabelce: przejście do tygodnia tych zajęć i otwarcie okna z listą obecności
+  const otworzZajeciaDoObecnosci = (z: any) => {
+    const [y, m, d] = String(z.data || '').split('-').map(Number);
+    if (!y || !m || !d) return;
+    const displayDate = `${String(d).padStart(2, '0')}/${String(m).padStart(2, '0')}`;
+    const isoDate = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const zid = String(z.zajecia_id || '');
+    const baza = zid.startsWith('j_')
+      ? jednorazoweZajecia.find((i: any) => String(i.id) === zid)
+      : zapisaneZajecia.find((i: any) => String(i.id) === zid);
+    if (!baza) {
+      showToast('Nie znaleziono tych zajęć w grafiku. Odśwież stronę.', 'warning');
+      return;
+    }
+    const nadpisanie = nadpisaneZajeciaDni[`${zid}_${displayDate}`];
+    const item = nadpisanie ? { ...baza, ...nadpisanie } : baza;
+    setSelectedWeekDate(new Date(y, m - 1, d, 12));
+    if (appRole === 'admin') setAdminViewTab('grafik');
+    setSelectedClass({
+      ...item,
+      displayDate,
+      isoDate,
+      durationText: calculateDuration(item.start, item.end),
+      programmedWorkout: getProgrammedWorkout(item, isoDate, displayDate)
+    });
+    setIsSearchingClient(false);
+    setSearchClientQuery('');
   };
 
   const shiftWeek = (direction: number) => {
@@ -3650,23 +3690,6 @@ export default function DashboardPage() {
       setIsBuyPassModalOpen(false);
     }
   };
-    const handleDeleteClient = async (id: number) => {
-    if (confirm("Czy na pewno chcesz całkowicie usunąć to konto?")) {
-      await supabase.from('klienci').delete().eq('id', id);
-      setTableActionClient(null);
-      if (profileClient && profileClient.id === id) setProfileClient(null);
-      loadData();
-      showToast("Konto zostało usunięte.");
-    }
-  };
-
-  const handleDeactivateClient = () => {
-    if (confirm("Czy na pewno chcesz dezaktywować tego użytkownika?")) {
-      showToast("Konto zostało dezaktywowane.", 'info');
-      setTableActionClient(null);
-    }
-  };
-
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !profileClient) return;
@@ -5620,21 +5643,6 @@ export default function DashboardPage() {
     showToast(`Oznaczono nieobecność dla ${clientToMarkAbsent.firstName} ${clientToMarkAbsent.lastName}.`);
   };
 
-  const filteredClients = klienciList.filter(client => {
-    const fullName = `${client.firstName || ''} ${client.lastName || ''}`.toLowerCase();
-    const email = (client.email || '').toLowerCase();
-    const query = clientSearch.toLowerCase();
-    return fullName.includes(query) || email.includes(query);
-  }).sort((a, b) => {
-    const getEarliestExpirationDate = (client: any) => {
-      let karnety = client.karnetyKlubowicza || [];
-      if (karnety.length === 0) return '9999-12-31';
-      let earliest = '9999-12-31';
-      for (const k of karnety) { if (k.waznyDo && k.waznyDo < earliest) { earliest = k.waznyDo; } }
-      return earliest;
-    };
-    return getEarliestExpirationDate(a).localeCompare(getEarliestExpirationDate(b));
-  });
 
   const today = new Date();
   const currentMonday = getMonday(selectedWeekDate);
@@ -5816,6 +5824,51 @@ export default function DashboardPage() {
           </span>
           <p className="text-xs font-bold tracking-wide text-white">{toastMessage.text}</p>
         </div>
+      )}
+
+      {/* OBECNOŚCI: ZAJĘCIA Z NIESPRAWDZONĄ OBECNOŚCIĄ (ADMIN – WSZYSTKIE, TRENER – SWOJE; OSTATNIE 14 DNI) */}
+      {(appRole === 'admin' || appRole === 'trener') && niesprawdzoneObecnosci.length > 0 && (
+        <section data-testid="obecnosci-niesprawdzone" className="bg-amber-50 border border-amber-300 rounded-2xl p-4 sm:p-5 shadow-sm space-y-3 animate-in fade-in">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-full bg-amber-100 border border-amber-300 flex items-center justify-center text-xl shrink-0">📋</div>
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-amber-950 uppercase tracking-wide">
+                Nie sprawdzono obecności ({niesprawdzoneObecnosci.length})
+              </h2>
+              <p className="text-[11px] sm:text-xs text-amber-900/80 font-medium">
+                Ostatnie 14 dni. Kliknij zajęcia i oznacz każdą osobę jako obecną lub nieobecną – wtedy zajęcia znikną z listy.
+              </p>
+            </div>
+          </div>
+          <div className="bg-white border border-amber-200 rounded-xl divide-y divide-amber-100 overflow-hidden">
+            {niesprawdzoneObecnosci.map((z: any) => {
+              const [zy, zm, zd] = String(z.data || '').split('-').map(Number);
+              const dzien = zy ? ['nd', 'pon', 'wt', 'śr', 'czw', 'pt', 'sob'][new Date(zy, zm - 1, zd).getDay()] : '';
+              return (
+                <button
+                  key={`${z.zajecia_id}_${z.data}`}
+                  type="button"
+                  data-testid="obecnosci-wiersz"
+                  onClick={() => otworzZajeciaDoObecnosci(z)}
+                  className="w-full text-left px-3 sm:px-4 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 hover:bg-amber-50 transition-colors cursor-pointer"
+                >
+                  <span className="text-xs font-black text-slate-900 w-24 shrink-0">
+                    {zd ? `${String(zd).padStart(2, '0')}.${String(zm).padStart(2, '0')} (${dzien})` : z.data}
+                  </span>
+                  <span className="text-xs font-bold text-slate-700 w-24 shrink-0">{z.start}{z.koniec ? `–${z.koniec}` : ''}</span>
+                  <span className="text-xs font-bold text-slate-900 flex-1 min-w-[8rem] truncate">{z.tytul}</span>
+                  {appRole === 'admin' && (
+                    <span className="text-[11px] font-semibold text-slate-500 w-36 truncate">{z.trener}</span>
+                  )}
+                  <span className="text-[11px] font-black text-amber-800 bg-amber-100 border border-amber-200 rounded-md px-2 py-0.5 shrink-0">
+                    oznaczono {z.oznaczonych}/{z.zapisanych}
+                  </span>
+                  <span className="text-[11px] font-black text-sky-700 shrink-0">Sprawdź →</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {/* ZAWODY ZAWODNIKA HYROX (odliczanie do najbliższych; tylko zawodnik z dostępem HYROX) */}
@@ -7015,159 +7068,58 @@ export default function DashboardPage() {
         </section>
       )}
 
-      {/* SEKCJA DLA ADMINA: KLIENCI */}
-      {appRole === 'admin' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start pt-4">
-          <section className="lg:col-span-12 space-y-3">
-            <div className="flex items-center justify-between">
-              <Link
-                href="/raporty/klienci"
-                className="text-base font-bold uppercase tracking-wider text-sky-900 hover:text-sky-700 flex items-center gap-2 transition-colors cursor-pointer group"
-              >
-                KLIENCI ({klienciList.length}) <span className="text-xs group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform">↗</span>
-              </Link>
-            </div>
-            <div className="bg-white border border-sky-200 rounded-2xl p-5 space-y-4 shadow-sm">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Szukaj klienta po imieniu, nazwisku lub e-mail..."
-                  value={clientSearch}
-                  onChange={(e) => setClientSearch(e.target.value)}
-                  className="flex-1 bg-sky-50 border border-sky-200 rounded-xl px-4 py-2.5 text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-sky-500 transition-colors"
-                />
+      {/* Tabela KLIENCI usunięta ze strony głównej (05.12.2026, decyzja właściciela) – lista klientów jest w Raporty → Klienci.
+          Zamiast niej małe podsumowanie: liczba osób, aktywne karnety (zaczęte i niewygasłe, z umowami 12M; w tym zawieszone)
+          i ich wartość na miesiąc (decyzja właściciela 05.12.2026): cena karnetu z profilu, karnet kilkumiesięczny – cena
+          podzielona przez liczbę miesięcy, umowa 12M – jedna rata (tak jest zapisana jej cena). */}
+      {appRole === 'admin' && (() => {
+        const osoby = klienciList.filter((c: any) => ![5000, 999999999].includes(Number(c.id)));
+        let aktywne = 0;
+        let zawieszone = 0;
+        let wartoscMiesiac = 0;
+        const miesiaceKarnetu = (k: any): number => {
+          if (isContractPass(k)) return 1;
+          const opis = `${k.nazwa || ''} ${k.dlugosc || ''}`.toLowerCase();
+          if (/\b1\s*rok\b|12\s*miesi/.test(opis)) return 12;
+          const m = opis.match(/(\d+)\s*miesi/);
+          return m ? Math.max(1, Number(m[1])) : 1;
+        };
+        for (const c of osoby) {
+          for (const k of (Array.isArray(c.karnetyKlubowicza) ? c.karnetyKlubowicza : [])) {
+            const start = getPassStartDate(k);
+            if (start && start > todayStr) continue;
+            if (!isContractPass(k) && k.waznyDo && k.waznyDo < todayStr) continue;
+            aktywne++;
+            if (isPassCurrentlySuspended(k, todayStr)) zawieszone++;
+            const cena = parseFloat(String(k.cena ?? '0').replace(',', '.').replace(/[^0-9.]/g, '')) || 0;
+            wartoscMiesiac += cena / miesiaceKarnetu(k);
+          }
+        }
+        return (
+          <section data-testid="admin-podsumowanie" className="pt-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Osoby w aplikacji</div>
+                <div data-testid="podsumowanie-osoby" className="text-2xl font-black text-sky-950 mt-1">{osoby.length}</div>
               </div>
-              <div className="space-y-3 max-h-[450px] overflow-y-auto pr-1">
-                {filteredClients.length === 0 ? (
-                  <div className="text-center py-10 text-slate-400 text-xs font-medium">
-                    Brak klientów pasujących do wyszukiwania.
-                  </div>
-                ) : (
-                  filteredClients.map((client) => {
-                    const maKarnet = client.karnetyKlubowicza && client.karnetyKlubowicza.length > 0;
-                    const nazwaKarnetu = maKarnet ? client.karnetyKlubowicza.map((k: any) => k.nazwa).join(', ') : (client.pass || 'Brak karnetu');
-                    const aktywnyKarnetZawieszony = (client.karnetyKlubowicza || []).find((k: any) => isPassCurrentlySuspended(k, todayStr));
-                    const aktywnaBlokada = (client.karnetyKlubowicza || []).find((k: any) => k.blokadaDo && k.blokadaDo >= todayStr) || (client.blokadaDo && client.blokadaDo >= todayStr);
-                    let ostatecznaData = 'Brak';
-                    let badgeColorClass = 'bg-emerald-100 text-emerald-800 border-emerald-200';
-                    let firstPass = null;
-
-                    if (maKarnet) {
-                      firstPass = client.karnetyKlubowicza[0];
-                      const earliestPass = client.karnetyKlubowicza.reduce((earliest: any, k: any) => {
-                        if (!earliest) return k;
-                        return (k.waznyDo < earliest.waznyDo) ? k : earliest;
-                      }, null);
-                      if (earliestPass) {
-                        ostatecznaData = earliestPass.waznyDo;
-                        let isPending = earliestPass.statusTekst?.includes('Oczekujący');
-                        let isExpiring = false;
-                        if (!isPending) {
-                          const todayDate = new Date();
-                          todayDate.setHours(0, 0, 0, 0);
-                          const expDate = new Date(earliestPass.waznyDo);
-                          expDate.setHours(0, 0, 0, 0);
-                          const diffDays = Math.ceil((expDate.getTime() - todayDate.getTime()) / (1000 * 60 * 60 * 24));
-                          if (diffDays <= 5) isExpiring = true;
-                          if (isQuantityPass(earliestPass) && earliestPass.pozostaloWejsc !== null && earliestPass.pozostaloWejsc !== undefined) {
-                            if (earliestPass.pozostaloWejsc <= 2) isExpiring = true;
-                          }
-                        }
-                        if (isPending) {
-                          badgeColorClass = 'bg-amber-100 text-amber-800 border-amber-200';
-                        } else if (isExpiring) {
-                          badgeColorClass = 'bg-rose-100 text-rose-800 border-rose-200';
-                        }
-                      }
-                    }
-                    return (
-                      <div
-                        key={client.id}
-                        className="bg-sky-50/50 border border-sky-100 rounded-xl p-4 space-y-3 hover:border-sky-300 transition-all shadow-sm"
-                      >
-                        <div className="flex justify-between items-start">
-                          <div className="flex items-center gap-3">
-                            <div className="w-10 h-10 bg-sky-100 border-2 border-amber-500 rounded-full overflow-hidden flex items-center justify-center font-bold text-sky-900 text-xs shrink-0 shadow-sm">
-                              {client.avatarUrl ? (
-                                <img src={client.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
-                              ) : (
-                                '👤'
-                              )}
-                            </div>
-                            <div>
-                              <h4 className="font-bold text-slate-900 text-xs">{client.firstName} {client.lastName}</h4>
-                              <span className="text-[10px] text-slate-500 block mt-0.5">📞 {client.phone || 'Brak telefonu'}</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-slate-400 text-xs">
-                            <button onClick={() => setTableActionClient(client)} className="hover:text-slate-700 cursor-pointer p-1.5 bg-white border border-slate-200 rounded-md shadow-sm" title="Zarządzaj klubowiczem">✏️</button>
-                          </div>
-                        </div>
-                        <div className="text-[11px] font-bold text-sky-900 pl-1 flex flex-col gap-1 items-start">
-                          <div className="flex flex-wrap gap-2 items-center">
-                            <span>Karnet: {nazwaKarnetu}</span>
-                            {maKarnet && (
-                              <span className={`px-2 py-0.5 rounded-md border text-[9px] uppercase tracking-wider ${badgeColorClass}`}>
-                                Wygasa: {ostatecznaData}
-                              </span>
-                            )}
-                            {maKarnet && firstPass && isContractPass(firstPass) && (
-                              <>
-                                <span className="bg-amber-100 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-amber-200 flex items-center gap-1">
-                                  <span>💳 Rata:</span>
-                                  <span className="text-amber-950 font-bold">{firstPass.rata || '1 / 12'}</span>
-                                </span>
-                                <span className="bg-sky-100 text-sky-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-sky-200 flex items-center gap-1">
-                                  <span>❄️ Zawieszenie:</span>
-                                  <span className="text-sky-950 font-bold">{firstPass.contractSuspensionDaysLeft !== undefined ? firstPass.contractSuspensionDaysLeft : 30} / 30 dni</span>
-                                </span>
-                              </>
-                            )}
-                            {maKarnet && firstPass && isQuantityPass(firstPass) && firstPass.pozostaloWejsc !== null && firstPass.pozostaloWejsc !== undefined && (
-                              <span className="bg-sky-100 text-sky-900 text-[10px] font-black px-2 py-0.5 rounded-md border border-sky-200 flex items-center gap-1">
-                                <span>🎟️ Wejścia:</span> 
-                                <span className="text-amber-700">{firstPass.pozostaloWejsc}</span> / <span>{firstPass.poczatkoweWejsc || firstPass.pozostaloWejsc}</span>
-                                {firstPass.transferredEntries > 0 && (
-                                  <span className="text-emerald-700 text-[9px] font-extrabold">(+{firstPass.transferredEntries})</span>
-                                )}
-                              </span>
-                            )}
-                          </div>
-                          {aktywnyKarnetZawieszony && (
-                            <span className="bg-amber-100 text-amber-900 text-[9px] uppercase tracking-wider font-black px-2 py-1 rounded border border-amber-200 block">
-                              ⏸️ ZAWIESZONE: OD {aktywnyKarnetZawieszony.zawieszonyOd} {aktywnyKarnetZawieszony.zawieszonyDo ? `DO ${aktywnyKarnetZawieszony.zawieszonyDo}` : ''}
-                            </span>
-                          )}
-                          {aktywnaBlokada && (
-                            <span className="bg-rose-100 text-rose-800 text-[9px] uppercase tracking-wider font-black px-2 py-1 rounded border border-rose-200 block">
-                              ⚠️ ZABLOKOWANE: DO {client.blokadaDo || (client.karnetyKlubowicza && client.karnetyKlubowicza[0]?.blokadaDo)}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          {aktywnaBlokada ? (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-rose-100 text-rose-800 border border-rose-200 uppercase">
-                              ZABLOKOWANE
-                            </span>
-                          ) : aktywnyKarnetZawieszony ? (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-amber-100 text-amber-900 border border-amber-300 uppercase">
-                              ZAWIESZONY
-                            </span>
-                          ) : (
-                            <span className="px-2.5 py-1 rounded-md text-[10px] font-black tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-200 uppercase">
-                              {client.status || 'AKTYWNY'}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })
-                )}
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Aktywne karnety</div>
+                <div data-testid="podsumowanie-karnety" className="text-2xl font-black text-sky-950 mt-1">
+                  {aktywne}
+                  {zawieszone > 0 && <span className="text-xs font-bold text-amber-700 ml-2">(w tym {zawieszone} zawieszone)</span>}
+                </div>
+              </div>
+              <div className="bg-white border border-sky-200 rounded-2xl p-4 shadow-sm">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Wartość aktywnych karnetów / miesiąc</div>
+                <div data-testid="podsumowanie-suma" className="text-2xl font-black text-sky-950 mt-1">
+                  {wartoscMiesiac.toLocaleString('pl-PL', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} zł
+                </div>
+                <div className="text-[10px] text-slate-400 font-medium mt-0.5">karnet kilkumiesięczny – część na 1 miesiąc, umowa 12M – 1 rata</div>
               </div>
             </div>
           </section>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL: KUP KARNET */}
       {isBuyPassModalOpen && (() => {
@@ -8027,105 +7979,6 @@ export default function DashboardPage() {
                   className="bg-blue-600 hover:bg-blue-700 text-white font-black px-6 py-2.5 rounded-xl uppercase tracking-wider shadow-sm transition-colors cursor-pointer"
                 >
                   Zapisz zmianę
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: AKCJE KLUBOWICZA W TABELI */}
-      {tableActionClient && (
-        <div className="fixed inset-0 bg-slate-950/60 z-[60] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl space-y-6 border border-sky-200 relative">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center font-bold text-slate-600 text-base">
-                  👤
-                </div>
-                <div className="text-xs space-y-0.5">
-                  <div className="font-black text-slate-900 text-sm whitespace-nowrap">{tableActionClient.firstName} {tableActionClient.lastName}</div>
-                  <div className="font-mono text-slate-600 flex items-center gap-1.5"><span>📞</span> {tableActionClient.phone || 'Nie podano'}</div>
-                  <div className="text-slate-500 flex items-center gap-1.5 whitespace-nowrap"><span>✉️</span> {tableActionClient.email || 'Nie podano'}</div>
-                </div>
-              </div>
-              <button onClick={() => setTableActionClient(null)} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold text-slate-700 cursor-pointer">✕</button>
-            </div>
-            <div className="space-y-2">
-              <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Klubowicz</div>
-              <div className="grid grid-cols-2 gap-2 text-xs font-bold text-slate-700 text-center">
-                <button onClick={() => { openProfile(tableActionClient); setTableActionClient(null); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">✏️</span> Edytuj
-                </button>
-                <button onClick={() => { showToast("Wysłano link do resetu hasła.", 'info'); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🔑</span> Resetuj hasło
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{tableActionClient.karnetyKlubowicza && tableActionClient.karnetyKlubowicza.length > 0 ? tableActionClient.karnetyKlubowicza.map((k:any)=>k.nazwa).join(', ') : 'Brak karnetu'}</div>
-                <div className="bg-slate-100 px-3 py-1 rounded-xl text-slate-700 font-semibold whitespace-nowrap">
-                  <div>Ważny do: {tableActionClient.karnetyKlubowicza && tableActionClient.karnetyKlubowicza.length > 0 ? tableActionClient.karnetyKlubowicza[0].waznyDo : '-'}</div>
-                  <div className="text-[10px] text-slate-500">Cena: {tableActionClient.price || '0.00 PLN'}</div>
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-700 text-center">
-                <button onClick={() => { 
-                  openProfile(tableActionClient); 
-                  if (jestUmowa(tableActionClient.karnetyKlubowicza?.[0])) {
-                    otworzOplateRaty(tableActionClient, tableActionClient.karnetyKlubowicza[0]);
-                  } else if(tableActionClient.karnetyKlubowicza?.length > 0) {
-                    const pass = tableActionClient.karnetyKlubowicza[0];
-                    setExtendPassTarget(pass);
-                    setExtendSelectedNewPassName(pass.nazwa);
-                    const defK = dostepneKarnety.find(k => k.nazwa === pass.nazwa);
-                    const isContract = isContractPass(pass) || isContractPass(defK);
-                    if (isContract) {
-                      setExtendNewDate(getContractEndOfMonthDate(pass.waznyDo));
-                    } else {
-                      const curDate = (pass.waznyDo ? new Date(pass.waznyDo) : new Date());
-                      curDate.setMonth(curDate.getMonth() + 1);
-                      setExtendNewDate(curDate.toISOString().split('T')[0]);
-                    }
-                    setIsExtendPassModalOpen(true); 
-                  } else {
-                    setIsExtendPassModalOpen(true); 
-                  }
-                  setTableActionClient(null); 
-                }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  {jestUmowa(tableActionClient.karnetyKlubowicza?.[0])
-                    ? <><span className="text-base">💳</span> Opłać ratę</>
-                    : <><span className="text-base">🕒</span> Przedłuż karnet</>}
-                </button>
-                <button onClick={() => { 
-                  openProfile(tableActionClient); 
-                  if(tableActionClient.karnetyKlubowicza?.length > 0) {
-                    setSuspendPassTarget(tableActionClient.karnetyKlubowicza[0]);
-                    setSuspendStartDate(tableActionClient.karnetyKlubowicza[0].zawieszonyOd || todayStr);
-                    setSuspendEndDate(tableActionClient.karnetyKlubowicza[0].zawieszonyDo || todayStr);
-                    setBlockPassStartDate(tableActionClient.karnetyKlubowicza[0].blokadaOd || todayStr);
-                    setBlockPassEndDate(tableActionClient.karnetyKlubowicza[0].blokadaDo || todayStr);
-                    setBlockMode('days');
-                  }
-                  setIsSuspendModalOpen(true); 
-                  setTableActionClient(null); 
-                }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">⏸️</span> Status karnetu
-                </button>
-                <button onClick={() => { openProfile(tableActionClient); setIsSuspendHistoryModalOpen(true); setTableActionClient(null); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">📜</span> Historia zawieszeń
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <div className="text-[10px] font-black text-rose-500 uppercase tracking-wider flex items-center gap-1"><span>⚠️</span> DANGER ZONE</div>
-              <div className="grid grid-cols-2 gap-2 text-xs font-bold text-rose-800 text-center">
-                <button onClick={handleDeactivateClient} className="p-3 bg-rose-50 hover:bg-rose-100 rounded-2xl border border-rose-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🔒</span> Dezaktywuj
-                </button>
-                <button onClick={() => handleDeleteClient(tableActionClient.id)} className="p-3 bg-rose-50 hover:bg-rose-100 rounded-2xl border border-rose-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🗑️</span> Całkowicie usuń konto
                 </button>
               </div>
             </div>
