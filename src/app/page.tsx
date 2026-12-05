@@ -6,6 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia, dataZKluczaZajec } from '@/lib/dostepyDodatkowe';
+import { wypiszZZajecPrzezBaze } from '@/lib/wypisZZajec';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
@@ -5031,21 +5032,6 @@ export default function DashboardPage() {
       return updated;
     });
 
-    if (myEntry?.zapis_id) {
-      await supabase.from('zapisy_zajec').delete().eq('id', myEntry.zapis_id);
-    }
-    const { error } = await supabase
-      .from('zapisy_zajec')
-      .delete()
-      .in('class_key', keysToDelete)
-      .eq('klient_id', currentUser.id);
-
-    if (error) { 
-      showToast(`Nie udało się wypisać z zajęć: ${error.message}`, 'error'); 
-      loadData();
-      return; 
-    }
-
     let updatedNadchodzace = currentUser.zapisyNadchodzace || [];
     if (typeof updatedNadchodzace === 'string') {
       try { updatedNadchodzace = JSON.parse(updatedNadchodzace); } catch(e) {}
@@ -5056,23 +5042,53 @@ export default function DashboardPage() {
       return !(zData.includes(selectedClass.displayDate) || zData.includes(`${classYear}-${mStr.padStart(2, '0')}-${dStr.padStart(2, '0')}`));
     });
 
-    let updatedKarnety = [...(currentUser.karnetyKlubowicza || [])];
-    const passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
+    const karnetyPrzed = [...(currentUser.karnetyKlubowicza || [])];
+    const passIndex = karnetyPrzed.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
     const bezWejscia = !!dostepObejmujeZajecia(currentUser, selectedClass.title, selectedClass.isoDate || `${classYear}-${mStr.padStart(2, '0')}-${dStr.padStart(2, '0')}`);
-    if (passIndex !== -1 && !bezWejscia) {
-      const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
-      updatedKarnety[passIndex] = {
-        ...updatedKarnety[passIndex],
-        pozostaloWejsc: currentRemaining + 1,
-        zeroEntriesGraceUntil: null,
-        statusTekst: updatedKarnety[passIndex].waznyDo ? `Ważny do: ${updatedKarnety[passIndex].waznyDo}` : 'Aktywny'
-      };
-    }
+    let zwrocono = passIndex !== -1 && !bezWejscia;
 
-    await supabase.from('klienci').update({ 
-      karnetyKlubowicza: updatedKarnety,
-      zapisyNadchodzace: filteredNadchodzace
-    }).eq('id', currentUser.id);
+    // wypis i zwrot wejścia robi baza (zapis_wypisz); gdy funkcji jeszcze nie ma – po staremu
+    const wypis = await wypiszZZajecPrzezBaze(supabase, currentUser.id, keysToDelete, myEntry?.zapis_id, !bezWejscia, karnetyPrzed, passIndex);
+    if (wypis) {
+      if (!wypis.ok) {
+        showToast(`Nie udało się wypisać z zajęć: ${wypis.powod || 'błąd'}`, 'error');
+        loadData();
+        return;
+      }
+      zwrocono = !!wypis.zwrocono;
+      await supabase.from('klienci').update({ zapisyNadchodzace: filteredNadchodzace }).eq('id', currentUser.id);
+    } else {
+      if (myEntry?.zapis_id) {
+        await supabase.from('zapisy_zajec').delete().eq('id', myEntry.zapis_id);
+      }
+      const { error } = await supabase
+        .from('zapisy_zajec')
+        .delete()
+        .in('class_key', keysToDelete)
+        .eq('klient_id', currentUser.id);
+
+      if (error) { 
+        showToast(`Nie udało się wypisać z zajęć: ${error.message}`, 'error'); 
+        loadData();
+        return; 
+      }
+
+      const updatedKarnety = [...karnetyPrzed];
+      if (passIndex !== -1 && !bezWejscia) {
+        const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
+        updatedKarnety[passIndex] = {
+          ...updatedKarnety[passIndex],
+          pozostaloWejsc: currentRemaining + 1,
+          zeroEntriesGraceUntil: null,
+          statusTekst: updatedKarnety[passIndex].waznyDo ? `Ważny do: ${updatedKarnety[passIndex].waznyDo}` : 'Aktywny'
+        };
+      }
+
+      await supabase.from('klienci').update({ 
+        karnetyKlubowicza: updatedKarnety,
+        zapisyNadchodzace: filteredNadchodzace
+      }).eq('id', currentUser.id);
+    }
 
     const classDateObj = new Date(classYear, parseInt(mStr) - 1, parseInt(dStr));
     const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
@@ -5085,7 +5101,7 @@ export default function DashboardPage() {
         klient_id: currentUser.id, 
         typ_operacji: 'zajecia_wypis', 
         class_key: classKey, 
-        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej (krzesełka)' : 'zajęć'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : 'Zwrócono 1 wejście.'}` 
+        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej (krzesełka)' : 'zajęć'}: ${selectedClass.title} (${formattedFullDate} ${selectedClass.start}-${selectedClass.end || ''}, ${durationText}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : zwrocono ? 'Zwrócono 1 wejście.' : 'Bez zwrotu wejścia.'}` 
       },
       { 
         klient_id: currentUser.id, 
@@ -5157,20 +5173,6 @@ export default function DashboardPage() {
     const dateStr = lastUnderscore !== -1 ? classKey.substring(lastUnderscore + 1) : '';
     const keysToDelete = getKeysVariants(classId, dateStr, fullDateObj.getFullYear());
 
-    if (myEntry?.zapis_id) {
-      await supabase.from('zapisy_zajec').delete().eq('id', myEntry.zapis_id);
-    }
-    const { error } = await supabase
-      .from('zapisy_zajec')
-      .delete()
-      .in('class_key', keysToDelete)
-      .eq('klient_id', currentUser.id);
-
-    if (error) { 
-      showToast(`Nie udało się wypisać z zajęć: ${error.message}`, 'error'); 
-      return; 
-    }
-
     let updatedNadchodzace = currentUser.zapisyNadchodzace || [];
     if (typeof updatedNadchodzace === 'string') {
       try { updatedNadchodzace = JSON.parse(updatedNadchodzace); } catch(e) {}
@@ -5183,23 +5185,51 @@ export default function DashboardPage() {
       return !(zData.includes(`${dayStr}/${monthStr}`) || zData.includes(`${yearStr}-${monthStr}-${dayStr}`));
     });
 
-    let updatedKarnety = [...(currentUser.karnetyKlubowicza || [])];
-    const passIndex = updatedKarnety.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
+    const karnetyPrzed = [...(currentUser.karnetyKlubowicza || [])];
+    const passIndex = karnetyPrzed.findIndex((k: any) => isQuantityPass(k) && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined);
     const bezWejscia = !!dostepObejmujeZajecia(currentUser, title, `${yearStr}-${monthStr}-${dayStr}`);
-    if (passIndex !== -1 && !bezWejscia) {
-      const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
-      updatedKarnety[passIndex] = {
-        ...updatedKarnety[passIndex],
-        pozostaloWejsc: currentRemaining + 1,
-        zeroEntriesGraceUntil: null,
-        statusTekst: updatedKarnety[passIndex].waznyDo ? `Ważny do: ${updatedKarnety[passIndex].waznyDo}` : 'Aktywny'
-      };
-    }
+    let zwrocono = passIndex !== -1 && !bezWejscia;
 
-    await supabase.from('klienci').update({ 
-      karnetyKlubowicza: updatedKarnety,
-      zapisyNadchodzace: filteredNadchodzace
-    }).eq('id', currentUser.id);
+    // wypis i zwrot wejścia robi baza (zapis_wypisz); gdy funkcji jeszcze nie ma – po staremu
+    const wypis = await wypiszZZajecPrzezBaze(supabase, currentUser.id, keysToDelete, myEntry?.zapis_id, !bezWejscia, karnetyPrzed, passIndex);
+    if (wypis) {
+      if (!wypis.ok) {
+        showToast(`Nie udało się wypisać z zajęć: ${wypis.powod || 'błąd'}`, 'error');
+        return;
+      }
+      zwrocono = !!wypis.zwrocono;
+      await supabase.from('klienci').update({ zapisyNadchodzace: filteredNadchodzace }).eq('id', currentUser.id);
+    } else {
+      if (myEntry?.zapis_id) {
+        await supabase.from('zapisy_zajec').delete().eq('id', myEntry.zapis_id);
+      }
+      const { error } = await supabase
+        .from('zapisy_zajec')
+        .delete()
+        .in('class_key', keysToDelete)
+        .eq('klient_id', currentUser.id);
+
+      if (error) { 
+        showToast(`Nie udało się wypisać z zajęć: ${error.message}`, 'error'); 
+        return; 
+      }
+
+      const updatedKarnety = [...karnetyPrzed];
+      if (passIndex !== -1 && !bezWejscia) {
+        const currentRemaining = parseInt(updatedKarnety[passIndex].pozostaloWejsc, 10) || 0;
+        updatedKarnety[passIndex] = {
+          ...updatedKarnety[passIndex],
+          pozostaloWejsc: currentRemaining + 1,
+          zeroEntriesGraceUntil: null,
+          statusTekst: updatedKarnety[passIndex].waznyDo ? `Ważny do: ${updatedKarnety[passIndex].waznyDo}` : 'Aktywny'
+        };
+      }
+
+      await supabase.from('klienci').update({ 
+        karnetyKlubowicza: updatedKarnety,
+        zapisyNadchodzace: filteredNadchodzace
+      }).eq('id', currentUser.id);
+    }
 
     const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
     const dayName = dayNames[fullDateObj.getDay()];
@@ -5210,7 +5240,7 @@ export default function DashboardPage() {
         klient_id: currentUser.id, 
         typ_operacji: 'zajecia_wypis', 
         class_key: classKey, 
-        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej' : 'zajęć'}: ${title} (${formattedFullDate} ${startStr}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : 'Zwrócono 1 wejście.'}` 
+        opis: `${currentUser.firstName || 'Klubowicz'} ${currentUser.lastName || ''} - Samodzielne wypisanie z ${isOnWaitlist ? 'listy rezerwowej' : 'zajęć'}: ${title} (${formattedFullDate} ${startStr}). ${bezWejscia ? 'Bez zwrotu wejścia (dostęp dodatkowy).' : zwrocono ? 'Zwrócono 1 wejście.' : 'Bez zwrotu wejścia.'}` 
       },
       { 
         klient_id: currentUser.id, 
