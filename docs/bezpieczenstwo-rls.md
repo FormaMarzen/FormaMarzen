@@ -320,6 +320,21 @@ odmowa (kupuje się nowy). Ta sama operacja w ciągu 10 s – odmowa (podwójne 
 Strona: Karnety (przedłużenie / rata); gdy funkcji brak – po staremu. Robot: `flowKarnetPrzedluzPortfelem`
 (`ONLY_KARNET_PRZEDLUZ=1`). Cofnięcie: `supabase/rollback/20261208140000_karnet_przedluz_portfelem.sql`.
 
+**05.12.2026 – etap 3e3 – zakup / przedłużenie karnetu i rata umowy przez AutoPay (migracja `20261209100000_karnet_autopay`):**
+dotąd telefon podawał kwotę do zapłaty, a po płatności serwer zapisywał w profilu listę karnetów, stan portfela, rabat,
+cykl i „Cena” przesłane z telefonu przy starcie płatności. Teraz zasady z 3e/3e2 są w „rdzeniach”
+`karnet_kup_rdzen` / `karnet_przedluz_rdzen` (dla wskazanego klubowicza, z częścią opłaconą przez AutoPay i trybem
+„tylko sprawdź”; niedostępne dla klubowiczów), a `karnet_kup_portfelem` / `karnet_przedluz_portfelem` są ich
+nakładkami (działanie bez zmian). Start płatności (`/api/autopay/init`): każda płatność tylko za swój profil (token,
+administrator widzi wszystkie); karnet – `karnet_autopay_przygotuj` sprawdza cenę, rabaty, datę i kwotę AutoPay
+(= cena minus część z portfela, nie więcej niż w portfelu) przed bankiem. Potwierdzenie z banku
+(`/api/autopay/webhook`): `karnet_autopay_rozlicz(numer zamówienia)` – tylko serwer, raz na zamówienie, jeszcze raz
+sprawdza wszystko na aktualnym profilu i pobiera część z AKTUALNEGO portfela; gdy coś się już nie zgadza – zapłacona
+kwota AutoPay trafia do portfela (wpis „Zwrot do portfela…”) i administrator dostaje powiadomienie. Historia jak
+dotąd (`zakup_karnetu_autopay`, `zakup_umowy_autopay`, `przedluzenie_karnetu_autopay`, `oplata_raty_12m_autopay`,
+„Zamówienie: …”). Robot: `flowKarnetAutopay` (`ONLY_KARNET_AUTOPAY=1`). Cofnięcie:
+`supabase/rollback/20261209100000_karnet_autopay.sql` (razem z wycofaniem strony).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

@@ -551,6 +551,8 @@ export default function PortfelPage() {
     const targetPaidUntil = getContractEndOfMonthDate(contractBillingInfo.oplaconaDo);
 
     const metadata = {
+      // dane do rozliczenia w bazie (etap 3e3): rata z ceną z umowy, całość przez AutoPay
+      rozliczenie: { rodzaj: 'przedluz', karnetId: String(activeContractPass.id), cena: contractMonthlyFee },
       contractPassId: activeContractPass.id,
       contractPassName: activeContractPass.nazwa,
       targetPaidUntil: targetPaidUntil,

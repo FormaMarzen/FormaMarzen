@@ -104,83 +104,6 @@ async function recordRejectedItn(orderID: string, powod: string, rawBody: string
   }
 }
 
-function isContractPass(k: any): boolean {
-  if (!k) return false;
-  if (k.isContract12M === true || k.isContract12M === 'true') return true;
-  if (k.rata && typeof k.rata === 'string' && k.rata.includes('/')) {
-    const trimmed = k.rata.trim();
-    if (trimmed !== '1 / 1' && trimmed !== '1/1') return true;
-  }
-  const lower = (k.nazwa || k.pass || '').toLowerCase();
-  const typ = (k.typKarnetu || k.typ_karnetu || '').toLowerCase();
-  return typ.includes('umowa') || lower.includes('umowa') || lower.includes('12m') || typ.includes('12m') || typ.includes('12 miesięcy');
-}
-
-// NORMALIZACJA PROGÓW CIĄGŁOŚCI DO SZTYWNYCH ZASAD: 0% -> 2% -> 4% -> +1% DO MAX 25% (BEZ 1% I 3%)
-function resolveValidContinuityStep(currentRabat: number, proposedRabat: number): number {
-  const cleanCurrent = Math.max(0, Math.min(25, Math.round(currentRabat || 0)));
-  const cleanProposed = Math.round(proposedRabat || 0);
-
-  if (cleanProposed <= 0) return 0;
-  if (cleanProposed === 1) {
-    if (cleanCurrent <= 0) return 2;
-    if (cleanCurrent === 2) return 4;
-    return Math.min(25, cleanCurrent + 1);
-  }
-  if (cleanProposed === 3) {
-    return 4;
-  }
-  return Math.max(2, Math.min(25, cleanProposed));
-}
-
-// DYNAMICZNY KALKULATOR KOLEJNEJ RATY Z ZACHOWANIEM ANEKSÓW / SKRÓCONYCH UMÓW (NP. 8 / 10 ZAMIAST 1 / 12)
-function calculateNextRata(currentRataStr?: string | null, fallbackMax: number = 12): { nextRata: number; maxRata: number; rataDisplay: string } {
-  let currentRataNum = 0;
-  let maxRata = fallbackMax;
-
-  if (currentRataStr && typeof currentRataStr === 'string' && currentRataStr.includes('/')) {
-    const parts = currentRataStr.split('/');
-    const parsedCurrent = parseInt(parts[0].trim(), 10);
-    const parsedMax = parseInt(parts[1].trim(), 10);
-    if (!isNaN(parsedCurrent)) currentRataNum = parsedCurrent;
-    if (!isNaN(parsedMax) && parsedMax > 0) maxRata = parsedMax;
-  }
-
-  const nextRata = Math.min(maxRata, currentRataNum + 1);
-  return {
-    nextRata,
-    maxRata,
-    rataDisplay: `${nextRata} / ${maxRata}`
-  };
-}
-
-// OBLICZANIE OSTATNIEGO DNIA MIESIĄCA KALENDARZOWEGO (RÓWNIEŻ PRZY PŁATNOŚCIACH Z WYPRZEDZENIEM)
-function calculateEndOfMonthDate(currentPaidUntil?: string | null): string {
-  const now = new Date();
-  const currentYear = now.getFullYear();
-  const currentMonth = now.getMonth() + 1;
-  const firstDayOfCurrentMonthStr = `${currentYear}-${String(currentMonth).padStart(2, '0')}-01`;
-
-  let baseYear = currentYear;
-  let baseMonth = currentMonth;
-
-  if (currentPaidUntil && currentPaidUntil !== '-') {
-    const parts = String(currentPaidUntil).split('-').map(Number);
-    if (parts.length === 3 && !isNaN(parts[0]) && !isNaN(parts[1])) {
-      const pYear = parts[0];
-      const pMonth = parts[1];
-      if (String(currentPaidUntil) >= firstDayOfCurrentMonthStr) {
-        const nextMonthDate = new Date(pYear, pMonth, 1);
-        baseYear = nextMonthDate.getFullYear();
-        baseMonth = nextMonthDate.getMonth() + 1;
-      }
-    }
-  }
-
-  const lastDay = new Date(baseYear, baseMonth, 0).getDate();
-  return `${baseYear}-${String(baseMonth).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
-}
-
 // AUTOMATYCZNA WERYFIKACJA POLECENIA AMBASADORA PRZY OPŁACIE ONLINE (ODPORNA NA BRAK REKORDU STARTOWEGO)
 async function evaluateAmbassadorReferralInWebhook(
   klientId: number, 
@@ -543,6 +466,7 @@ export async function POST(req: Request) {
       const transactionAmount = Math.abs(rawNum);
       const metadata = transakcja.gateway_response?.metadata || {};
       const gatewayResponse = transakcja.gateway_response || {};
+      let rozliczenieKarnetu: Record<string, any> | null = null;
 
       // 2. Pobranie danych klienta
       const { data: rawKlient } = await supabase
@@ -804,369 +728,50 @@ export async function POST(req: Request) {
           );
         }
 
-      // E. DEDYKOWANA OBSŁUGA OPŁATY RATY UMOWY 12M
-      } else if (transakcja.type === 'contract_installment') {
-        if (klient) {
-          const targetPaidUntil = metadata.targetPaidUntil || calculateEndOfMonthDate(klient.umowa_oplacona_do);
-
-          let parsedKarnety: any[] = [];
-          if (Array.isArray(klient.karnetyKlubowicza)) {
-            parsedKarnety = klient.karnetyKlubowicza;
-          } else if (typeof klient.karnetyKlubowicza === 'string') {
-            try { parsedKarnety = JSON.parse(klient.karnetyKlubowicza); } catch(e) {}
+      // E/F. ZAKUP / PRZEDŁUŻENIE KARNETU I RATA UMOWY 12M PRZEZ AUTOPAY (etap 3e3)
+      // Rozlicza baza (karnet_autopay_rozlicz): bierze dane zapisane przy starcie płatności, jeszcze raz sprawdza cenę
+      // i rabaty na aktualnym profilu, część z portfela pobiera z aktualnego stanu. Gdy coś się już nie zgadza –
+      // zapłacona kwota trafia do portfela klubowicza. Raz na zamówienie.
+      } else if (transakcja.type === 'contract_installment' || transakcja.type === 'pass_purchase' || transakcja.type === 'pass_extend') {
+        const { data: wynikRozliczenia, error: bladRozliczenia } = await supabase.rpc('karnet_autopay_rozlicz', { p_order_id: orderID });
+        if (bladRozliczenia) {
+          // np. funkcji jeszcze nie ma w bazie – płatność zostaje „pending”, Autopay ponowi komunikat
+          throw new Error(`Rozliczenie karnetu nie powiodło się: ${bladRozliczenia.message}`);
+        }
+        const wynik = (wynikRozliczenia || {}) as Record<string, any>;
+        rozliczenieKarnetu = wynik;
+        if (klient && wynik.ok && !wynik.juz_rozliczona) {
+          const nazwaKarnetu = String(wynik.nazwa || 'Karnet');
+          const cenaKarnetu = Number(wynik.cena) || transactionAmount;
+          if (wynik.umowa && transakcja.type !== 'pass_purchase') {
+            await supabase.from('booking_logs').insert([{
+              action_type: 'CONTRACT_PAID_AUTOPAY',
+              status: 'SUCCESS',
+              reason: `Klubowicz ID:${klient.id} opłacił ratę umowy online Autopay do ${wynik.waznyDo}. Rata: ${wynik.rata}.`,
+              rule_applied: 'contract_autopay_settlement',
+              payload: { klient_id: klient.id, amount: transactionAmount, wallet_deduction: Number(wynik.z_portfela) || 0, paid_until: wynik.waznyDo, order_id: orderID, rata: wynik.rata }
+            }]);
           }
 
-          let passName = metadata.contractPassName || 'OPEN - umowa 12 miesięcy';
-          
-          // Bezpieczne wyliczenie kolejnej raty z zachowaniem skróconego mianownika (np. 8 / 10)
-          const existingContract = parsedKarnety.find((k: any) => 
-            isContractPass(k) || (metadata.contractPassId && String(k.id) === String(metadata.contractPassId))
-          );
-
-          let updatedRataDisplay = '1 / 12';
-          if (existingContract) {
-            passName = existingContract.nazwa || passName;
-            const { rataDisplay } = calculateNextRata(existingContract.rata, 12);
-            updatedRataDisplay = rataDisplay;
-          } else if (metadata.currentRata || metadata.rata) {
-            const { rataDisplay } = calculateNextRata(metadata.currentRata || metadata.rata, 12);
-            updatedRataDisplay = rataDisplay;
-          }
-
-          const updatedKarnety = parsedKarnety.map((k: any) => {
-            if (isContractPass(k) || (metadata.contractPassId && String(k.id) === String(metadata.contractPassId))) {
-              passName = k.nazwa || passName;
-              return {
-                ...k,
-                waznyDo: targetPaidUntil,
-                rata: updatedRataDisplay,
-                isContract12M: true,
-                blokadaDo: null,
-                powodBlokady: null,
-                statusTekst: `Umowa 12M (Rata ${updatedRataDisplay} | Ważny do: ${targetPaidUntil})`
-              };
-            }
-            return k;
-          });
-
-          if (!existingContract) {
-            updatedKarnety.push({
-              id: Date.now(),
-              nazwa: passName,
-              waznyDo: targetPaidUntil,
-              cena: `${transactionAmount.toFixed(2)} PLN`,
-              rata: updatedRataDisplay,
-              isContract12M: true,
-              contractSuspensionDaysLeft: 30,
-              blokadaDo: null,
-              powodBlokady: null,
-              statusTekst: `Umowa 12M (Rata ${updatedRataDisplay} | Ważny do: ${targetPaidUntil})`
-            });
-          }
-
-          const clientUpdatePayload: Record<string, any> = {
-            umowa_oplacona_do: targetPaidUntil,
-            karnetyKlubowicza: updatedKarnety
-          };
-
-          if (metadata.ambassador_claimed_tier_id) {
-            clientUpdatePayload.ambassador_claimed_tier_id = metadata.ambassador_claimed_tier_id;
-          }
-
-          if (metadata.walletDeduction && metadata.newWalletBalance) {
-            clientUpdatePayload.Portfel = metadata.newWalletBalance;
-          }
-
-          const isBlockedForContract = klient.powodBlokady?.toLowerCase().includes('umow') || klient.powodBlokady?.toLowerCase().includes('wpłat') || klient.powodBlokady?.toLowerCase().includes('wplat');
-          if (isBlockedForContract || klient.blokadaDo) {
-            clientUpdatePayload.blokadaDo = null;
-            clientUpdatePayload.powodBlokady = null;
-          }
-
-          await supabase
-            .from('klienci')
-            .update(clientUpdatePayload)
-            .eq('id', klient.id);
-
-          // Rozbicie płatności: AutoPay, Portfel, Kod rabatowy
-          const walletDeduction = Number(metadata.walletDeduction || metadata.kwota_portfel || metadata.portfel) || 0;
-          const discountCode = metadata.kod_rabatowy || metadata.kodRabatowy || metadata.discountCode || null;
-          const discountAmount = Number(metadata.rabat_kwota || metadata.rabatKwota || metadata.discountAmount) || 0;
-          const totalPaidAmount = transactionAmount + walletDeduction;
-
-          let paymentDetailsDesc = `AutoPay: ${transactionAmount.toFixed(2)} PLN`;
-          if (walletDeduction > 0) {
-            paymentDetailsDesc += ` + Portfel: ${walletDeduction.toFixed(2)} PLN`;
-          }
-          if (discountCode) {
-            paymentDetailsDesc += ` | Kod: ${discountCode}${discountAmount > 0 ? ` (-${discountAmount.toFixed(2)} PLN)` : ''}`;
-          }
-
-          await supabase.from('transakcje').insert([{
-            klient_id: klient.id,
-            typ_operacji: 'oplata_raty_12m_autopay',
-            kwota: totalPaidAmount > 0 ? totalPaidAmount : transactionAmount,
-            opis: `Opłata raty umowy 12M: ${passName} (Rata ${updatedRataDisplay}, opłacono online Autopay do ${targetPaidUntil}, ${paymentDetailsDesc}, Zamówienie: ${orderID})`,
-            kwota_autopay: transactionAmount,
-            kwota_portfel: walletDeduction,
-            kod_rabatowy: discountCode,
-            rabat_kwota: discountAmount
-          }]);
-
-          await supabase.from('booking_logs').insert([{
-            action_type: 'CONTRACT_PAID_AUTOPAY',
-            status: 'SUCCESS',
-            reason: `Klubowicz ID:${klient.id} opłacił ratę umowy online Autopay do ${targetPaidUntil}. Rata: ${updatedRataDisplay}. Zdjęto blokadę ratalną.`,
-            rule_applied: 'contract_autopay_settlement',
-            payload: { klient_id: klient.id, amount: transactionAmount, wallet_deduction: walletDeduction, paid_until: targetPaidUntil, order_id: orderID, rata: updatedRataDisplay }
-          }]);
-
-          // PROGRAM AMBASADOR: Ewaluacja pierwszego karnetu przy racie umowy
-          const totalEffectivePrice = transactionAmount + walletDeduction;
-          await evaluateAmbassadorReferralInWebhook(klient.id, clientName, passName, totalEffectivePrice);
+          // PROGRAM AMBASADOR: Ewaluacja pierwszego karnetu przy zakupie / przedłużeniu / racie online
+          await evaluateAmbassadorReferralInWebhook(klient.id, clientName, nazwaKarnetu, cenaKarnetu);
 
           await sendPushToAdmins(
-            'Opłacono ratę umowy 12M! 💳',
-            `${clientName} opłacił(a) ratę umowy online Autopay (${transactionAmount.toFixed(2)} PLN, Rata: ${updatedRataDisplay}, ważność do ${targetPaidUntil})`,
+            wynik.umowa && transakcja.type !== 'pass_purchase'
+              ? 'Opłacono ratę umowy 12M! 💳'
+              : (transakcja.type === 'pass_extend' ? 'Przedłużono karnet! 💳' : 'Kupiono nowy karnet! 💳'),
+            wynik.umowa && transakcja.type !== 'pass_purchase'
+              ? `${clientName} opłacił(a) ratę umowy online Autopay (${transactionAmount.toFixed(2)} PLN, Rata: ${wynik.rata}, ważność do ${wynik.waznyDo})`
+              : `${clientName} opłacił(a) karnet: ${nazwaKarnetu} (${transactionAmount.toFixed(2)} PLN)`,
             '/raporty/klienci'
           );
-        }
-
-      // F. OBSŁUGA ZAKUPU / PRZEDŁUŻENIA KARNETU PRZEZ AUTOPAY
-      } else if (transakcja.type === 'pass_purchase' || transakcja.type === 'pass_extend') {
-        if (klient) {
-          const clientUpdatePayload: Record<string, any> = {};
-
-          // Pobranie bieżących karnetów klienta z bazy, aby nie utracić modyfikacji wprowadzonych w panelu (np. 10 rat)
-          let existingKarnety: any[] = [];
-          if (Array.isArray(klient.karnetyKlubowicza)) {
-            existingKarnety = klient.karnetyKlubowicza;
-          } else if (typeof klient.karnetyKlubowicza === 'string') {
-            try { existingKarnety = JSON.parse(klient.karnetyKlubowicza); } catch(e) {}
-          }
-          const existingContract = existingKarnety.find(isContractPass);
-
-          // Rozbicie płatności: AutoPay, Portfel, Kod rabatowy (pobieramy wcześnie do weryfikacji ciągłości)
-          const walletDeduction = Number(metadata.walletDeduction || metadata.kwota_portfel || metadata.portfel) || 0;
-          const discountCode = metadata.kod_rabatowy || metadata.kodRabatowy || metadata.discountCode || null;
-          const discountAmount = Number(metadata.rabat_kwota || metadata.rabatKwota || metadata.discountAmount) || 0;
-          const totalPaidAmount = transactionAmount + walletDeduction;
-
-          const passTitle = metadata.passName || metadata.nazwaKarnetu || metadata.karnetNazwa || '';
-
-          let effectivePassValue = totalPaidAmount;
-          if (metadata.cenaStr) {
-            const parsedCena = parseFloat(String(metadata.cenaStr).replace(/[^0-9.-]/g, ''));
-            if (!isNaN(parsedCena) && parsedCena > 0) {
-              effectivePassValue = parsedCena;
-            }
-          }
-
-          // WYKLUCZENIE Z CIĄGŁOŚCI KARNETÓW <= 150 ZŁ (LICZONE OD PEŁNEJ WARTOŚCI KARNETU)
-          const isLowCostPass = effectivePassValue <= 150;
-          const hasPromoCodeUsed = Boolean(
-            (discountCode && String(discountCode).trim() !== '') ||
-            discountAmount > 0 ||
-            metadata.appliedDiscountCodeId
-          );
-
-          if (metadata.updatedKarnetyList && Array.isArray(metadata.updatedKarnetyList)) {
-            clientUpdatePayload.karnetyKlubowicza = metadata.updatedKarnetyList.map((k: any) => {
-              // JEŻELI PRZEDŁUŻANA JEST UMOWA: Wymuś zachowanie dynamicznego mianownika z profilu klienta
-              if (isContractPass(k)) {
-                if (existingContract) {
-                  const { rataDisplay } = calculateNextRata(existingContract.rata, 12);
-                  k.rata = rataDisplay;
-                  k.isContract12M = true;
-                  if (existingContract.contractSuspensionDaysLeft !== undefined) {
-                    k.contractSuspensionDaysLeft = existingContract.contractSuspensionDaysLeft;
-                  }
-                  k.statusTekst = `Umowa 12M (Rata ${rataDisplay} | Ważny do: ${k.waznyDo})`;
-                  k.blokadaDo = null;
-                  k.powodBlokady = null;
-                } else if (k.rata && k.rata.includes('/')) {
-                  const { rataDisplay } = calculateNextRata(k.rata, 12);
-                  k.rata = rataDisplay;
-                  k.isContract12M = true;
-                  k.statusTekst = `Umowa 12M (Rata ${rataDisplay} | Ważny do: ${k.waznyDo})`;
-                }
-              }
-
-              const passPrice = parseFloat(String(k.cena || '0').replace(/[^0-9.-]/g, '')) || 0;
-              if (passPrice <= 150 || isLowCostPass) {
-                if (k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && k.pozostaloWejsc <= 0) {
-                  const labelWejsc = (k.poczatkoweWejsc === 1 || (k.nazwa || '').toLowerCase().includes('1 wejście') || (k.nazwa || '').toLowerCase().includes('pojedyncz'))
-                    ? 'Wykorzystano wejście'
-                    : 'Wykorzystano wejścia';
-                  return {
-                    ...k,
-                    zeroEntriesGraceUntil: null,
-                    statusTekst: labelWejsc
-                  };
-                }
-                return {
-                  ...k,
-                  zeroEntriesGraceUntil: null
-                };
-              }
-              return k;
-            });
-          }
-
-          if (metadata.urodziny_rabat_rok) {
-            clientUpdatePayload.urodziny_rabat_rok = metadata.urodziny_rabat_rok;
-          }
-
-          let isContractOperation = false;
-          if (metadata.umowa_oplacona_do) {
-            clientUpdatePayload.umowa_oplacona_do = metadata.umowa_oplacona_do;
-            isContractOperation = true;
-          } else if (clientUpdatePayload.karnetyKlubowicza && Array.isArray(clientUpdatePayload.karnetyKlubowicza)) {
-            const contractItem = clientUpdatePayload.karnetyKlubowicza.find((k: any) => isContractPass(k));
-            if (contractItem) {
-              isContractOperation = true;
-              clientUpdatePayload.umowa_oplacona_do = contractItem.waznyDo || calculateEndOfMonthDate(klient.umowa_oplacona_do);
-            }
-          } else if (passTitle.toLowerCase().includes('umowa') || passTitle.toLowerCase().includes('12m')) {
-            isContractOperation = true;
-          }
-
-          const isMedicoverPass =
-            passTitle.toLowerCase().includes('medicover') ||
-            (Array.isArray(clientUpdatePayload.karnetyKlubowicza) &&
-              clientUpdatePayload.karnetyKlubowicza.some((k: any) => String(k.nazwa || '').toLowerCase().includes('medicover')));
-
-          const stalyRabat = parseFloat(String(klient.discount || '0').replace(/[^0-9.]/g, '')) || 0;
-
-          // Rabat i cykl ciągłości aktualizujemy TYLKO dla pełnopłatnych karnetów > 150 zł (bez kodu rabatowego, umowy 12M i Medicover)
-          if (stalyRabat > 0) {
-            clientUpdatePayload.rabat = 0;
-          } else if (!isLowCostPass && !hasPromoCodeUsed && !isContractOperation && !isMedicoverPass) {
-            if (metadata.finalRabatInt !== undefined) {
-              const currentClientRabat = Number(klient.rabat) || 0;
-              clientUpdatePayload.rabat = resolveValidContinuityStep(currentClientRabat, Number(metadata.finalRabatInt));
-            }
-            if (metadata.finalCyklInt !== undefined) {
-              clientUpdatePayload.cyklCiaglosci = metadata.finalCyklInt;
-            }
-            if (metadata.hasLostContinuity !== undefined) {
-              clientUpdatePayload.hasLostContinuity = false;
-            }
-          }
-
-          // PROGRAM AMBASADOR: Zapis jednorazowo skonsumowanego progu Ambasadora
-          if (metadata.ambassador_claimed_tier_id) {
-            clientUpdatePayload.ambassador_claimed_tier_id = metadata.ambassador_claimed_tier_id;
-          }
-
-          if (metadata.cenaStr) {
-            clientUpdatePayload.Cena = metadata.cenaStr;
-          }
-
-          if (isContractOperation) {
-            const isBlockedForContract = klient.powodBlokady?.toLowerCase().includes('umow') || klient.powodBlokady?.toLowerCase().includes('wpłat') || klient.powodBlokady?.toLowerCase().includes('wplat');
-            if (isBlockedForContract || klient.blokadaDo) {
-              clientUpdatePayload.blokadaDo = null;
-              clientUpdatePayload.powodBlokady = null;
-            }
-          }
-
-          if (metadata.walletDeduction && metadata.newWalletBalance) {
-            clientUpdatePayload.Portfel = metadata.newWalletBalance;
-          }
-
-          if (Object.keys(clientUpdatePayload).length > 0) {
-            await supabase
-              .from('klienci')
-              .update(clientUpdatePayload)
-              .eq('id', klient.id);
-          }
-
-          let opDescription = transakcja.gateway_response?.opis || (transakcja.type === 'pass_extend' ? 'Przedłużenie karnetu' : 'Zakup karnetu');
-          
-          if (passTitle && !opDescription.includes(passTitle)) {
-            opDescription = `${transakcja.type === 'pass_extend' ? 'Przedłużenie karnetu' : 'Zakup karnetu'}: ${passTitle}`;
-          }
-
-          if (metadata.transferredEntries && metadata.transferredEntries > 0) {
-            opDescription += ` (Przeniesiono +${metadata.transferredEntries} niewykorzystanych wejść)`;
-          }
-
-          let paymentDetailsDesc = `AutoPay: ${transactionAmount.toFixed(2)} PLN`;
-          if (walletDeduction > 0) {
-            paymentDetailsDesc += ` + Portfel: ${walletDeduction.toFixed(2)} PLN`;
-          }
-          if (discountCode) {
-            paymentDetailsDesc += ` | Kod: ${discountCode}${discountAmount > 0 ? ` (-${discountAmount.toFixed(2)} PLN)` : ''}`;
-          }
-
-          const typOp = isContractOperation
-            ? (transakcja.type === 'pass_extend' ? 'oplata_raty_12m_autopay' : 'zakup_umowy_autopay')
-            : (transakcja.type === 'pass_extend' ? 'przedluzenie_karnetu_autopay' : 'zakup_karnetu_autopay');
-
-          const { data: insertedTrans } = await supabase
-            .from('transakcje')
-            .insert([{
-              klient_id: klient.id,
-              typ_operacji: typOp,
-              kwota: totalPaidAmount > 0 ? totalPaidAmount : transactionAmount,
-              opis: `${opDescription} (${paymentDetailsDesc}, Zamówienie: ${orderID})`,
-              kwota_autopay: transactionAmount,
-              kwota_portfel: walletDeduction,
-              kod_rabatowy: discountCode,
-              rabat_kwota: discountAmount
-            }])
-            .select('id')
-            .maybeSingle();
-
-          if (metadata.appliedDiscountCodeId) {
-            const { data: dCode } = await supabase
-              .from('kody_rabatowe')
-              .select('wykorzystano_ogolnie')
-              .eq('id', metadata.appliedDiscountCodeId)
-              .single();
-
-            if (dCode) {
-              await supabase
-                .from('kody_rabatowe')
-                .update({ wykorzystano_ogolnie: (dCode.wykorzystano_ogolnie || 0) + 1 })
-                .eq('id', metadata.appliedDiscountCodeId);
-            }
-
-            await supabase
-              .from('kody_rabatowe_uzycia')
-              .insert([{
-                kod_id: metadata.appliedDiscountCodeId,
-                klient_id: klient.id,
-                karnet_id: metadata.defKarnetId || null,
-                transakcja_id: insertedTrans?.id || null
-              }]);
-          }
-
-          // PROGRAM AMBASADOR: Ewaluacja pierwszego karnetu przy zakupie/przedłużeniu online
-          let cleanPassName = passTitle;
-          if (!cleanPassName) {
-            const desc = transakcja.gateway_response?.opis || '';
-            cleanPassName = desc.replace(/^Zakup\s*:\s*/i, '').replace(/^Zakup\s+/i, '').replace(/^Przedłużenie\s*:\s*/i, '').replace(/^Przedluzenie\s*:\s*/i, '').replace(/^Przedłużenie\s+/i, '').replace(/^Przedluzenie\s+/i, '').trim();
-          }
-          if (!cleanPassName && metadata.updatedKarnetyList && metadata.updatedKarnetyList.length > 0) {
-            cleanPassName = metadata.updatedKarnetyList[metadata.updatedKarnetyList.length - 1]?.nazwa || 'Karnet';
-          }
-          if (!cleanPassName) cleanPassName = 'Karnet';
-
-          let totalPassPrice = transactionAmount + walletDeduction;
-          if (metadata.cenaStr) {
-            const parsedCena = parseFloat(String(metadata.cenaStr).replace(/[^0-9.-]/g, ''));
-            if (!isNaN(parsedCena) && parsedCena > 0) {
-              totalPassPrice = parsedCena;
-            }
-          }
-
-          await evaluateAmbassadorReferralInWebhook(klient.id, clientName, cleanPassName, totalPassPrice);
-
+        } else if (!wynik.ok) {
+          console.error(`[Autopay Webhook] Karnet NIE rozliczony ${orderID}: ${wynik.powod}`);
           await sendPushToAdmins(
-            transakcja.type === 'pass_extend' ? 'Przedłużono karnet! 💳' : 'Kupiono nowy karnet! 💳',
-            `${clientName} opłacił(a) karnet: ${opDescription} (${transactionAmount.toFixed(2)} PLN)`,
+            'Płatność za karnet – zwrot do portfela ⚠️',
+            wynik.zwrot_do_portfela
+              ? `${clientName}: płatność AutoPay ${transactionAmount.toFixed(2)} PLN nie została rozliczona (${wynik.powod}). Kwota trafiła do portfela klubowicza – sprawdź jego karnet.`
+              : `${clientName}: płatność AutoPay ${transactionAmount.toFixed(2)} PLN nie została rozliczona (${wynik.powod}). Sprawdź płatność ${orderID}.`,
             '/raporty/klienci'
           );
         }
@@ -1224,7 +829,8 @@ export async function POST(req: Request) {
             ...transakcja.gateway_response,
             webhook_processed_at: new Date().toISOString(),
             raw_status: paymentStatus,
-            itn_weryfikacja: itnCheck
+            itn_weryfikacja: itnCheck,
+            ...(rozliczenieKarnetu ? { rozliczenie_wynik: rozliczenieKarnetu } : {})
           }
         })
         .eq('order_id', orderID);
