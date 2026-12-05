@@ -4000,9 +4000,12 @@ async function flowHyroxListaStartowa(browser, shotsDir) {
     // 1) lista Krakowa jeszcze nieopublikowana – zapis „sprawdzono”, bez godziny
     await sprawdz('nie jest jeszcze opublikowana');
     let z = await jedne();
+    // napis pod zawodami pojawia się po odświeżeniu danych – przy obciążeniu chwilę po komunikacie na górze
+    await page.locator('[data-testid=hyrox-zawody-lista-komunikat]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    const ileKom = await page.locator('[data-testid=hyrox-zawody-lista-komunikat]').count();
     ok.brakListy = !!z.start_sprawdzono_at && /nie jest jeszcze opublikowana/.test(z.start_komunikat || '') && !z.godzina_startu && !z.start_lista
-      && (await page.locator('[data-testid=hyrox-zawody-lista-komunikat]').count()) === 1;
-    if (!ok.brakListy) uwagi += ` brak=${JSON.stringify({ s: z.start_sprawdzono_at, k: z.start_komunikat, g: z.godzina_startu })}`;
+      && ileKom === 1;
+    if (!ok.brakListy) uwagi += ` brak=${JSON.stringify({ s: z.start_sprawdzono_at, k: z.start_komunikat, g: z.godzina_startu, l: z.start_lista, ileKom })}`;
 
     // 2) kilka pasujących startów – admin wybiera właściwy
     const dzien2 = kr.data_do || kr.data_od;
