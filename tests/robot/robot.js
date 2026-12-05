@@ -3289,6 +3289,64 @@ async function flowKarnetZawieszenie(browser, shotsDir) {
   }
 }
 
+// ETAP 3h: automatyczne przedłużanie karnetu (z obciążeniem portfela, gdy po końcu karnetu były zapisy w grafiku)
+// usunięte – właściciel zrezygnował z tej zasady. Otwarcie strony głównej, Karnetu i listy klientów u admina nie może
+// przedłużyć karnetu ani zmienić portfela.
+async function flowBezAutoPrzedluzenia(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const pola = '"karnetyKlubowicza","Portfel","portfel","hasLostContinuity","Wygasa"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const start = new Date().toISOString();
+  const wczoraj = dzisWarszawa(-1);
+  const open = { id: 1790000000701, nazwa: 'OPEN', cena: '319.00 PLN', cykl: 1, rata: '1 / 1', waznyDo: wczoraj, pozostaloWejsc: null,
+    isContract12M: false, statusTekst: `Ważny do: ${wczoraj}` };
+  const [r, m, d] = dzisWarszawa(3).split('-');
+  const zapisId = Date.now();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [open], hasLostContinuity: false, Wygasa: wczoraj }, tokA);
+    await rest('zapisy_zajec', 'post', { id: zapisId, class_key: `9990002_${d}/${m}`, klient_id: kid, status: 'zapisany' }, tokA);
+    const przed = (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    for (const adres of ['/', '/karnet']) {
+      await page.goto(BASE_URL + adres);
+      await waitForApp(page);
+      await page.waitForTimeout(4000);
+    }
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_bez_auto_przedluzenia.png') }).catch(() => {});
+    const pageA = await ctx.browser().newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' }).then(c2 => c2.newPage());
+    try {
+      await login(pageA, 'admin');
+      await pageA.goto(BASE_URL + '/raporty/klienci');
+      await waitForApp(pageA);
+      await pageA.waitForTimeout(6000);
+    } finally {
+      await pageA.context().close().catch(() => {});
+    }
+
+    const po = (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+    const k = (po.karnetyKlubowicza || []).find(x => x.id === open.id) || {};
+    const tx = await rest(`transakcje?select=id&klient_id=eq.${kid}&typ_operacji=eq.auto_przedluzenie_karnetu&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3h: karnet po terminie z zapisem na później – otwarcie aplikacji (klubowicz i admin) nie przedłuża karnetu i nie pobiera z portfela',
+      k.waznyDo === wczoraj && String(po.Portfel) === String(przed.Portfel) && Number(po.portfel) === Number(przed.portfel)
+        && tx.length === 0 && po.hasLostContinuity !== true && !/Auto-przedłużenie/.test(k.statusTekst || ''),
+      { note: `ważny ${k.waznyDo} (oczek. ${wczoraj}), portfel ${przed.Portfel} → ${po.Portfel}, wpisy auto-przedłużenia ${tx.length}, status „${k.statusTekst}”` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_bez_auto_przedluzenia_blad.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3h: bez automatycznego przedłużania karnetu', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`zapisy_zajec?id=eq.${zapisId}`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.auto_przedluzenie_karnetu&created_at=gte.${encodeURIComponent(start)}`, 'delete', undefined, tokA);
+    if (kopia) await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
+  }
+}
+
 // ETAP 3e3: płatność AutoPay za karnet – serwer sprawdza w bazie, kto płaci, cenę, rabaty i kwotę, zanim wyśle do banku.
 // (Rozliczenie po potwierdzeniu z banku – karnet_autopay_rozlicz – działa tylko z kluczem serwera; testowane w bazie TEST.)
 async function flowKarnetAutopay(browser, shotsDir) {
@@ -4310,7 +4368,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4329,6 +4387,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_OPLATA_RATY) await flowAdminOplataRaty(b, shotsDir);
     if (process.env.ONLY_KARNET_AUTOPAY) await flowKarnetAutopay(b, shotsDir);
     if (process.env.ONLY_KARNET_ZAWIESZENIE) await flowKarnetZawieszenie(b, shotsDir);
+    if (process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA) await flowBezAutoPrzedluzenia(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4479,6 +4538,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowAdminOplataRaty(browser, shotsDir);
   await flowKarnetAutopay(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
+  await flowBezAutoPrzedluzenia(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

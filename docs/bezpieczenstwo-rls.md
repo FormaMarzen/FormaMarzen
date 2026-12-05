@@ -351,6 +351,14 @@ historii = podwójny bonus); wpis w `karnety_bufor_dziennik` (`koniec_zawieszeni
 `flowKarnetZawieszenie` (`ONLY_KARNET_ZAWIESZENIE=1`). Cofnięcie: `supabase/rollback/20261210090000_karnet_zawieszenie.sql`
 (razem z wycofaniem strony). Karnety na produkcji z podwójnym wydłużeniem – poprawione osobno, po zgodzie właściciela.
 
+**05.12.2026 – etap 3h – usunięte automatyczne przedłużanie karnetu (bez migracji):** dotąd strona główna, Karnet
+i lista klientów u administratora przy otwarciu przedłużały karnet czasowy, który się skończył, gdy klubowicz miał
+zapisy po jego końcu – i pobierały cenę z portfela (także na minus), z wpisem „Automatyczne przedłużenie karnetu…”
+i utratą ciągłości. Właściciel zrezygnował z tej zasady (klubowicze nie chcieli płacić za przedłużenie bez ich
+decyzji), więc kod jest usunięty, a nie przeniesiony na serwer. Strony nie zapisują już portfela przy otwarciu.
+Karnet po terminie obsługuje bufor karnetów na serwerze (`karnety_bufor_przelicz`, od 04.12.2026). Stare wpisy w historii zostają (filtry ich
+wyświetlania bez zmian). Robot: `flowBezAutoPrzedluzenia` (`ONLY_BEZ_AUTO_PRZEDLUZENIA=1`). Cofnięcie: wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
