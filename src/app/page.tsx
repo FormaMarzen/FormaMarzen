@@ -527,6 +527,26 @@ export default function DashboardPage() {
     return { odwolano: !!(data as any).odwolano };
   };
 
+  // ZAPIS NA ZAJĘCIA – WEJŚCIE Z KARNETU ZABIERA BAZA (funkcja karnet_zuzyj_wejscie: sprawdza zapis i uprawnienia,
+  // zmienia tylko wskazany karnet, wejść o 1 mniej). Strona wybiera karnet jak dotąd (passIndex).
+  // Gdy funkcji jeszcze nie ma w bazie (chwila między wdrożeniem strony a migracją) – zapis po staremu.
+  const zuzyjWejscieZKarnetu = async (klientId: number | string, updatedKarnety: Array<{ id?: unknown; nazwa?: string }>, passIndex: number, classKey: string) => {
+    const k = updatedKarnety[passIndex] || {};
+    const { data, error } = await supabase.rpc('karnet_zuzyj_wejscie', {
+      p_klient_id: Number(klientId),
+      p_class_key: classKey,
+      p_indeks: passIndex,
+      p_karnet_id: k.id !== null && k.id !== undefined ? String(k.id) : null,
+      p_nazwa: k.nazwa ?? null,
+    });
+    if (error && (error.code === 'PGRST202' || /could not find the function/i.test(error.message || ''))) {
+      await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', klientId);
+      return;
+    }
+    const wynik = data as { ok?: boolean; powod?: string } | null;
+    if (error || !wynik?.ok) console.warn('karnet_zuzyj_wejscie:', error?.message || wynik?.powod);
+  };
+
   // AUTOMATYCZNY AWANS Z LISTY REZERWOWEJ I WYSYŁKA PUSH
   const promoteWaitlistMember = async (classItem: any, displayDate: string, currentSignups: any[], removedUserId: number) => {
     if (!classItem) return;
@@ -4762,7 +4782,7 @@ export default function DashboardPage() {
             zeroEntriesGraceUntil: graceDate,
             statusTekst: statusText
           };
-          await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', currentUser.id);
+          await zuzyjWejscieZKarnetu(currentUser.id, updatedKarnety, passIndex, classKey);
         }
       }
 
@@ -4905,7 +4925,7 @@ export default function DashboardPage() {
             zeroEntriesGraceUntil: graceDate,
             statusTekst: statusText
           };
-          await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', currentUser.id);
+          await zuzyjWejscieZKarnetu(currentUser.id, updatedKarnety, passIndex, classKey);
         }
       }
 
@@ -5436,7 +5456,7 @@ export default function DashboardPage() {
             zeroEntriesGraceUntil: graceDate,
             statusTekst: statusText
           };
-          await supabase.from('klienci').update({ karnetyKlubowicza: updatedKarnety }).eq('id', klient.id);
+          await zuzyjWejscieZKarnetu(klient.id, updatedKarnety, passIndex, classKey);
         }
       }
 
