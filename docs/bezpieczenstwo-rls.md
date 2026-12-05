@@ -308,6 +308,18 @@ robiła to osobno i dało się to pominąć). Płatność przez AutoPay i przed�
 Strona: Karnety (zakup); gdy funkcji brak – po staremu. Robot: `flowKarnetKupPortfelem` (`ONLY_KARNET_KUP=1`).
 Cofnięcie: `supabase/rollback/20261208130000_karnet_kup_portfelem.sql`.
 
+**05.12.2026 – etap 3e2 – przedłużenie karnetu i rata umowy z portfela / bezpłatnie przez bazę (migracja `20261208140000_karnet_przedluz_portfelem`):**
+funkcja `karnet_przedluz_portfelem(id karnetu, cena, karnet, profil, kod)` (security definer), tylko swój profil. Baza
+bierze karnet po id z AKTUALNEJ listy w bazie (nie ze strony). Umowa 12M: baza sama ustala kolejną ratę („N+1 / 12”),
+ważność (koniec następnego miesiąca) i „opłacona do”, zdejmuje blokadę za brak wpłaty; po 12. racie – bonus za dni
+zawieszenia (bezpłatnie, raz); umowa w całości opłacona – odmowa. Cena zapisana na umowie już się nie zmienia (rabat
+dotyczy jednej raty – dotąd strona nadpisywała ją ceną po rabacie). Inny karnet: cena nie niższa niż z oferty po
+rabatach (te same zasady co w 3e), ważność nie dłuższa niż długość karnetu od końca obecnej. Karnet na wejścia –
+odmowa (kupuje się nowy). Ta sama operacja w ciągu 10 s – odmowa (podwójne kliknięcie). Zapisuje historię
+(`oplata_raty_12m`, `zakup_karnetu`, `bonus_zawieszenia_12m`) i użycie kodu rabatowego. AutoPay – krok 3e3.
+Strona: Karnety (przedłużenie / rata); gdy funkcji brak – po staremu. Robot: `flowKarnetPrzedluzPortfelem`
+(`ONLY_KARNET_PRZEDLUZ=1`). Cofnięcie: `supabase/rollback/20261208140000_karnet_przedluz_portfelem.sql`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

@@ -3110,6 +3110,104 @@ async function flowKarnetKupPortfelem(browser, shotsDir) {
   }
 }
 
+async function flowKarnetPrzedluzPortfelem(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",rabat,"cyklCiaglosci","Wygasa","Cena",urodziny_rabat_rok,"Urodziny","hasLostContinuity",has_lost_continuity,umowa_oplacona_do,"blokadaDo","powodBlokady"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const ustaw = async (kwota) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota, Portfel: `${kwota.toFixed(2)} PLN` }, tokA);
+  };
+  const przedluz = (id, cena, karnet = {}, profil = {}) =>
+    rest('rpc/karnet_przedluz_portfelem', 'post', { p_karnet_id: String(id), p_cena: cena, p_karnet: karnet, p_profil: profil, p_kod_id: null }, tokK);
+  // „ta sama operacja w ciągu 10 s” – robot postarza swoje wpisy historii między krokami
+  const postarz = async () => {
+    const tr = await rest(`transakcje?select=id&klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    for (const t of tr) await rest(`transakcje?id=eq.${t.id}`, 'patch', { created_at: new Date(Date.now() - 60000).toISOString() }, tokA);
+  };
+  const start = new Date().toISOString();
+  const d = dzisWarszawa();
+  const [rr, mm] = d.split('-').map(Number);
+  const koniecMies = (r, m) => new Date(Date.UTC(r, m, 0)).toISOString().slice(0, 10); // m: 1–12
+  const eom = koniecMies(rr, mm), eomNast = koniecMies(mm === 12 ? rr + 1 : rr, mm === 12 ? 1 : mm + 1);
+  const umowa = { id: 1790000000555, nazwa: 'OPEN - umowa 12 miesięcy', cena: '289.00 PLN', cykl: 1, rata: '3 / 12', isContract12M: true, waznyDo: eom, pozostaloWejsc: null };
+  const umowaBonus = { id: 1790000000556, nazwa: 'OPEN - umowa 12 miesięcy', cena: '289.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true, waznyDo: eom, historiaZawieszen: [{ dni: 7 }] };
+  const open = { id: 1790000000557, nazwa: 'OPEN', cena: '319.00 PLN', cykl: 1, waznyDo: dzisWarszawa(3), pozostaloWejsc: null, isContract12M: false };
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [open, umowaBonus], rabat: 0, cyklCiaglosci: 1, Urodziny: null, urodziny_rabat_rok: null, hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    await ustaw(1000);
+
+    // 1. Inny karnet: zaniżona cena i za długa ważność – odmowa; poprawne przedłużenie o miesiąc (2% za ciągłość)
+    const r1 = await przedluz(open.id, 1, { waznyDo: dzisWarszawa(34) });
+    const r2 = await przedluz(open.id, 312.62, { waznyDo: dzisWarszawa(70) });
+    const r3 = await przedluz(open.id, 312.62, { waznyDo: dzisWarszawa(34), cykl: 2 });
+    const r3b = await przedluz(open.id, 312.62, { waznyDo: dzisWarszawa(65), cykl: 3 });
+    const po1 = await stan();
+    const o1 = (po1.karnetyKlubowicza || []).find(k => k.id === open.id) || {};
+    record('klubowicz', 'zabezpieczenie', 'etap 3e2: przedłużenie z portfela – zaniżona cena i za długa ważność odrzucone, poprawne raz (podwójne kliknięcie – odmowa)',
+      r1?.powod === 'nieprawidłowa cena' && r2?.powod === 'nieprawidłowa data ważności' && r3?.ok === true && r3b?.powod === 'operacja już wykonana'
+        && o1.waznyDo === dzisWarszawa(34) && Number(po1.portfel) === 687.38 && (o1.historiaPrzedluzen || []).length === 1,
+      { note: `${r1?.powod} / ${r2?.powod} / ${r3?.ok} / ${r3b?.powod}, ważny ${o1.waznyDo}, portfel ${po1.portfel}` });
+
+    // 2. Bonus za zawieszenie po 12. racie: +7 dni bezpłatnie, tylko raz
+    await postarz();
+    const r4 = await przedluz(umowaBonus.id, 0);
+    await postarz();
+    const r5 = await przedluz(umowaBonus.id, 0);
+    const po2 = await stan();
+    const b2 = (po2.karnetyKlubowicza || []).find(k => k.id === umowaBonus.id) || {};
+    const plus7 = new Date(Date.UTC(rr, mm - 1, Number(eom.slice(8)) + 7)).toISOString().slice(0, 10);
+    record('klubowicz', 'zabezpieczenie', 'etap 3e2: bonus za zawieszenie umowy – +dni zawieszenia bezpłatnie, drugi raz odmowa',
+      r4?.ok === true && r4?.bonus === true && b2.waznyDo === plus7 && b2.bonusClaimed === true && r5?.powod === 'umowa jest w całości opłacona'
+        && Number(po2.portfel) === 687.38,
+      { note: `${r4?.ok}/${r4?.rata}, ważny ${b2.waznyDo} (oczek. ${plus7}), drugi: ${r5?.powod}` });
+
+    // 3. Ekran: opłacenie kolejnej raty umowy z portfela (3/12 → 4/12, zdjęcie blokady za brak wpłaty)
+    await postarz();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa], blokadaDo: '2099-01-01', powodBlokady: 'Brak wpłaty raty umowy (robot)' }, tokA);
+    await ustaw(400);
+    const r6 = await przedluz(umowa.id, 200);
+    const ostatniWpis = (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.getByRole('button', { name: /OPŁAĆ (KOLEJNĄ|ZALEGŁĄ) RATĘ|OPŁAĆ RATĘ TERAZ/ }).first().click({ timeout: 20000 });
+    const forma = page.locator('form').filter({ has: page.getByRole('button', { name: /OPŁAĆ ZE ŚRODKÓW PORTFELA|PŁACĘ PRZEZ AUTOPAY/ }) }).first();
+    await forma.locator('input[type="checkbox"]').first().check({ timeout: 10000 });
+    await forma.getByRole('button', { name: /OPŁAĆ ZE ŚRODKÓW PORTFELA/ }).click({ timeout: 10000 });
+    await page.getByText(/Pomyślnie opłacono ratę/).first().waitFor({ timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(2000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_rata_z_portfela.png') }).catch(() => {});
+    const po3 = await stan();
+    const wpisy = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${ostatniWpis}`, 'get', undefined, tokA) || [];
+    const u3 = (po3.karnetyKlubowicza || []).find(k => k.id === umowa.id) || {};
+    const [t3] = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3e2: opłacenie raty umowy z portfela (ekran) przez bazę – rata, ważność, opłacona do, blokada, portfel',
+      r6?.powod === 'nieprawidłowa cena' && u3.rata === '4 / 12' && u3.waznyDo === eomNast && po3.umowa_oplacona_do === eomNast
+        && u3.cena === '289.00 PLN' && !po3.powodBlokady && Number(po3.portfel) === 111 && Number(t3?.kwota) === -289 && wpisy.length === 0,
+      { note: `za tanio: ${r6?.powod}, rata ${u3.rata}, ważna ${u3.waznyDo}, opłacona do ${po3.umowa_oplacona_do}, blokada ${po3.powodBlokady || 'brak'}, portfel ${po3.portfel}, historia ${t3?.kwota}, dziennik ${wpisy.length}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_rata_z_portfela_blad.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3e2: przedłużenie / rata z portfela', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=in.(zakup_karnetu,oplata_raty_12m,bonus_zawieszenia_12m)&created_at=gte.${encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString())}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+      await ustaw(Number(portfel) || 0).catch(() => {});
+      if (Number(portfel_bonus) > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: Number(portfel_bonus), p_rodzaj: 'bonus', p_opis: 'robot' }, tokA).catch(() => {});
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+  }
+}
+
 const dzisWarszawa = (plusDni = 0) => new Date(Date.now() + plusDni * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
 
 async function flowBuforUI(browser, shotsDir) {
@@ -3965,7 +4063,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3980,6 +4078,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_ZAPIS_WEJSCIE) await flowZapisWejscie(b, shotsDir);
     if (process.env.ONLY_PORTFEL_ZAKUP) await flowPortfelZakupy(b, shotsDir);
     if (process.env.ONLY_KARNET_KUP) await flowKarnetKupPortfelem(b, shotsDir);
+    if (process.env.ONLY_KARNET_PRZEDLUZ) await flowKarnetPrzedluzPortfelem(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4126,6 +4225,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowZapisWejscie(browser, shotsDir);
   await flowPortfelZakupy(browser, shotsDir);
   await flowKarnetKupPortfelem(browser, shotsDir);
+  await flowKarnetPrzedluzPortfelem(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
