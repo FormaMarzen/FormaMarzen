@@ -53,14 +53,21 @@ drop policy if exists klienci_zalogowani_tymczasowo on public.klienci;
 drop policy if exists transakcje_zalogowani_tymczasowo on public.transakcje;
 drop policy if exists autopay_transakcje_zalogowani_tymczasowo on public.autopay_transakcje;
 
--- klienci: swój profil / trener / administrator
+-- klienci: swój profil (e-mail w wierszu = e-mail konta, jak moje_id_klienta – działa też dla właśnie dodanego
+-- profilu) / trener / administrator
 create policy klienci_odczyt on public.klienci for select to authenticated
-  using ((select public.is_admin()) or (select public.is_trener()) or id in (select public.moje_id_klienta()));
+  using ((select public.is_admin()) or (select public.is_trener())
+         or (coalesce((select auth.jwt() ->> 'email'), '') <> ''
+             and lower(trim("E-mail")) = lower((select auth.jwt() ->> 'email'))));
 create policy klienci_zmiana on public.klienci for update to authenticated
-  using ((select public.is_admin()) or (select public.is_trener()) or id in (select public.moje_id_klienta()))
+  using ((select public.is_admin()) or (select public.is_trener())
+         or (coalesce((select auth.jwt() ->> 'email'), '') <> ''
+             and lower(trim("E-mail")) = lower((select auth.jwt() ->> 'email'))))
   with check (true);
 create policy klienci_usuwanie on public.klienci for delete to authenticated
-  using ((select public.is_admin()) or (select public.is_trener()) or id in (select public.moje_id_klienta()));
+  using ((select public.is_admin()) or (select public.is_trener())
+         or (coalesce((select auth.jwt() ->> 'email'), '') <> ''
+             and lower(trim("E-mail")) = lower((select auth.jwt() ->> 'email'))));
 create policy klienci_dodawanie_tymczasowo on public.klienci for insert to authenticated
   with check (true);
 
