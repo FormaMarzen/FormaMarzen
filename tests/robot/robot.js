@@ -1593,6 +1593,96 @@ async function flowObserwacjaKlienci() {
   }
 }
 
+// ETAP 3b: zapis na zajęcia zabiera wejście z karnetu przez funkcję w bazie (karnet_zuzyj_wejscie).
+// Zajęcia robota: w weekend – najbliższy poniedziałek (grafik pokazuje wtedy przyszły tydzień), pn–czw – jutro,
+// w piątek – dziś za 4 godziny.
+async function flowZapisWejscie(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const tytul = `ROBOT WEJSCIE ${ts}`;
+  const dzienTyg = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', weekday: 'short' }).format(new Date());
+  const dni = { Sat: 2, Sun: 1, Mon: 1, Tue: 1, Wed: 1, Thu: 1 }[dzienTyg];
+  let t;
+  if (dni) { t = warszawaTeraz(dni * 24 * 60); t.hm = '18:00'; }
+  else {
+    t = warszawaTeraz(240); const dzis = warszawaTeraz(0);
+    if (`${t.y}${t.m}${t.d}` !== `${dzis.y}${dzis.m}${dzis.d}`) { record('klubowicz', 'czynność', 'etap 3b: zapis zabiera wejście', true, { note: 'pominięte (północ)', skipped: true }); return; }
+  }
+  const [z] = await rest('zajecia_jednorazowe', 'post', { title: tytul, start_time: t.hm, end_time: t.hm, trainer: 'Robot', limit_miejsc: 12, display_date: `${t.d}/${t.m}`, full_date_str: `${t.y}-${t.m}-${t.d}` }, tokA) || [];
+  if (!z) { record('klubowicz', 'czynność', 'etap 3b: zapis zabiera wejście', false, { note: 'nie udało się dodać zajęć' }); return; }
+  const klucze = kluczeZajec(z.id, t);
+  const inK = `(${klucze.map(k => `"${k}"`).join(',')})`;
+  const [kl] = await rest(`klienci?select="karnetyKlubowicza",dostepy_dodatkowe&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const kopia = { karnetyKlubowicza: (kl && kl.karnetyKlubowicza) || [], dostepy_dodatkowe: (kl && kl.dostepy_dodatkowe) || [] };
+  const robotKarnet = async () => {
+    const [k] = await rest(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    return ((k && k.karnetyKlubowicza) || []).find(x => x.nazwa === 'ROBOT 10 wejść') || {};
+  };
+  const ostatniWpis = async () => (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+    const waznyDo = dzisWarszawa(30);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { dostepy_dodatkowe: [], karnetyKlubowicza: [{ id: ts, nazwa: 'ROBOT 10 wejść', typKarnetu: 'Na ilość treningów', pozostaloWejsc: 2, poczatkoweWejsc: 10, cena: '300.00 PLN', waznyDo, statusTekst: `Ważny do: ${waznyDo}`, dostepDo: 'wszystkich zajęć' }] }, tokA);
+    const start = await ostatniWpis();
+
+    // 1. Klubowicz zapisuje się na ekranie – baza zabiera 1 wejście (2 → 1), bez wpisu w dzienniku obserwacji
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    // grafik ładuje się po profilu; dni inne niż dziś (w weekend – wszystkie) są zwinięte
+    const expanders = page.locator('button:has-text("POKAŻ ZAJĘCIA")');
+    await page.locator('button:has-text("POKAŻ ZAJĘCIA"), h3[title]').first().waitFor({ timeout: 30000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    for (let i = await expanders.count() - 1; i >= 0; i--) await expanders.nth(i).click({ timeout: 2000 }).catch(() => {});
+    const h = page.locator(`h3[title="${tytul}"]`).first();
+    await h.waitFor({ timeout: 30000 }).catch(() => {});
+    await h.scrollIntoViewIfNeeded().catch(() => {});
+    await h.click({ timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(1500);
+    const btn = page.locator('button:has-text("Zapisz się na zajęcia")').first();
+    const jest = await btn.isVisible({ timeout: 3000 }).catch(() => false);
+    if (!jest) console.log('etap 3b: zajęcia robota', await h.isVisible().catch(() => false) ? 'widoczne' : 'niewidoczne', '| rozwinięć', await expanders.count());
+    if (jest) { await btn.click(); await page.waitForTimeout(3500); }
+    const zapisy = await rest(`zapisy_zajec?select=id,class_key&klient_id=eq.${kid}&class_key=in.${inK}`, 'get', undefined, tokA) || [];
+    const po = await robotKarnet();
+    const wpisy = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${start}`, 'get', undefined, tokA) || [];
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_zapis_wejscie.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3b: zapis na zajęcia zabiera 1 wejście (przez bazę, bez wpisu w dzienniku)',
+      jest && zapisy.length === 1 && po.pozostaloWejsc === 1 && po.statusTekst === `Ważny do: ${waznyDo}` && wpisy.length === 0,
+      { note: `przycisk ${jest}, zapisów ${zapisy.length}, wejść ${po.pozostaloWejsc}, opis „${po.statusTekst}”, dziennik ${wpisy.length}` });
+
+    // 2. Baza: trener zapisuje klubowicza – ostatnie wejście, opis karnetu jak dotąd
+    const klucz = zapisy[0]?.class_key || klucze[0];
+    const rT = await rest('rpc/karnet_zuzyj_wejscie', 'post', { p_klient_id: kid, p_class_key: klucz, p_indeks: 0, p_karnet_id: String(ts), p_nazwa: 'ROBOT 10 wejść' }, tokT);
+    const poT = await robotKarnet();
+    record('trener', 'czynność', 'etap 3b: trener – zabranie wejścia przez bazę (ostatnie: „Zarezerwowano wejścia”)',
+      rT?.ok === true && poT.pozostaloWejsc === 0 && poT.statusTekst === `Zarezerwowano wejścia (wygasa ${waznyDo})` && poT.zeroEntriesGraceUntil === null,
+      { note: `${JSON.stringify(rT).slice(0, 80)}, wejść ${poT.pozostaloWejsc}, „${poT.statusTekst}”` });
+
+    // 3. Zabezpieczenia: bez wejść, bez zapisu, cudzy profil – baza odmawia i niczego nie zmienia
+    const rZero = await rest('rpc/karnet_zuzyj_wejscie', 'post', { p_klient_id: kid, p_class_key: klucz, p_indeks: 0, p_karnet_id: String(ts), p_nazwa: 'ROBOT 10 wejść' }, tokK);
+    const rBez = await rest('rpc/karnet_zuzyj_wejscie', 'post', { p_klient_id: kid, p_class_key: `j_0_${t.d}/${t.m}`, p_indeks: 0 }, tokK);
+    const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+    const rCudzy = anna ? await rest('rpc/karnet_zuzyj_wejscie', 'post', { p_klient_id: anna.id, p_class_key: klucz, p_indeks: 0 }, tokK) : null;
+    const koniec = await robotKarnet();
+    record('klubowicz', 'zabezpieczenie', 'etap 3b: baza nie zabiera wejścia bez wejść, bez zapisu ani z cudzego karnetu',
+      rZero?.ok === false && rBez?.ok === false && (!anna || rCudzy?.ok === false) && koniec.pozostaloWejsc === 0,
+      { note: `${rZero?.powod} / ${rBez?.powod} / ${rCudzy?.powod}, wejść ${koniec.pozostaloWejsc}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'etap 3b: zapis zabiera wejście', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`transakcje?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+  }
+}
+
 // DANE ZDROWOTNE: każdy widzi tylko swoje, administrator – wszystko, gość – nic
 async function flowHealthData(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -3587,7 +3677,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3599,6 +3689,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_HYROX_RODZAJ) await flowHyroxRodzajUI(b, shotsDir);
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
+    if (process.env.ONLY_ZAPIS_WEJSCIE) await flowZapisWejscie(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -3742,6 +3833,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowBuforDb();
   await flowBuforUI(browser, shotsDir);
   await flowDostepyDodatkowe(browser, shotsDir);
+  await flowZapisWejscie(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

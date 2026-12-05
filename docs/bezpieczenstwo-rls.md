@@ -262,6 +262,14 @@ Kolejne kroki etapu 3: przeniesienie tych czynności do funkcji w bazie (zapis/w
 płatności portfelem, zawieszenie, nieobecność u trenera), potem blokada zmian tych pól z telefonu.
 Cofnięcie: `supabase/rollback/20261208090000_klienci_obserwacja_zmian.sql`.
 
+**05.12.2026 – etap 3b – zapis na zajęcia zabiera wejście przez bazę (migracja `20261208100000_karnet_zuzyj_wejscie`):**
+funkcja `karnet_zuzyj_wejscie(klient, klucz_zajęć, numer_karnetu, id, nazwa)` (security definer) – swój profil, trener
+albo administrator; wymaga istniejącego zapisu na te zajęcia; blokuje profil, zmienia tylko wskazany karnet (wejść o 1
+mniej, nigdy więcej) i ustawia opis jak dotąd. Strona (grafik: zapis, lista rezerwowa, zapis klubowicza przez trenera)
+wybiera karnet jak wcześniej i woła funkcję zamiast zapisywać całą listę karnetów; gdy funkcji brak w bazie – po staremu.
+Robot: `flowZapisWejscie` (`ONLY_ZAPIS_WEJSCIE=1`). Cofnięcie: `supabase/rollback/20261208100000_karnet_zuzyj_wejscie.sql`
+(strona sama wraca wtedy do starego zapisu).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
