@@ -1564,6 +1564,35 @@ async function flowKlienciTylkoSwoje() {
   }
 }
 
+// ETAP 3a: dziennik zmian karnetu/portfela/rabatu/blokady robionych z telefonu (tylko zapis, nic nie blokuje)
+async function flowObserwacjaKlienci() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const znak = `robot obserwacja ${Date.now()}`;
+  const [przed] = (await rest(`klienci?select=id,"powodBlokady"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const ostatni = async () => (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+  try {
+    const start = await ostatni();
+    // zwykłe pole (ostatnia wizyta) – bez wpisu; pole chronione (powód blokady) – wpis; administrator – bez wpisu
+    await rest(`klienci?id=eq.${kid}`, 'patch', { last_seen: new Date().toISOString() }, tokK);
+    const st = await rest(`klienci?id=eq.${kid}`, 'patch', { powodBlokady: znak }, tokK);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { powodBlokady: przed?.powodBlokady ?? null }, tokA);
+    await rest('rpc/klienci_obserwacja_zapisz', 'post', { p_klient_id: kid, p_operacja: 'falszywy', p_email_wiersza: '', p_kolumny: ['x'], p_przed: null, p_po: null }, tokK);
+    const wpisy = (await rest(`klienci_zmiany_obserwacja?select=klient_id,operacja,rola,wlasny_profil,kolumny,po&id=gt.${start}&order=id`, 'get', undefined, tokA)) || [];
+    const okZapis = st < 300 && wpisy.length === 1 && wpisy[0].klient_id === kid && wpisy[0].rola === 'klubowicz'
+      && wpisy[0].wlasny_profil === true && JSON.stringify(wpisy[0].kolumny) === '["powodBlokady"]' && wpisy[0].po?.powodBlokady === znak;
+    record('klubowicz', 'zabezpieczenie', 'etap 3a: zmiana chronionego pola z telefonu trafia do dziennika (tylko ona)', okZapis,
+      { note: `status ${st}, wpisy: ${JSON.stringify(wpisy.map(w => [w.rola, w.operacja, w.kolumny])).slice(0, 160)}` });
+    const [poPrzywrocie] = (await rest(`klienci?select="powodBlokady"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+    record('klubowicz', 'czynność', 'etap 3a: dziennik niczego nie blokuje (zmiana zapisana i przywrócona)', st < 300 && poPrzywrocie?.powodBlokady === (przed?.powodBlokady ?? null), { note: '' });
+    const odczytK = await rest('klienci_zmiany_obserwacja?select=id&limit=5', 'get', undefined, tokK);
+    record('klubowicz', 'zabezpieczenie', 'etap 3a: klubowicz nie czyta dziennika', Array.isArray(odczytK) ? odczytK.length === 0 : true,
+      { note: Array.isArray(odczytK) ? `${odczytK.length} wpisów` : JSON.stringify(odczytK).slice(0, 80) });
+  } finally {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { powodBlokady: przed?.powodBlokady ?? null }, tokA);
+  }
+}
+
 // DANE ZDROWOTNE: każdy widzi tylko swoje, administrator – wszystko, gość – nic
 async function flowHealthData(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -3594,6 +3623,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_OBSERWACJA) {
+    await flowObserwacjaKlienci();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_STRAZNIK) {
     await flowStraznikZapisow();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -3609,6 +3643,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await securityProbes();
     await flowGoscBezDanychKlientow();
     await flowKlienciTylkoSwoje();
+    await flowObserwacjaKlienci();
     await flowRecipes();
     await flowNotificationsDb();
     await flowRedukcjaDb();
@@ -3679,6 +3714,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await securityProbes();
   await flowGoscBezDanychKlientow();
   await flowKlienciTylkoSwoje();
+  await flowObserwacjaKlienci();
   await flowRecipes();
   await flowNotificationsDb();
   await flowRedukcjaDb();
