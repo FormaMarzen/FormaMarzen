@@ -252,6 +252,16 @@ z `klienci_lista`. Wyzwalacz kodu polecającego (`generate_client_referral_code`
 Uwaga: powrót automatów do trybu „obserwacja” wymaga najpierw cofnięcia etapu 2 (automaty w przeglądarce czytają
 cudze profile).
 
+**05.12.2026 – ochrona klientów, etap 3a – obserwacja (migracja `20261208090000_klienci_obserwacja_zmian`):** wyzwalacz
+`klienci_obserwacja_trg` zapisuje w tabeli `klienci_zmiany_obserwacja` (czyta tylko administrator) każdą zmianę
+karnetu, portfela, bonusu, rabatu, blokady, ciągłości, zawieszeń, polecenia, dostępów i e-maila zrobioną wprost z telefonu
+klubowicza albo trenera (rola, e-mail, czy własny profil, pola przed/po). Niczego nie blokuje. Pomija administratora,
+serwer i funkcje w bazie (security definer). Nowy profil – tylko pola z treścią. Sprawdzenie, co zmienia aplikacja:
+`select rola, wlasny_profil, kolumny, count(*) from klienci_zmiany_obserwacja group by 1,2,3 order by 4 desc`.
+Kolejne kroki etapu 3: przeniesienie tych czynności do funkcji w bazie (zapis/wypis – wejście z karnetu, zakupy i
+płatności portfelem, zawieszenie, nieobecność u trenera), potem blokada zmian tych pól z telefonu.
+Cofnięcie: `supabase/rollback/20261208090000_klienci_obserwacja_zmian.sql`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
