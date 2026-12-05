@@ -17,6 +17,17 @@ function polaczenie(req: Request) {
   });
 }
 
+// Płatności za karnety (zakup, przedłużenie, rata umowy) rozlicza baza (etap 3e3) – przed bankiem sprawdzamy je w bazie.
+const TYPY_KARNETOW = ['pass_purchase', 'pass_extend', 'contract_installment'];
+
+// Połączenie z uprawnieniami zalogowanej osoby (token z nagłówka) – do sprawdzenia, czyj to profil.
+function polaczenieUzytkownika(naglowek: string) {
+  return createClient(supabaseUrl, process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '', {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: naglowek } },
+  });
+}
+
 export async function POST(req: Request) {
   try {
     const supabase = polaczenie(req);
@@ -42,6 +53,40 @@ export async function POST(req: Request) {
         { success: false, error: 'Brak wymaganych danych transakcji (amount, orderId, userId)' },
         { status: 400 }
       );
+    }
+
+    // BEZPIECZEŃSTWO: płatność tylko za swój profil (administrator widzi wszystkie profile)
+    const naglowek = req.headers.get('authorization') || '';
+    if (!/^Bearer\s+\S+/i.test(naglowek)) {
+      return NextResponse.json({ success: false, error: 'Zaloguj się ponownie, aby rozpocząć płatność.' }, { status: 401 });
+    }
+    const uzytkownik = polaczenieUzytkownika(naglowek);
+    const { data: profil } = await uzytkownik.from('klienci').select('id').eq('id', Number(userId)).maybeSingle();
+    if (!profil) {
+      return NextResponse.json({ success: false, error: 'Płatność dotyczy innego profilu.' }, { status: 403 });
+    }
+
+    // BEZPIECZEŃSTWO: karnet – cena, rabaty, kwota AutoPay i część z portfela sprawdzone w bazie przed bankiem
+    if (TYPY_KARNETOW.includes(String(type || ''))) {
+      const { data: sprawdzenie, error: bladSprawdzenia } = await uzytkownik.rpc('karnet_autopay_przygotuj', {
+        p_klient_id: Number(userId),
+        p_typ: String(type),
+        p_dane: metadata?.rozliczenie ?? null,
+        p_kwota: Math.round(Number(amount) * 100) / 100,
+      });
+      if (bladSprawdzenia) {
+        console.error('[Autopay Init] Sprawdzenie karnetu nie powiodło się:', bladSprawdzenia);
+        return NextResponse.json(
+          { success: false, error: 'Płatność za karnet jest chwilowo niedostępna – spróbuj za kilka minut.' },
+          { status: 503 }
+        );
+      }
+      if (!sprawdzenie?.ok) {
+        return NextResponse.json(
+          { success: false, error: `Nie można rozpocząć płatności: ${sprawdzenie?.powod || 'nieprawidłowe dane'}` },
+          { status: 400 }
+        );
+      }
     }
 
     const serviceId = (process.env.AUTOPAY_SERVICE_ID || '220522').trim();

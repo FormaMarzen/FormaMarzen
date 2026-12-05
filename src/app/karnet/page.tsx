@@ -2031,18 +2031,30 @@ export default function KarnetyPage() {
           ? `Rata ${nextRataStr} ${passToExtend.nazwa}`
           : `Przedluzenie ${passToExtend.nazwa}`;
 
+        // Dane do rozliczenia w bazie (etap 3e3): baza sprawdza je przed bankiem i po płatności sama zapisuje karnet
+        const przedluzonyKarnet = updatedKarnetyList.find(k => k.id === passToExtend.id) || {};
+        const profilAutopay: Record<string, unknown> = { etykieta: appliedLabel || '' };
+        if (!isContract && !appliedDiscountCode && basePriceNum > 150) {
+          profilAutopay.rabat = finalRabatInt;
+          profilAutopay.cyklCiaglosci = finalCyklInt;
+        }
+        if (effectiveDiscount.isBirthday && !appliedDiscountCode) profilAutopay.urodziny_rabat_rok = currentYear;
+        if (ambassadorClaimedTierToPersist) profilAutopay.ambassador_claimed_tier_id = ambassadorClaimedTierToPersist;
+
         const passMetadata = {
-          updatedKarnetyList,
-          urodziny_rabat_rok: (effectiveDiscount.isBirthday && !appliedDiscountCode) ? currentYear : null,
-          finalRabatInt,
-          finalCyklInt,
-          hasLostContinuity: false,
-          has_lost_continuity: false,
+          rozliczenie: {
+            rodzaj: 'przedluz',
+            karnetId: String(passToExtend.id),
+            cena: Math.round(cenaPoRabacie * 100) / 100,
+            karnet: { waznyDo: przedluzonyKarnet.waznyDo, statusTekst: przedluzonyKarnet.statusTekst, cykl: przedluzonyKarnet.cykl },
+            profil: profilAutopay,
+            kodId: appliedDiscountCode?.id || null,
+          },
+          passName: passToExtend.nazwa,
           cenaStr,
           walletDeduction,
           kwota_portfel: walletDeduction,
           kwota_autopay: amountToPayAutopay,
-          newWalletBalance: nowyStanPortfelaStr,
           defKarnetId: defKarnetu?.id || null,
           kod_rabatowy: appliedDiscountCode?.kod || null,
           kodRabatowy: appliedDiscountCode?.kod || null,
@@ -2515,18 +2527,29 @@ export default function KarnetyPage() {
         const orderId = `BUY-${currentUser.id}-${Date.now()}`.substring(0, 32);
         const opisOperacji = `Zakup ${selectedBuyPass}`;
 
+        // Dane do rozliczenia w bazie (etap 3e3): baza sprawdza je przed bankiem i po płatności sama dopisuje karnet
+        const profilAutopay: Record<string, unknown> = { etykieta: appliedLabel || '' };
+        if (!isContract && !appliedDiscountCode && !isFreeOrLowCost && calculatedFirstPayment > 150) {
+          profilAutopay.rabat = finalRabatInt;
+          profilAutopay.cyklCiaglosci = finalCyklInt;
+        }
+        if (effectiveDiscount.isBirthday && !appliedDiscountCode) profilAutopay.urodziny_rabat_rok = currentYear;
+        if (ambassadorClaimedTierToPersist) profilAutopay.ambassador_claimed_tier_id = ambassadorClaimedTierToPersist;
+
         const passMetadata = {
-          updatedKarnetyList,
-          urodziny_rabat_rok: (effectiveDiscount.isBirthday && !appliedDiscountCode) ? currentYear : null,
-          finalRabatInt: isFreeOrLowCost ? (currentUser.rabat || 0) : finalRabatInt,
-          finalCyklInt: isFreeOrLowCost ? (currentUser.cyklCiaglosci || 1) : finalCyklInt,
-          hasLostContinuity: false,
-          has_lost_continuity: false,
+          rozliczenie: {
+            rodzaj: 'kup',
+            nazwa: selectedBuyPass,
+            cena: Math.round(cenaPoRabacie * 100) / 100,
+            karnet: updatedKarnetyList[updatedKarnetyList.length - 1],
+            profil: profilAutopay,
+            kodId: appliedDiscountCode?.id || null,
+          },
+          passName: selectedBuyPass,
           cenaStr,
           walletDeduction,
           kwota_portfel: walletDeduction,
           kwota_autopay: amountToPayAutopay,
-          newWalletBalance: nowyStanPortfelaStr,
           defKarnetId: defKarnetu?.id || null,
           kod_rabatowy: appliedDiscountCode?.kod || null,
           kodRabatowy: appliedDiscountCode?.kod || null,
