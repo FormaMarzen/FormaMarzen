@@ -353,6 +353,8 @@ async function flowPassHistory(page, shotsDir) {
 async function flowTrainerSchedule(page) {
   await page.goto(BASE_URL + '/');
   await waitForApp(page);
+  // w weekend (i w inne dni niż dziś) zajęcia są zwinięte – przycisk „Pokaż zajęcia (N)”
+  await page.getByText('Pokaż zajęcia').first().waitFor({ timeout: 15000 }).then(() => page.getByText('Pokaż zajęcia').first().click()).catch(() => {});
   const tiles = await page.locator('h3[title]').first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
   record('trener', 'czynność', 'grafik trenera pokazuje zajęcia', tiles, { note: tiles ? '' : 'brak zajęć w grafiku' });
 }
