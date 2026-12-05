@@ -3642,25 +3642,13 @@ async function flowAdminOplataRaty(browser, shotsDir) {
         && ostatniWpis.metodaPlatnosci === 'Przelew na konto',
       { note: `kwota w oknie ${kwota}, „Przedłuż” przy umowie: ${przedluzWidoczny}, rata ${u.rata}, ważna ${u.waznyDo}, cena ${u.cena}, opłacona do ${po.umowa_oplacona_do}, blokada ${po.powodBlokady || 'brak'}, historia: ${t?.kwota} ${t?.opis || '-'}` });
 
-    // ten sam przycisk na stronie głównej administratora (lista klientów → ✏️ → „Opłać ratę”), wpłata gotówką
-    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa] }, tokA);
-    const start2 = new Date().toISOString();
+    // tabela KLIENCI ze strony głównej (z okienkiem ✏️ i drugim „Opłać ratę”) została usunięta – rata tylko w profilu klubowicza
     await page.goto(BASE_URL + '/');
     await waitForApp(page);
-    await page.getByPlaceholder(/Szukaj klienta/).fill('Testowy');
-    await page.locator('div.rounded-xl', { has: page.getByRole('heading', { name: /Klient Testowy/ }) }).last().getByTitle('Zarządzaj klubowiczem').click({ timeout: 20000 });
-    await page.getByRole('button', { name: /Opłać ratę/ }).first().click({ timeout: 10000 });
-    await okno.waitFor({ timeout: 10000 });
-    const kwota2 = (await okno.locator('[data-testid=kwota-raty]').innerText().catch(() => '')).trim();
-    await okno.getByRole('button', { name: /Gotówka/ }).click({ timeout: 10000 });
-    await okno.waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
     await page.waitForTimeout(1500);
-    const po2 = await stan();
-    const u2 = (po2.karnetyKlubowicza || []).find(k => k.id === umowa.id) || {};
-    const [t2] = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start2)}`, 'get', undefined, tokA) || [];
-    record('admin', 'czynność', 'umowa: „Opłać ratę” na stronie głównej administratora (gotówka) – cena z karnetu',
-      kwota2 === '249.00 PLN' && u2.rata === '4 / 12' && u2.cena === '249.00 PLN' && Number(t2?.kwota) === 249 && /- Gotówka/.test(t2?.opis || ''),
-      { note: `kwota w oknie ${kwota2}, rata ${u2.rata}, cena ${u2.cena}, historia: ${t2?.kwota} ${t2?.opis || '-'}` });
+    const zarzadzaj = await page.getByTitle('Zarządzaj klubowiczem').count();
+    record('admin', 'czynność', 'strona główna administratora: brak okienka ✏️ „Zarządzaj klubowiczem” (tabela KLIENCI usunięta)',
+      zarzadzaj === 0, { note: `przyciski ✏️: ${zarzadzaj}` });
   } catch (e) {
     for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'admin_oplac_rate_blad.png') }).catch(() => {});
     record('admin', 'czynność', 'umowa: „Opłać ratę” w profilu klubowicza', false, { note: e.message.split('\n')[0].slice(0, 160) });

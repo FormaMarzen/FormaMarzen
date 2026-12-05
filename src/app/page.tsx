@@ -793,7 +793,6 @@ export default function DashboardPage() {
   const [currentTrenerProfile, setCurrentTrenerProfile] = useState<any>(null);
   const [ogloszeniaList, setOgloszeniaList] = useState<any[]>([]);
   
-  const [tableActionClient, setTableActionClient] = useState<any | null>(null);
   const [profileClient, setProfileClient] = useState<any | null>(null);
   
   const [isExtendPassModalOpen, setIsExtendPassModalOpen] = useState(false);
@@ -3691,23 +3690,6 @@ export default function DashboardPage() {
       setIsBuyPassModalOpen(false);
     }
   };
-    const handleDeleteClient = async (id: number) => {
-    if (confirm("Czy na pewno chcesz całkowicie usunąć to konto?")) {
-      await supabase.from('klienci').delete().eq('id', id);
-      setTableActionClient(null);
-      if (profileClient && profileClient.id === id) setProfileClient(null);
-      loadData();
-      showToast("Konto zostało usunięte.");
-    }
-  };
-
-  const handleDeactivateClient = () => {
-    if (confirm("Czy na pewno chcesz dezaktywować tego użytkownika?")) {
-      showToast("Konto zostało dezaktywowane.", 'info');
-      setTableActionClient(null);
-    }
-  };
-
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !profileClient) return;
@@ -7997,105 +7979,6 @@ export default function DashboardPage() {
                   className="bg-blue-600 hover:bg-blue-700 text-white font-black px-6 py-2.5 rounded-xl uppercase tracking-wider shadow-sm transition-colors cursor-pointer"
                 >
                   Zapisz zmianę
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODAL: AKCJE KLUBOWICZA W TABELI */}
-      {tableActionClient && (
-        <div className="fixed inset-0 bg-slate-950/60 z-[60] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl space-y-6 border border-sky-200 relative">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-full bg-slate-200 flex items-center justify-center font-bold text-slate-600 text-base">
-                  👤
-                </div>
-                <div className="text-xs space-y-0.5">
-                  <div className="font-black text-slate-900 text-sm whitespace-nowrap">{tableActionClient.firstName} {tableActionClient.lastName}</div>
-                  <div className="font-mono text-slate-600 flex items-center gap-1.5"><span>📞</span> {tableActionClient.phone || 'Nie podano'}</div>
-                  <div className="text-slate-500 flex items-center gap-1.5 whitespace-nowrap"><span>✉️</span> {tableActionClient.email || 'Nie podano'}</div>
-                </div>
-              </div>
-              <button onClick={() => setTableActionClient(null)} className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center font-bold text-slate-700 cursor-pointer">✕</button>
-            </div>
-            <div className="space-y-2">
-              <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Klubowicz</div>
-              <div className="grid grid-cols-2 gap-2 text-xs font-bold text-slate-700 text-center">
-                <button onClick={() => { openProfile(tableActionClient); setTableActionClient(null); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">✏️</span> Edytuj
-                </button>
-                <button onClick={() => { showToast("Wysłano link do resetu hasła.", 'info'); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🔑</span> Resetuj hasło
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2">
-              <div className="flex justify-between items-center text-xs">
-                <div className="text-[10px] font-black text-slate-400 uppercase tracking-wider">{tableActionClient.karnetyKlubowicza && tableActionClient.karnetyKlubowicza.length > 0 ? tableActionClient.karnetyKlubowicza.map((k:any)=>k.nazwa).join(', ') : 'Brak karnetu'}</div>
-                <div className="bg-slate-100 px-3 py-1 rounded-xl text-slate-700 font-semibold whitespace-nowrap">
-                  <div>Ważny do: {tableActionClient.karnetyKlubowicza && tableActionClient.karnetyKlubowicza.length > 0 ? tableActionClient.karnetyKlubowicza[0].waznyDo : '-'}</div>
-                  <div className="text-[10px] text-slate-500">Cena: {tableActionClient.price || '0.00 PLN'}</div>
-                </div>
-              </div>
-              <div className="grid grid-cols-3 gap-2 text-xs font-bold text-slate-700 text-center">
-                <button onClick={() => { 
-                  openProfile(tableActionClient); 
-                  if (jestUmowa(tableActionClient.karnetyKlubowicza?.[0])) {
-                    otworzOplateRaty(tableActionClient, tableActionClient.karnetyKlubowicza[0]);
-                  } else if(tableActionClient.karnetyKlubowicza?.length > 0) {
-                    const pass = tableActionClient.karnetyKlubowicza[0];
-                    setExtendPassTarget(pass);
-                    setExtendSelectedNewPassName(pass.nazwa);
-                    const defK = dostepneKarnety.find(k => k.nazwa === pass.nazwa);
-                    const isContract = isContractPass(pass) || isContractPass(defK);
-                    if (isContract) {
-                      setExtendNewDate(getContractEndOfMonthDate(pass.waznyDo));
-                    } else {
-                      const curDate = (pass.waznyDo ? new Date(pass.waznyDo) : new Date());
-                      curDate.setMonth(curDate.getMonth() + 1);
-                      setExtendNewDate(curDate.toISOString().split('T')[0]);
-                    }
-                    setIsExtendPassModalOpen(true); 
-                  } else {
-                    setIsExtendPassModalOpen(true); 
-                  }
-                  setTableActionClient(null); 
-                }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  {jestUmowa(tableActionClient.karnetyKlubowicza?.[0])
-                    ? <><span className="text-base">💳</span> Opłać ratę</>
-                    : <><span className="text-base">🕒</span> Przedłuż karnet</>}
-                </button>
-                <button onClick={() => { 
-                  openProfile(tableActionClient); 
-                  if(tableActionClient.karnetyKlubowicza?.length > 0) {
-                    setSuspendPassTarget(tableActionClient.karnetyKlubowicza[0]);
-                    setSuspendStartDate(tableActionClient.karnetyKlubowicza[0].zawieszonyOd || todayStr);
-                    setSuspendEndDate(tableActionClient.karnetyKlubowicza[0].zawieszonyDo || todayStr);
-                    setBlockPassStartDate(tableActionClient.karnetyKlubowicza[0].blokadaOd || todayStr);
-                    setBlockPassEndDate(tableActionClient.karnetyKlubowicza[0].blokadaDo || todayStr);
-                    setBlockMode('days');
-                  }
-                  setIsSuspendModalOpen(true); 
-                  setTableActionClient(null); 
-                }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">⏸️</span> Status karnetu
-                </button>
-                <button onClick={() => { openProfile(tableActionClient); setIsSuspendHistoryModalOpen(true); setTableActionClient(null); }} className="p-3 bg-slate-50 hover:bg-sky-50 hover:text-sky-900 rounded-2xl border border-slate-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">📜</span> Historia zawieszeń
-                </button>
-              </div>
-            </div>
-            <div className="space-y-2 pt-2 border-t border-slate-100">
-              <div className="text-[10px] font-black text-rose-500 uppercase tracking-wider flex items-center gap-1"><span>⚠️</span> DANGER ZONE</div>
-              <div className="grid grid-cols-2 gap-2 text-xs font-bold text-rose-800 text-center">
-                <button onClick={handleDeactivateClient} className="p-3 bg-rose-50 hover:bg-rose-100 rounded-2xl border border-rose-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🔒</span> Dezaktywuj
-                </button>
-                <button onClick={() => handleDeleteClient(tableActionClient.id)} className="p-3 bg-rose-50 hover:bg-rose-100 rounded-2xl border border-rose-200 flex flex-col items-center gap-1.5 transition-colors cursor-pointer">
-                  <span className="text-base">🗑️</span> Całkowicie usuń konto
                 </button>
               </div>
             </div>
