@@ -2185,13 +2185,8 @@ export default function DashboardPage() {
             try { parsedKarnety = JSON.parse(c.karnetyKlubowicza); } catch(e) {}
           }
 
-          const clientEmail = (c['E-mail'] || c.email || '').trim().toLowerCase();
-          const isCurrentLoggedClient = Boolean(userEmail && clientEmail === userEmail.trim().toLowerCase());
-          const shouldPersistPassUpdates = determinedRole === 'admin' || isCurrentLoggedClient;
-
           const futureDates = clientFutureDatesMap.get(Number(c.id)) || [];
           const hasFutureBookings = futureDates.length > 0;
-          let karnetyZmienione = false;
 
           const currentWalletNum = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? '0').replace(/[^0-9.-]+/g, '')) || 0;
           const continuityBroken = c.hasLostContinuity === true || c.hasLostContinuity === 'true';
@@ -2237,14 +2232,12 @@ export default function DashboardPage() {
             const effectiveStart = getPassStartDate(k);
             if (k.statusTekst?.includes('Oczekujący') && effectiveStart && effectiveStart <= todayDateOnly) {
               k.statusTekst = `Ważny do: ${k.waznyDo}`;
-              karnetyZmienione = true;
             }
 
             const isExpiredDate = k.waznyDo && k.waznyDo < todayDateOnly;
             if (!isContract && isExpiredDate && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && k.pozostaloWejsc > 0) {
               k.pozostaloWejsc = 0;
               k.statusTekst = 'Karnet wygasł (wejścia wyzerowane)';
-              karnetyZmienione = true;
             }
 
             if (isQuantity && k.pozostaloWejsc !== null && k.pozostaloWejsc !== undefined && k.pozostaloWejsc <= 0) {
@@ -2257,14 +2250,12 @@ export default function DashboardPage() {
                   : 'Wykorzystano wejścia';
 
                 if (k.zeroEntriesGraceUntil !== null || k.statusTekst !== labelWejsc) {
-                  karnetyZmienione = true;
                   k.zeroEntriesGraceUntil = null;
                   k.statusTekst = labelWejsc;
                 }
               } else if (hasFutureBookings) {
                 if (k.zeroEntriesGraceUntil !== null) {
                   k.zeroEntriesGraceUntil = null;
-                  karnetyZmienione = true;
                 }
                 k.statusTekst = `Zarezerwowano wejścia (wygasa ${k.waznyDo})`;
               } else {
@@ -2273,7 +2264,6 @@ export default function DashboardPage() {
                 const tomorrowStr = tomorrowDate.toISOString().split('T')[0];
 
                 if (!k.zeroEntriesGraceUntil) {
-                  karnetyZmienione = true;
                   k.zeroEntriesGraceUntil = tomorrowStr;
                   if (!k.waznyDo || k.waznyDo < tomorrowStr) {
                     k.waznyDo = tomorrowStr;
@@ -2330,7 +2320,6 @@ export default function DashboardPage() {
                 waznyDo: nextNewExpiry,
                 statusTekst: `Ważny do: ${nextNewExpiry}`
               };
-              karnetyZmienione = true;
               primaryPass = parsedKarnety[0];
             }
             // Automatyczne przedłużanie karnetu z obciążeniem portfela (gdy po końcu karnetu były zapisy w grafiku)
@@ -2349,25 +2338,18 @@ export default function DashboardPage() {
             const isZeroGraceExpired = k.pozostaloWejsc !== null && k.pozostaloWejsc <= 0 && k.zeroEntriesGraceUntil && k.zeroEntriesGraceUntil < todayDateOnly;
 
             if (isZeroGraceExpired || isLowPriceExpired) {
-              karnetyZmienione = true;
               return false;
             }
 
             if (k.waznyDo && k.waznyDo < yesterdayStr && !k.isContract12M) {
-              karnetyZmienione = true;
               return false;
             }
             return true;
           });
 
-          if (karnetyZmienione && shouldPersistPassUpdates) {
-            const updatePayload: any = { 
-              karnetyKlubowicza: parsedKarnety,
-              hasLostContinuity: continuityBroken,
-              continuityBreakNotice: continuityNotice
-            };
-            await supabase.from('klienci').update(updatePayload).eq('id', c.id);
-          }
+          // Zapis karnetów z przeglądarki usunięty (05.12.2026): baza zawsze go odrzucała (nieistniejąca kolumna
+          // continuityBreakNotice), więc nic się nie zapisywało. Koniec karnetu, bufor i ciągłość liczy serwer
+          // (karnety_bufor_przelicz), zawieszenia – karnet_zawieszenia_zakoncz. Strona tylko wyświetla stan.
 
           const powiazanyTrener = trenerzyData?.find((t: any) => t.email && t.email === (c['E-mail'] || c.email));
           const clientTransakcje = (determinedRole === 'admin' && tData) ? tData.filter((t: any) => t.klient_id === c.id) : [];

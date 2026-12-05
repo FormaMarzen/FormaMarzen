@@ -359,6 +359,13 @@ decyzji), więc kod jest usunięty, a nie przeniesiony na serwer. Strony nie zap
 Karnet po terminie obsługuje bufor karnetów na serwerze (`karnety_bufor_przelicz`, od 04.12.2026). Stare wpisy w historii zostają (filtry ich
 wyświetlania bez zmian). Robot: `flowBezAutoPrzedluzenia` (`ONLY_BEZ_AUTO_PRZEDLUZENIA=1`). Cofnięcie: wycofanie PR.
 
+**Strona główna i Karnet bez zapisu karnetu z przeglądarki (05.12.2026, bez migracji):** obie strony przy otwarciu próbowały
+zapisać karnety klubowicza razem z kolumną `continuityBreakNotice`, której nie ma w tabeli `klienci` – baza zawsze odrzucała
+cały zapis (błąd PGRST204), więc nic się nie zapisywało. Zapis usunięty (decyzja właściciela), zamiast włączania starej logiki
+przeglądarki: koniec karnetu, bufor i ciągłość liczy serwer (`karnety_bufor_przelicz`), zawieszenia – `karnet_zawieszenia_zakoncz`.
+Strony tylko wyświetlają stan. Zostaje zapis `last_seen`. Raporty → Klienci (admin) zapisuje jak dotąd – do przeniesienia
+w etapie 3. Robot: `flowBezZapisuKarnetuZPrzegladarki` (`ONLY_BEZ_ZAPISU_KARNETU=1`). Cofnięcie: wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
