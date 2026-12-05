@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { authFetch } from '@/lib/authFetch';
+import { zaplacPortfelemPrzezBaze } from '@/lib/portfelZakup';
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -696,32 +697,47 @@ export default function OdziezPage() {
           return;
         }
 
-        const newWalletNum = currentUser.rawWalletNum - price;
-        const newWalletStr = `${newWalletNum.toFixed(2)} PLN`;
+        const noweZamowienie = {
+          kampania_id: campaign.id,
+          klient_id: currentUser.id,
+          klient_imie_nazwisko: currentUser.fullName,
+          klient_email: currentUser["E-mail"] || currentUser.email,
+          wariant: selectedVariant,
+          rozmiar: selectedSize,
+          kwota: price,
+          metoda_platnosci: 'wallet',
+          status_platnosci: 'oplacone',
+          oplacone_at: new Date().toISOString(),
+          admin_odczytane: false
+        };
 
-        await Promise.all([
-          Promise.resolve(supabase.from('klienci').update({ Portfel: newWalletStr }).eq('id', currentUser.id)),
-          Promise.resolve(supabase.from('transakcje').insert([{
-            klient_id: currentUser.id,
-            kwota: -price,
-            typ_operacji: 'Zakup odzież',
-            opis: `Zamówienie koszulki klubowej - ${selectedVariant} (${selectedSize})`,
-            data: new Date().toISOString()
-          }])),
-          Promise.resolve(supabase.from('odziez_zamowienia').insert([{
-            kampania_id: campaign.id,
-            klient_id: currentUser.id,
-            klient_imie_nazwisko: currentUser.fullName,
-            klient_email: currentUser["E-mail"] || currentUser.email,
-            wariant: selectedVariant,
-            rozmiar: selectedSize,
-            kwota: price,
-            metoda_platnosci: 'wallet',
-            status_platnosci: 'oplacone',
-            oplacone_at: new Date().toISOString(),
-            admin_odczytane: false
-          }]))
-        ]);
+        // Najpierw zamówienie, potem opłata przez bazę (cena kampanii, bez zejścia poniżej zera, raz na zamówienie).
+        const { data: zam, error: zamErr } = await supabase.from('odziez_zamowienia').insert([noweZamowienie]).select('id').single();
+        if (zamErr || !zam) throw new Error(zamErr?.message || 'Nie udało się zapisać zamówienia.');
+        const platnosc = await zaplacPortfelemPrzezBaze(supabase, 'odziez', zam.id);
+        if (platnosc && !platnosc.ok) {
+          alert(platnosc.powod === 'brak środków w portfelu'
+            ? `Niewystarczające środki w portfelu. Zamówienie czeka na płatność – zgłoś się do klubu albo doładuj portfel.`
+            : `Nie udało się opłacić zamówienia z portfela: ${platnosc.powod || 'błąd'}`);
+          setIsOrderModalOpen(false);
+          await loadCampaignAndOrders(campaign, currentUser, isAdmin);
+          return;
+        }
+        if (!platnosc) {
+          // baza bez nowej funkcji – stary sposób
+          const newWalletNum = currentUser.rawWalletNum - price;
+          const newWalletStr = `${newWalletNum.toFixed(2)} PLN`;
+          await Promise.all([
+            Promise.resolve(supabase.from('klienci').update({ Portfel: newWalletStr }).eq('id', currentUser.id)),
+            Promise.resolve(supabase.from('transakcje').insert([{
+              klient_id: currentUser.id,
+              kwota: -price,
+              typ_operacji: 'Zakup odzież',
+              opis: `Zamówienie koszulki klubowej - ${selectedVariant} (${selectedSize})`,
+              data: new Date().toISOString()
+            }]))
+          ]);
+        }
 
         sendAdminPushNotification(currentUser.fullName, selectedVariant, selectedSize);
 

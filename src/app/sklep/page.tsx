@@ -5,6 +5,7 @@ import Image from 'next/image';
 import { supabase } from '../raporty/klienci/supabase';
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
+import { zaplacPortfelemPrzezBaze, kwotaPortfelaTekst } from '@/lib/portfelZakup';
 import { 
   Search, 
   ShoppingBag, 
@@ -899,10 +900,21 @@ export default function ShopPage() {
       if (itemsError) throw new Error(itemsError.message);
 
       if (isWalletPayment) {
-        const newWalletNum = clientWalletBalance - cartTotal;
-        const newWalletStr = `${newWalletNum.toFixed(2)} PLN`;
+        let newWalletStr = `${(clientWalletBalance - cartTotal).toFixed(2)} PLN`;
 
-        if (currentClientRecord?.id) {
+        // Opłatę pobiera baza (cena z produktów, bez zejścia poniżej zera, raz na zamówienie).
+        const platnosc = await zaplacPortfelemPrzezBaze(supabase, 'sklep', orderData.id);
+        if (platnosc) {
+          if (!platnosc.ok) {
+            await fetchLoggedMemberData();
+            throw new Error(platnosc.powod === 'brak środków w portfelu'
+              ? `Niewystarczające środki w portfelu. Zamówienie czeka na płatność – wybierz AutoPay lub doładuj portfel.`
+              : (platnosc.powod || 'Nie udało się opłacić zamówienia z portfela.'));
+          }
+          newWalletStr = kwotaPortfelaTekst(platnosc.portfel);
+        } else if (currentClientRecord?.id) {
+          // baza bez nowej funkcji – stary sposób
+          const newWalletNum = clientWalletBalance - cartTotal;
           await supabase
             .from('klienci')
             .update({

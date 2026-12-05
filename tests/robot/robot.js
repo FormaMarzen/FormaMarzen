@@ -2890,6 +2890,132 @@ async function flowBuforDb() {
   record('admin', 'bufor', 'bufor: administrator może czytać dziennik bufora', Array.isArray(dzA), { note: JSON.stringify(dzA).slice(0, 80) });
 }
 
+
+// ETAP 3d: zakupy opłacane portfelem przez bazę (portfel_zaplac_zakup) – sklep, odzież, wpisowe do wyzwania.
+async function flowPortfelZakupy(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const znak = `${stamp()} robot-portfel-zakup`;
+  const [kl] = await rest(`klienci?select=portfel,"Portfel",portfel_bonus&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const portfel = async () => {
+    const [k] = await rest(`klienci?select=portfel,"Portfel",portfel_bonus&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    return k || {};
+  };
+  // bonus zmienia tylko funkcja administratora (wyzwalacz portfela); zejście do zera zeruje bonus
+  const ustaw = async (kwota, bonus = 0) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota - bonus, Portfel: `${(kwota - bonus).toFixed(2)} PLN` }, tokA);
+    if (bonus > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: bonus, p_rodzaj: 'bonus', p_opis: 'robot' }, tokA);
+  };
+  const zaplac = (rodzaj, id, tok = tokK, klient = null) => rest('rpc/portfel_zaplac_zakup', 'post', { p_rodzaj: rodzaj, p_id: String(id), p_klient_id: klient }, tok);
+  const ostatniWpis = async () => (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+  let prod = null, kamp = null, ed = null;
+  const zamowienia = [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    [prod] = await rest('products', 'post', { name: znak, category: 'Inne', price: 5, stock: 10, is_active: true, display_order: -1 }, tokA) || [];
+    [kamp] = await rest('odziez_kampanie', 'post', { tytul: znak, cena: 8, min_osob: 3, status: 'aktywny', expires_at: new Date(Date.now() + 30 * 864e5).toISOString() }, tokA) || [];
+    [ed] = await rest('klub_redukcja_edycje', 'post', { nazwa: znak, data_start: dzisWarszawa(0), data_koniec: dzisWarszawa(30), status: 'zapisy', min_uczestnikow: 1, wpisowe_kwota: 30 }, tokA) || [];
+    if (!prod || !kamp || !ed) throw new Error('przygotowanie danych');
+    const start = await ostatniWpis();
+
+    // 1. Sklep: cena z produktów (strona podaje zaniżoną), bonus schodzi pierwszy, raz na zamówienie
+    await ustaw(20, 4);
+    const [zam] = await rest('orders', 'post', { customer_name: 'Robot', customer_email: ACCOUNTS.klubowicz.email, customer_phone: '-', shipping_notes: '', payment_method: 'Portfel', total_amount: 0.02, status: 'opłacone' }, tokK) || [];
+    if (zam) zamowienia.push(zam.id);
+    if (zam) await rest('order_items', 'post', { order_id: zam.id, product_id: prod.id, product_name: znak, quantity: 2, unit_price: 0.01 }, tokK);
+    const r1 = zam ? await zaplac('sklep', zam.id) : null;
+    const po1 = await portfel();
+    const [z1] = zam ? await rest(`orders?select=status,total_amount,portfel_pobrano_at&id=eq.${zam.id}`, 'get', undefined, tokA) || [] : [];
+    const [t1] = zam ? await rest(`transakcje?select=kwota,typ_operacji&klient_id=eq.${kid}&opis=like.${encodeURIComponent(`*#${zam.id.slice(0, 8)}*`)}`, 'get', undefined, tokA) || [] : [];
+    const r1b = zam ? await zaplac('sklep', zam.id) : null;
+    const po1b = await portfel();
+    record('klubowicz', 'czynność', 'etap 3d: sklep – baza pobiera z portfela cenę z produktów (raz), bonus schodzi pierwszy',
+      r1?.ok === true && Number(r1.kwota) === 10 && Number(po1.portfel) === 10 && Number(po1.portfel_bonus) === 0 && po1.Portfel === '10.00 PLN'
+        && z1?.status === 'opłacone' && Number(z1?.total_amount) === 10 && !!z1?.portfel_pobrano_at && Number(t1?.kwota) === -10
+        && r1b?.ok === false && Number(po1b.portfel) === 10,
+      { note: `${JSON.stringify(r1).slice(0, 70)}, portfel ${po1.Portfel}/bonus ${po1.portfel_bonus}, zamówienie ${z1?.status}/${z1?.total_amount}, historia ${t1?.kwota}, drugi raz: ${r1b?.powod}` });
+
+    // 2. Odzież: brak środków – bez zejścia poniżej zera, zamówienie czeka na płatność
+    await ustaw(5);
+    const [zo] = await rest('odziez_zamowienia', 'post', { kampania_id: kamp.id, klient_id: kid, klient_imie_nazwisko: 'Robot', klient_email: ACCOUNTS.klubowicz.email, wariant: 'MĘSKA', rozmiar: 'M', kwota: 1, metoda_platnosci: 'wallet', status_platnosci: 'oplacone' }, tokK) || [];
+    const r2 = zo ? await zaplac('odziez', zo.id) : null;
+    const po2 = await portfel();
+    const [zo2] = zo ? await rest(`odziez_zamowienia?select=status_platnosci,portfel_pobrano_at&id=eq.${zo.id}`, 'get', undefined, tokA) || [] : [];
+    record('klubowicz', 'zabezpieczenie', 'etap 3d: odzież – za mało w portfelu: bez długu, zamówienie czeka na płatność',
+      r2?.ok === false && r2?.powod === 'brak środków w portfelu' && Number(po2.portfel) === 5 && zo2?.status_platnosci === 'oczekuje' && !zo2?.portfel_pobrano_at,
+      { note: `${r2?.powod}, portfel ${po2.Portfel}, zamówienie ${zo2?.status_platnosci}` });
+
+    // 3. Wpisowe: cena z edycji, uczestnik opłacony, drugi raz nie; za kogoś innego – tylko trener/administrator
+    await ustaw(50);
+    const rCudzy = anna ? await zaplac('redukcja', ed.id, tokK, anna.id) : null;
+    const r3 = await zaplac('redukcja', ed.id);
+    const r3b = await zaplac('redukcja', ed.id);
+    const po3 = await portfel();
+    const [u3] = await rest(`klub_redukcja_uczestnicy?select=oplacone,metoda_platnosci&edycja_id=eq.${ed.id}&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3d: wpisowe do wyzwania – baza pobiera wpisowe edycji (raz) i zapisuje uczestnika',
+      r3?.ok === true && Number(r3.kwota) === 30 && Number(po3.portfel) === 20 && u3?.oplacone === true && u3?.metoda_platnosci === 'portfel'
+        && r3b?.powod === 'wpisowe już opłacone' && (!anna || rCudzy?.powod === 'brak uprawnień'),
+      { note: `${JSON.stringify(r3).slice(0, 60)}, portfel ${po3.Portfel}, uczestnik ${u3?.oplacone}/${u3?.metoda_platnosci}, drugi: ${r3b?.powod}, cudzy: ${rCudzy?.powod}` });
+
+    // 4. Trener nie opłaci z portfela klubowicza zamówienia ze sklepu ani odzieży (tylko wpisowe)
+    const rT = zo ? await zaplac('odziez', zo.id, tokT, kid) : null;
+    const wpisy = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${start}`, 'get', undefined, tokA) || [];
+    record('trener', 'zabezpieczenie', 'etap 3d: trener nie płaci portfelem klubowicza za zakupy; brak wpisów w dzienniku',
+      rT?.powod === 'brak uprawnień' && wpisy.length === 0,
+      { note: `${rT?.powod}, dziennik ${wpisy.length}` });
+
+    // 5. Ekran: klubowicz zamawia koszulkę z portfela (8 zł z 20 zł)
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/odziez');
+    await waitForApp(page);
+    const wybor = page.locator('select').filter({ hasText: znak });
+    await page.getByText(/Stan zbiórki/).first().waitFor({ timeout: 20000 }).catch(() => {});
+    if (await wybor.count()) {
+      const opcja = await wybor.first().locator('option', { hasText: znak }).getAttribute('value');
+      await wybor.first().selectOption(opcja);
+    }
+    await page.getByRole('button', { name: /Zamów koszulkę teraz/ }).click({ timeout: 15000 });
+    await page.getByRole('button', { name: 'DAMSKA', exact: true }).click();
+    await page.getByRole('button', { name: 'L', exact: true }).click();
+    await page.getByRole('button', { name: /Portfel \(/ }).click();
+    await page.getByRole('button', { name: /Opłać 8 zł/ }).click();
+    await page.waitForTimeout(4000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_odziez_portfel.png') }).catch(() => {});
+    const po5 = await portfel();
+    const [z5] = await rest(`odziez_zamowienia?select=id,status_platnosci,kwota,portfel_pobrano_at&kampania_id=eq.${kamp.id}&rozmiar=eq.L`, 'get', undefined, tokA) || [];
+    const [t5] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.${encodeURIComponent('Zakup odzież')}&order=created_at.desc&limit=1`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3d: odzież (ekran) – zakup z portfela przez bazę',
+      Number(po5.portfel) === 12 && z5?.status_platnosci === 'oplacone' && Number(z5?.kwota) === 8 && !!z5?.portfel_pobrano_at && Number(t5?.kwota) === -8,
+      { note: `portfel ${po5.Portfel}, zamówienie ${z5?.status_platnosci}/${z5?.kwota}, historia ${t5?.kwota}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_portfel_zakup_blad.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3d: zakupy portfelem', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    for (const id of zamowienia) {
+      await rest(`order_items?order_id=eq.${id}`, 'delete', undefined, tokA);
+      await rest(`orders?id=eq.${id}`, 'delete', undefined, tokA);
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=in.(sklep_portfel,redukcja_fee_portfel,${encodeURIComponent('"Zakup odzież"')})`, 'delete', undefined, tokA);
+    if (prod) await rest(`products?id=eq.${prod.id}`, 'delete', undefined, tokA);
+    if (kamp) {
+      await rest(`odziez_wyswietlenia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+      await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+      await rest(`odziez_kampanie?id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    }
+    if (ed) {
+      await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed.id}`, 'delete', undefined, tokA);
+      await rest(`klub_redukcja_edycje?id=eq.${ed.id}`, 'delete', undefined, tokA);
+    }
+    if (kl) await ustaw(Number(kl.portfel) || 0, Number(kl.portfel_bonus) || 0).catch(() => {});
+    await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+  }
+}
+
 const dzisWarszawa = (plusDni = 0) => new Date(Date.now() + plusDni * 86400000).toLocaleDateString('sv-SE', { timeZone: 'Europe/Warsaw' });
 
 async function flowBuforUI(browser, shotsDir) {
@@ -3745,7 +3871,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3758,6 +3884,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_BUFOR) { await flowBuforDb(); await flowBuforUI(b, shotsDir); }
     if (process.env.ONLY_DOSTEPY) await flowDostepyDodatkowe(b, shotsDir);
     if (process.env.ONLY_ZAPIS_WEJSCIE) await flowZapisWejscie(b, shotsDir);
+    if (process.env.ONLY_PORTFEL_ZAKUP) await flowPortfelZakupy(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -3902,6 +4029,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowBuforUI(browser, shotsDir);
   await flowDostepyDodatkowe(browser, shotsDir);
   await flowZapisWejscie(browser, shotsDir);
+  await flowPortfelZakupy(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;

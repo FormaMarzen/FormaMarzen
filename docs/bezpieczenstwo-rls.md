@@ -281,6 +281,18 @@ istniejącego zapisu i limit wejść z zakupu. Robot: `flowZapisWejscie` (`ONLY_
 Znane osobno (poza 3c): „Moje zapisy” nie rozpoznaje zajęć jednorazowych (klucz `j_…`) – pokazuje je w historii.
 Cofnięcie: `supabase/rollback/20261208110000_zapis_wypisz.sql` (strona sama wraca wtedy do starego sposobu).
 
+**05.12.2026 – etap 3d – zakupy portfelem przez bazę (migracja `20261208120000_portfel_zaplac_zakup`):**
+funkcja `portfel_zaplac_zakup(rodzaj, id, klient)` (security definer) dla sklepu (id zamówienia), odzieży klubowej
+(id zamówienia) i wpisowego do wyzwania redukcji (id edycji). Cenę bierze baza (produkty / kampania / wpisowe edycji),
+blokuje profil, nie pozwala zejść poniżej zera (brak środków – zamówienie wraca do „czeka na płatność”), każde
+zamówienie opłaca tylko raz (nowa kolumna `portfel_pobrano_at` w `orders` i `odziez_zamowienia`), wyzwanie raz na edycję
+(zapisuje też uczestnika), dopisuje historię (`sklep_portfel`, `Zakup odzież`, `redukcja_fee_portfel` – wpisowe portfelem
+dotąd nie miało wpisu). Bonus schodzi pierwszy (wyzwalacz portfela). Swój profil; wpisowe za kogoś – trener/administrator.
+Strony: sklep, odzież, Analiza formy (wyzwanie); gdy funkcji brak – po staremu. Zwroty i zamówienia ręczne robi
+administrator (bez zmian). Do etapu końcowego: klubowicz wciąż może sam oznaczyć zamówienie/udział jako opłacony –
+zablokujemy to razem z polami portfela. Robot: `flowPortfelZakupy` (`ONLY_PORTFEL_ZAKUP=1`).
+Cofnięcie: `supabase/rollback/20261208120000_portfel_zaplac_zakup.sql`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
