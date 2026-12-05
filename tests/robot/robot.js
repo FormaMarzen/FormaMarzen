@@ -2399,6 +2399,9 @@ async function flowAutomatyUI(browser, shotsDir) {
   const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
   const tryb = await rest('rpc/automaty_tryb', 'post', {});
   if (tryb !== 'wykonanie') { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (tryb obserwacja)', skipped: true }); return; }
+  // automaty w bazie działają tylko pn–pt (automat_zajecia: w sobotę i niedzielę klub nie ma zajęć)
+  const dzienTyg = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', weekday: 'short' }).format(new Date());
+  if (dzienTyg === 'Sat' || dzienTyg === 'Sun') { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (weekend – automaty działają pn–pt)', skipped: true }); return; }
   await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, tokA);
   const z = await utworzZajeciaRobota(tokA, `ROBOT Awans UI ${Date.now()}`, 240);
   const zO = await utworzZajeciaRobota(tokA, `Brzuch ROBOT UI ${Date.now()}`, 30);
