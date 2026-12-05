@@ -1155,8 +1155,7 @@ export default function KarnetyPage() {
             const futureBookingDates = clientFutureBookingDatesMap.get(Number(c.id)) || [];
             const hasFutureBookings = futureBookingDates.length > 0;
             let karnetyChanged = false;
-            let walletChanged = false;
-            let currentWalletAmount = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? 0).replace(/[^0-9.-]/g, '')) || 0;
+            const currentWalletAmount = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? 0).replace(/[^0-9.-]/g, '')) || 0;
             let continuityBroken = c.hasLostContinuity === true || c.hasLostContinuity === 'true' || c.has_lost_continuity === true;
 
             let tempKarnety = parsedKarnety.map((k: any) => {
@@ -1277,66 +1276,9 @@ export default function KarnetyPage() {
                   statusTekst: `Ważny do: ${nextNewExpiry}`
                 };
                 karnetyChanged = true;
-              } else if (isPrimaryFinished && waitingPassIndex === -1 && isTimeBased) {
-                const hasBookingsAfterExpiry = futureBookingDates.some((bookingDate: string) => bookingDate > (primaryPass.waznyDo || todayDateOnly));
-                const alreadyExtendedForThisExpiry = primaryPass.lastAutoExtendedForExpiry === primaryPass.waznyDo;
-
-                if (hasBookingsAfterExpiry && !alreadyExtendedForThisExpiry) {
-                  const defKarnetu = dostepneKarnety.find(dk => dk.nazwa === primaryPass.nazwa);
-                  const basePrice = defKarnetu ? parseFloat(defKarnetu.cena) : (parseFloat(String(primaryPass.cena).replace(/[^0-9.-]/g, '')) || 0);
-                  
-                  const currentDiscountPercent = typeof c.rabat === 'number' ? c.rabat : (parseFloat(String(c.discount || '0').replace(/[^0-9.]/g, '')) || 0);
-                  const priceAfterDiscount = basePrice * (1 - currentDiscountPercent / 100);
-
-                  const extendedExpiry = getCalendarExpiryDate(todayDateOnly, defKarnetu?.limitCzasowy || defKarnetu?.dlugosc || primaryPass.dlugosc || '1 miesiąc');
-                  const oldExpiryStr = primaryPass.waznyDo;
-                  
-                  currentWalletAmount -= priceAfterDiscount;
-                  walletChanged = true;
-                  continuityBroken = true;
-
-                  const noticeExpiry = new Date();
-                  noticeExpiry.setDate(noticeExpiry.getDate() + 21);
-
-                  continuityNotice = {
-                    brokenAt: todayDateOnly,
-                    expiresAt: noticeExpiry.toISOString().split('T')[0],
-                    extendedPassName: primaryPass.nazwa,
-                    reason: `Karnet ${primaryPass.nazwa} wygasł w dniu ${oldExpiryStr}, lecz posiadałeś aktywne zapisy w grafiku. Karnet został automatycznie przedłużony o kolejny okres, a ciągłość została przerwana.`
-                  };
-
-                  tempKarnety[0] = {
-                    ...primaryPass,
-                    waznyDo: extendedExpiry,
-                    pozostaloWejsc: null,
-                    lastAutoExtendedForExpiry: oldExpiryStr,
-                    statusTekst: `Ważny do: ${extendedExpiry} (Auto-przedłużenie)`
-                  };
-
-                  karnetyChanged = true;
-
-                  const { data: existingTx } = await supabase
-                    .from('transakcje')
-                    .select('id')
-                    .eq('klient_id', c.id)
-                    .eq('typ_operacji', 'auto_przedluzenie_karnetu')
-                    .gte('created_at', `${todayDateOnly}T00:00:00`)
-                    .limit(1);
-
-                  if (!existingTx || existingTx.length === 0) {
-                    await supabase.from('transakcje').insert([{
-                      klient_id: c.id,
-                      typ_operacji: 'auto_przedluzenie_karnetu',
-                      kwota: -priceAfterDiscount,
-                      opis: `Automatyczne przedłużenie karnetu: ${primaryPass.nazwa} z powodu przyszłych rezerwacji w grafiku. Obciążono portfel kwotą ${priceAfterDiscount.toFixed(2)} PLN. Ciągłość przerwana.`,
-                      kwota_autopay: 0,
-                      kwota_portfel: priceAfterDiscount,
-                      kod_rabatowy: null,
-                      rabat_kwota: 0
-                    }]);
-                  }
-                }
               }
+              // Automatyczne przedłużanie karnetu z obciążeniem portfela (gdy po końcu karnetu były zapisy w grafiku)
+              // zostało usunięte – właściciel zrezygnował z tej zasady (etap 3h, 05.12.2026).
             }
 
             if (continuityNotice && continuityNotice.expiresAt && continuityNotice.expiresAt < todayDateOnly) {
@@ -1392,7 +1334,7 @@ export default function KarnetyPage() {
 
             const shouldPersistContinuityLoss = continuityBroken && (c.has_lost_continuity !== true && c.hasLostContinuity !== true || (c.rabat !== undefined && c.rabat !== null && Number(c.rabat) > 0));
 
-            if (karnetyChanged || walletChanged || shouldPersistContinuityLoss) {
+            if (karnetyChanged || shouldPersistContinuityLoss) {
               try {
                 const latestExpiryDate = verifiedKarnety.map(k => k.waznyDo).filter(Boolean).sort().reverse()[0] || c.Wygasa;
 
@@ -1408,10 +1350,6 @@ export default function KarnetyPage() {
                   } : {})
                 };
 
-                if (walletChanged) {
-                  updatePayload.Portfel = `${currentWalletAmount.toFixed(2)} PLN`;
-                  updatePayload.portfel = currentWalletAmount;
-                }
 
                 await supabase.from('klienci').update(updatePayload).eq('id', c.id);
               } catch (errDb) {

@@ -2192,10 +2192,9 @@ export default function DashboardPage() {
           const futureDates = clientFutureDatesMap.get(Number(c.id)) || [];
           const hasFutureBookings = futureDates.length > 0;
           let karnetyZmienione = false;
-          let walletChanged = false;
 
-          let currentWalletNum = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? '0').replace(/[^0-9.-]+/g, '')) || 0;
-          let continuityBroken = c.hasLostContinuity === true || c.hasLostContinuity === 'true';
+          const currentWalletNum = parseFloat(String(c.Portfel ?? c.portfel ?? c.wallet ?? '0').replace(/[^0-9.-]+/g, '')) || 0;
+          const continuityBroken = c.hasLostContinuity === true || c.hasLostContinuity === 'true';
 
           let continuityNotice = c.continuityBreakNotice || c.continuity_break_notice || null;
           if (typeof continuityNotice === 'string') {
@@ -2333,49 +2332,10 @@ export default function DashboardPage() {
               };
               karnetyZmienione = true;
               primaryPass = parsedKarnety[0];
-            } else if (isPrimaryFinished && waitingPassIndex === -1 && isTimeBased && shouldPersistPassUpdates) {
-              const hasBookingsAfterExpiry = futureDates.some(bDate => bDate > (primaryPass.waznyDo || todayDateOnly));
-              if (hasBookingsAfterExpiry) {
-                const defKarnetu = ustrukturyzowaneKarnetyDef.find(dk => (dk.nazwa || '').trim().toLowerCase() === (primaryPass.nazwa || '').trim().toLowerCase());
-                const basePrice = defKarnetu ? parseFloat(defKarnetu.cena) : (parseFloat(String(primaryPass.cena).replace(/[^0-9.-]/g, '')) || 0);
-
-                const effDisc = getEffectiveDiscount(c, false, basePrice);
-                const priceAfterDiscount = basePrice * (1 - effDisc.percent / 100);
-
-                const extExpDate = new Date();
-                extExpDate.setDate(extExpDate.getDate() + 30);
-                const extendedExpiry = extExpDate.toISOString().split('T')[0];
-
-                currentWalletNum -= priceAfterDiscount;
-                walletChanged = true;
-                continuityBroken = true;
-
-                const noticeExpiry = new Date();
-                noticeExpiry.setDate(noticeExpiry.getDate() + 21);
-
-                continuityNotice = {
-                  brokenAt: todayDateOnly,
-                  expiresAt: noticeExpiry.toISOString().split('T')[0],
-                  extendedPassName: primaryPass.nazwa,
-                  reason: `Karnet ${primaryPass.nazwa} wygasł w dniu ${primaryPass.waznyDo}, lecz klubowicz posiadał aktywne zapisy w grafiku. Karnet został automatycznie przedłużony, naliczono zadłużenie w portfelu (${priceAfterDiscount.toFixed(2)} PLN), a ciągłość została przerwana.`
-                };
-
-                parsedKarnety[0] = {
-                  ...primaryPass,
-                  waznyDo: extendedExpiry,
-                  pozostaloWejsc: null,
-                  statusTekst: `Ważny do: ${extendedExpiry} (Auto-przedłużenie)`
-                };
-                karnetyZmienione = true;
-
-                await supabase.from('transakcje').insert([{
-                  klient_id: c.id,
-                  typ_operacji: 'auto_przedluzenie_karnetu',
-                  kwota: -priceAfterDiscount,
-                  opis: `Automatyczne przedłużenie karnetu: ${primaryPass.nazwa} z powodu przyszłych rezerwacji w grafiku. Obciążono portfel kwotą ${priceAfterDiscount.toFixed(2)} PLN. Ciągłość przerwana.`
-                }]);
-              }
             }
+            // Automatyczne przedłużanie karnetu z obciążeniem portfela (gdy po końcu karnetu były zapisy w grafiku)
+            // zostało usunięte – właściciel zrezygnował z tej zasady (etap 3h, 05.12.2026). Zapisy po końcu karnetu
+            // obsługuje bufor karnetów na serwerze.
           }
 
           parsedKarnety = parsedKarnety.filter((k: any) => {
@@ -2400,16 +2360,12 @@ export default function DashboardPage() {
             return true;
           });
 
-          if ((karnetyZmienione || walletChanged) && shouldPersistPassUpdates) {
+          if (karnetyZmienione && shouldPersistPassUpdates) {
             const updatePayload: any = { 
               karnetyKlubowicza: parsedKarnety,
               hasLostContinuity: continuityBroken,
               continuityBreakNotice: continuityNotice
             };
-            if (walletChanged) {
-              updatePayload.Portfel = `${currentWalletNum.toFixed(2)} PLN`;
-              updatePayload.portfel = currentWalletNum;
-            }
             await supabase.from('klienci').update(updatePayload).eq('id', c.id);
           }
 
