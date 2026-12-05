@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { createClient } from '@supabase/supabase-js';
+import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -95,12 +96,20 @@ export default function AmbasadorKlubowiczPage() {
             is_qualified,
             status,
             created_at,
-            referred:referred_client_id (id, "Imię", "Nazwisko")
+            referred_client_id
           `)
           .eq('referrer_id', clientData.id)
           .order('created_at', { ascending: false });
 
-        setReferrals((refData as unknown as ReferralItem[]) || []);
+        // PRYWATNOŚĆ: imiona poleconych osób z listy klubowiczów (profile innych osób nie są dostępne bezpośrednio)
+        const poleceni = ((refData || []) as any[]);
+        const idsPoleconych = Array.from(new Set(poleceni.map(r => r.referred_client_id).filter(Boolean)));
+        const listaPoleconych = idsPoleconych.length > 0 ? ((await pobierzListeKlientow(supabase as any, idsPoleconych)) || []) : [];
+        const osobyPoId = new Map(listaPoleconych.map((k: any) => [String(k.id), k]));
+        setReferrals(poleceni.map(r => {
+          const k: any = osobyPoId.get(String(r.referred_client_id));
+          return { ...r, referred: k ? { id: k.id, Imię: k['Imię'], Nazwisko: k['Nazwisko'] } : null };
+        }) as unknown as ReferralItem[]);
       }
 
       // 4. Pobierz aktywne progi programu

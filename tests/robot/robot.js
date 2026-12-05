@@ -353,6 +353,8 @@ async function flowPassHistory(page, shotsDir) {
 async function flowTrainerSchedule(page) {
   await page.goto(BASE_URL + '/');
   await waitForApp(page);
+  // w weekend (i w inne dni niż dziś) zajęcia są zwinięte – przycisk „Pokaż zajęcia (N)”
+  await page.getByText('Pokaż zajęcia').first().waitFor({ timeout: 15000 }).then(() => page.getByText('Pokaż zajęcia').first().click()).catch(() => {});
   const tiles = await page.locator('h3[title]').first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
   record('trener', 'czynność', 'grafik trenera pokazuje zajęcia', tiles, { note: tiles ? '' : 'brak zajęć w grafiku' });
 }
@@ -434,6 +436,8 @@ async function flowTrainerAttendance(browser, shotsDir) {
   const classes = await rest(`grafik_zajec?select=id,title,days,trainer&trainer=eq.Trener%20Testowy`);
   const now = new Date();
   const monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  // w sobotę i niedzielę grafik pokazuje już przyszły tydzień (jak getMonday w aplikacji)
+  if (now.getDay() === 6 || now.getDay() === 0) monday.setDate(monday.getDate() + 7);
   const keys = ['pon', 'wt', 'sr', 'czw', 'pt'];
   let pick = null;
   for (let i = 0; i < 5 && !pick; i++) {
@@ -1502,6 +1506,64 @@ async function flowGoscBezDanychKlientow() {
   }
 }
 
+// OCHRONA KLIENTÓW, ETAP 2 (migracja 20261207090000): klubowicz widzi i zmienia tylko swój profil, swoje transakcje
+// i swoje płatności; trener – profile i transakcje wszystkich; imiona innych osób – z funkcji klienci_lista
+async function flowKlienciTylkoSwoje() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const [inny] = (await rest(`klienci?select=id,"Nazwisko"&id=neq.${kid}&"E-mail"=neq.${ACCOUNTS.trener.email}&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+  if (!inny) { record('klubowicz', 'zabezpieczenie', 'etap 2: brak drugiego klubowicza do sprawdzenia', false); return; }
+  const dodane = [];
+  try {
+    // wiersze próbne innej osoby (dodaje administrator)
+    const [tr] = (await rest('transakcje', 'post', { klient_id: inny.id, typ_operacji: 'robot_test', kwota: 0, opis: `robot etap2 ${ts}` }, tokA)) || [];
+    if (tr?.id) dodane.push(['transakcje', tr.id]);
+    const [ap] = (await rest('autopay_transakcje', 'post', { user_id: inny.id, amount: 1, status: 'pending', order_id: `ROBOT-E2-${ts}` }, tokA)) || [];
+    if (ap?.id) dodane.push(['autopay_transakcje', ap.id]);
+
+    // klubowicz: tylko swoje
+    const kl = await rest('klienci?select=id&limit=50', 'get', undefined, tokK);
+    const okKl = Array.isArray(kl) && kl.length === 1 && kl[0].id === kid;
+    record('klubowicz', 'zabezpieczenie', 'klienci: klubowicz widzi tylko swój profil', okKl, { note: `widzi ${Array.isArray(kl) ? kl.length : JSON.stringify(kl).slice(0, 80)} profil(i)` });
+    const trK = await rest('transakcje?select=id,klient_id&order=id.desc&limit=500', 'get', undefined, tokK);
+    const okTr = Array.isArray(trK) && trK.length > 0 && trK.every(r => r.klient_id === kid) && !trK.some(r => r.id === tr?.id);
+    record('klubowicz', 'zabezpieczenie', 'transakcje: klubowicz widzi tylko swoje', !!tr?.id && okTr, { note: Array.isArray(trK) ? `${trK.length} wpisów` : JSON.stringify(trK).slice(0, 80) });
+    const apK = await rest('autopay_transakcje?select=id,user_id&limit=500', 'get', undefined, tokK);
+    const okAp = Array.isArray(apK) && apK.every(r => r.user_id === kid) && !apK.some(r => r.id === ap?.id);
+    record('klubowicz', 'zabezpieczenie', 'płatności online: klubowicz widzi tylko swoje', !!ap?.id && okAp, { note: Array.isArray(apK) ? `${apK.length} płatności` : JSON.stringify(apK).slice(0, 80) });
+    // klubowicz nie zmienia ani nie usuwa cudzych wierszy
+    await rest(`klienci?id=eq.${inny.id}`, 'patch', { 'Nazwisko': 'ZMIENIONE-PRZEZ-KLUBOWICZA' }, tokK);
+    await rest(`transakcje?id=eq.${tr?.id}`, 'delete', undefined, tokK);
+    await rest(`autopay_transakcje?id=eq.${ap?.id}`, 'patch', { status: 'ZMIENIONE' }, tokK);
+    const [poKl] = (await rest(`klienci?select="Nazwisko"&id=eq.${inny.id}`, 'get', undefined, tokA)) || [];
+    const [poTr] = (await rest(`transakcje?select=id&id=eq.${tr?.id}`, 'get', undefined, tokA)) || [];
+    const [poAp] = (await rest(`autopay_transakcje?select=status&id=eq.${ap?.id}`, 'get', undefined, tokA)) || [];
+    const okZm = poKl && poKl['Nazwisko'] === inny['Nazwisko'] && !!poTr && poAp && poAp.status === 'pending';
+    record('klubowicz', 'zabezpieczenie', 'klubowicz nie zmienia cudzego profilu, transakcji ani płatności', !!okZm,
+      { note: okZm ? '' : `nazwisko ${poKl?.['Nazwisko']}, transakcja ${!!poTr}, płatność ${poAp?.status}` });
+    if (poKl && poKl['Nazwisko'] !== inny['Nazwisko']) await rest(`klienci?id=eq.${inny.id}`, 'patch', { 'Nazwisko': inny['Nazwisko'] }, tokA);
+    // swój profil nadal można zmienić (np. zapis zgody / ostatniej wizyty)
+    const st = await rest(`klienci?id=eq.${kid}`, 'patch', { last_seen: new Date().toISOString() }, tokK);
+    const [ja] = (await rest(`klienci?select=id&id=eq.${kid}`, 'get', undefined, tokK)) || [];
+    record('klubowicz', 'czynność', 'klienci: klubowicz zmienia swój profil', st < 300 && !!ja, { note: `status ${st}` });
+    // imiona innych osób – z listy klubowiczów
+    const lista = await rest('rpc/klienci_lista', 'post', {}, tokK);
+    const zInnym = Array.isArray(lista) && lista.find(k => k.id === inny.id);
+    record('klubowicz', 'czynność', 'klienci_lista: klubowicz widzi imiona innych (bez telefonu i portfela)',
+      !!zInnym && zInnym['Numer tel.'] === undefined && zInnym.portfel === undefined, { note: Array.isArray(lista) ? `${lista.length} osób` : JSON.stringify(lista).slice(0, 80) });
+    // trener: profile i transakcje wszystkich, płatności online – nie
+    const klT = await rest('klienci?select=id&limit=50', 'get', undefined, tokT);
+    const trT = await rest(`transakcje?select=id&id=eq.${tr?.id}`, 'get', undefined, tokT);
+    const apT = await rest(`autopay_transakcje?select=id&id=eq.${ap?.id}`, 'get', undefined, tokT);
+    const okT = Array.isArray(klT) && klT.some(k => k.id === inny.id) && Array.isArray(trT) && trT.length === 1 && Array.isArray(apT) && apT.length === 0;
+    record('trener', 'czynność', 'trener widzi profile i transakcje klubowiczów (bez płatności online)', okT,
+      { note: `profile ${Array.isArray(klT) ? klT.length : '?'}, transakcja ${Array.isArray(trT) ? trT.length : '?'}, płatność ${Array.isArray(apT) ? apT.length : '?'}` });
+  } finally {
+    for (const [t, id] of dodane) await rest(`${t}?id=eq.${id}`, 'delete', undefined, tokA);
+  }
+}
+
 // DANE ZDROWOTNE: każdy widzi tylko swoje, administrator – wszystko, gość – nic
 async function flowHealthData(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -2549,7 +2611,7 @@ async function flowStraznikZapisow() {
       po.length === 1 && po[0].klient_id === anna.id && log.length === 1, { note: `zostało ${po.map(x => x.klient_id)}, dziennik ${log.length}` });
 
     // 2. gość też nie
-    await usunAnne(undefined);
+    await usunAnne(TEST_ANON); // jawnie jako gość (bez tokenu robot czyta i sprząta jako administrator)
     record('gość', 'zabezpieczenie', 'strażnik zapisów: gość nie usuwa cudzych zapisów', (await annaZapis()).length === 1);
 
     // 3. cudze krzesełko (lista rezerwowa) – klubowicz może usunąć (zwalnianie po czasie gotowości)
@@ -3493,7 +3555,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -3509,6 +3571,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
     if (process.env.ONLY_REJESTRACJA_KARNET) await flowRejestracjaBezDlugu(b, shotsDir);
+    if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
@@ -3527,6 +3590,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   }
   if (process.env.ONLY_GOSC) {
     await flowGoscBezDanychKlientow();
+    await flowKlienciTylkoSwoje();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
@@ -3544,6 +3608,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     // Szybki przebieg: tylko sprawdzenia zabezpieczeń bazy (bez przeglądarki), np. przed i po zmianie RLS
     await securityProbes();
     await flowGoscBezDanychKlientow();
+    await flowKlienciTylkoSwoje();
     await flowRecipes();
     await flowNotificationsDb();
     await flowRedukcjaDb();
@@ -3592,6 +3657,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await ctx.close();
   }
   if (role_filtr) {
+    if (role_filtr.includes('trener')) await flowTrainerAttendance(browser, shotsDir);
     await browser.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     const failedR = results.filter(r => !r.ok).length;
@@ -3612,6 +3678,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowHyroxSkrot(browser, shotsDir);
   await securityProbes();
   await flowGoscBezDanychKlientow();
+  await flowKlienciTylkoSwoje();
   await flowRecipes();
   await flowNotificationsDb();
   await flowRedukcjaDb();

@@ -241,6 +241,17 @@ nieobecność u trenera, zakupy).
 `20261206130000_automaty_bez_dni_wydarzen`: `automat_zajecia` zwraca „brak zajęć” w dniu wydarzenia klubu
 (`wydarzenie_w_dniu`), więc w święta, Sylwestra i obozy automaty niczego nie odwołują ani nie zmieniają.
 
+**05.12.2026 – ochrona klientów, etap 2 (migracja `20261207090000_klienci_odczyt_tylko_swoj`):** `klienci`, `transakcje`
+– klubowicz czyta, zmienia i usuwa tylko swoje wiersze (profil: e-mail w wierszu = e-mail konta; transakcje:
+`moje_id_klienta()`), trener i administrator – wszystkie
+(nowa funkcja `is_trener()`: e-mail konta w `trenerzy`); `autopay_transakcje` – swoje i administrator (trener nie).
+Dodawanie wierszy – tymczasowo bez zmian (etap 3). Imiona innych osób – `klienci_lista` (jak dotąd). Zmiany w aplikacji:
+czat – urządzenia odbiorców wyszukuje serwer (`/api/push/send`, `clientIds`); „Moje zapisy” – po wypisaniu się awans
+z rezerwy i odwołanie „za mało osób” robi `automat_po_wypisie` (jak w grafiku); „Ambasador” – imiona poleconych
+z `klienci_lista`. Wyzwalacz kodu polecającego (`generate_client_referral_code`) – security definer.
+Uwaga: powrót automatów do trybu „obserwacja” wymaga najpierw cofnięcia etapu 2 (automaty w przeglądarce czytają
+cudze profile).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

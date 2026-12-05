@@ -811,10 +811,9 @@ export default function ClubChat() {
 
       const parsedNum = Number(recipientId);
 
-      const { data: targetClientData } = (await (supabase.from("klienci") as any)
-        .select('id, "E-mail", push_subscription')
-        .eq("id", recipientId)
-        .maybeSingle()) as { data: any };
+      // PRYWATNOŚĆ: o odbiorcy tylko dane z listy klubowiczów (e-mail jest w niej wyłącznie dla kont klubu);
+      // urządzenia odbiorcy wyszukuje serwer po numerze klubowicza (clientIds)
+      const targetClientData: any = ((await pobierzListeKlientow(supabase as any, [recipientId])) || [])[0] || null;
 
       const recipientEmail = (targetClientData?.["E-mail"] || targetClientData?.email || "").toLowerCase().trim();
       const isTargetAdmin =
@@ -885,8 +884,8 @@ export default function ClubChat() {
       });
       const finalSubscriptions = Array.from(uniqueSubsMap.values());
 
-      // Do administratora: serwer sam dołącza urządzenia administratorów (tabela push_subscriptions jest dostępna tylko dla serwera)
-      if (finalSubscriptions.length === 0 && !isTargetAdmin) return;
+      // Do administratora: serwer sam dołącza urządzenia administratorów (tabela push_subscriptions jest dostępna tylko dla serwera);
+      // do klubowicza: serwer wyszukuje jego urządzenia po numerze (clientIds)
 
       const previewText = messageText.length > 80 ? `${messageText.slice(0, 77)}...` : messageText;
       const targetUrl = customUrl || (senderId ? `/?chat_user=${senderId}` : "/");
@@ -895,7 +894,7 @@ export default function ClubChat() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...(isTargetAdmin ? { sendToAdmins: true } : {}),
+          ...(isTargetAdmin ? { sendToAdmins: true } : { clientIds: [parsedNum] }),
           subscriptions: finalSubscriptions,
           payload: {
             title: `Wiadomość od: ${senderName}`,
@@ -986,8 +985,7 @@ export default function ClubChat() {
       });
       const finalSubscriptions = Array.from(uniqueSubsMap.values());
 
-      if (finalSubscriptions.length === 0) return;
-
+      // urządzenia pozostałych członków grupy wyszukuje serwer po ich numerach (clientIds)
       const previewText = messageText.length > 80 ? `${messageText.slice(0, 77)}...` : messageText;
       const targetUrl = `/?chat_group=${groupId}`;
 
@@ -995,6 +993,7 @@ export default function ClubChat() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientIds: recipientIds,
           subscriptions: finalSubscriptions,
           payload: {
             title: `${groupName} (${senderName})`,
