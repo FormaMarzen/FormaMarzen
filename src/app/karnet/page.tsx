@@ -5,6 +5,7 @@ import { supabase } from '../raporty/klienci/supabase';
 import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { kupKarnetPrzezBaze, przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
+import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawieszenie';
 import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
@@ -1180,50 +1181,11 @@ export default function KarnetyPage() {
                   }
                 }
 
-                // AUTOMATYCZNE ODWIESZENIE PO UPŁYWIE TERMINU ZAWIESZENIA DLA UMOWY 12M
-                if (k.zawieszonyOd && k.zawieszonyDo && k.zawieszonyDo < todayDateOnly) {
-                  k.zawieszonyOd = null;
-                  k.zawieszonyDo = null;
-                  k.statusTekst = isBonusActive
-                    ? `Umowa 12M (Bonus z zawieszenia • Ważny do: ${k.waznyDo})`
-                    : `Umowa 12M (Rata ${k.rata || '0/12'} • Ważny do: ${k.waznyDo})`;
-                  karnetyChanged = true;
-                }
+                // Koniec zawieszenia po terminie: serwer (karnet_zawieszenia_zakoncz, co godzinę) – etap 3f.
               }
 
-              // AUTOMATYCZNE ODWIESZENIE DLA KARNETÓW STANDARDOWYCH
-              if (!isContractPassCheck(k)) {
-                if (k.zawieszonyOd && k.zawieszonyDo && k.zawieszonyDo < todayDateOnly) {
-                  const startD = new Date(k.zawieszonyOd);
-                  const endD = new Date(k.zawieszonyDo);
-                  startD.setHours(0, 0, 0, 0);
-                  endD.setHours(0, 0, 0, 0);
-                  let diffDays = Math.floor((endD.getTime() - startD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-                  if (diffDays < 1) diffDays = 1;
-
-                  let newExpDateStr = k.waznyDo;
-                  if (k.waznyDo) {
-                    const curExp = new Date(k.waznyDo);
-                    curExp.setDate(curExp.getDate() + diffDays);
-                    newExpDateStr = `${curExp.getFullYear()}-${String(curExp.getMonth() + 1).padStart(2, '0')}-${String(curExp.getDate()).padStart(2, '0')}`;
-                  }
-
-                  const historiaEntry = {
-                    id: Date.now(),
-                    od: k.zawieszonyOd,
-                    do: k.zawieszonyDo,
-                    dni: diffDays,
-                    auto: true
-                  };
-
-                  k.waznyDo = newExpDateStr;
-                  k.zawieszonyOd = null;
-                  k.zawieszonyDo = null;
-                  k.statusTekst = `Ważny do: ${newExpDateStr}`;
-                  k.historiaZawieszen = [historiaEntry, ...(k.historiaZawieszen || [])];
-                  karnetyChanged = true;
-                }
-              }
+              // Koniec zawieszenia po terminie robi serwer (etap 3f) – bez drugiego wydłużenia ważności
+              // (dni doliczono już przy zawieszeniu).
 
               const isExpiredDate = k.waznyDo && k.waznyDo < todayDateOnly;
 
@@ -3026,6 +2988,30 @@ export default function KarnetyPage() {
 
     isSubmittingRef.current = true;
     try {
+      // ETAP 3F: zawieszenie przez bazę – zasady sprawdza baza na aktualnych danych, zapisuje karnet i historię,
+      // wypisuje z zajęć w okresie zawieszenia i zwraca wejścia (gdy funkcji brak w bazie – po staremu, niżej)
+      const wynikBazy = await zawiesKarnetPrzezBaze(supabase, { karnetId: targetKarnet.id, od: suspendStartDate, do: suspendEndDate });
+      if (wynikBazy) {
+        if (!wynikBazy.ok) {
+          setSuspendError(wynikBazy.powod || 'Nie udało się zawiesić karnetu. Odśwież aplikację i spróbuj ponownie.');
+          return;
+        }
+        setCurrentUser({
+          ...currentUser,
+          karnetyKlubowicza: Array.isArray(wynikBazy.karnety) ? wynikBazy.karnety : currentUser.karnetyKlubowicza,
+          historiaZawieszenGlobalna: Array.isArray(wynikBazy.historiaZawieszenGlobalna) ? wynikBazy.historiaZawieszenGlobalna : globalHistory,
+          Wygasa: wynikBazy.wygasa || currentUser.Wygasa
+        });
+        const dniUmowy = Number(wynikBazy.dni ?? effectiveDaysToDeduct);
+        showToast(isContract
+          ? `Pomyślnie zawieszono karnet na umowę (${dniUmowy} ${dniUmowy === 1 ? 'dzień' : 'dni'}). Ważność bieżącego okresu rozliczeniowego pozostaje do ${targetKarnet.waznyDo}, a wykorzystane dni zawieszenia zostaną dodane do bezpłatnego okresu bonusowego na koniec umowy!`
+          : `Pomyślnie zawieszono karnet na okres ${wynikBazy.dni_kalendarzowe ?? effectiveDaysToExtend} dni. Data ważności została wydłużona do ${wynikBazy.waznyDo || targetKarnet.waznyDo}.`, 'success');
+        setIsSuspendModalOpen(false);
+        setSuspendStartDate('');
+        setSuspendEndDate('');
+        return;
+      }
+
       let newExtendedExpiry = targetKarnet.waznyDo;
       
       if (!isContract && targetKarnet.waznyDo) {
@@ -3128,6 +3114,26 @@ export default function KarnetyPage() {
 
     isSubmittingRef.current = true;
     try {
+      // ETAP 3F: odwieszenie przez bazę – faktyczne dni liczy baza i oddaje resztę (ważność / pula umowy)
+      // (gdy funkcji brak w bazie – po staremu, niżej)
+      const wynikBazy = await odwiesKarnetPrzezBaze(supabase, targetKarnet.id);
+      if (wynikBazy) {
+        if (!wynikBazy.ok) {
+          showToast(wynikBazy.powod || 'Nie udało się odwiesić karnetu. Odśwież aplikację i spróbuj ponownie.', 'error');
+          return;
+        }
+        setCurrentUser({
+          ...currentUser,
+          karnetyKlubowicza: Array.isArray(wynikBazy.karnety) ? wynikBazy.karnety : currentUser.karnetyKlubowicza,
+          historiaZawieszenGlobalna: Array.isArray(wynikBazy.historiaZawieszenGlobalna) ? wynikBazy.historiaZawieszenGlobalna : currentUser?.historiaZawieszenGlobalna,
+          Wygasa: wynikBazy.wygasa || currentUser.Wygasa
+        });
+        const zwroconeDni = Number(wynikBazy.zwrot_dni || 0);
+        showToast(`Karnet odwieszony! ${zwroconeDni > 0 ? `Zwrócono ${zwroconeDni} dni do puli.` : ''} Ważność karnetu: ${wynikBazy.waznyDo || targetKarnet.waznyDo}`, 'success');
+        setIsUnsuspendModalOpen(false);
+        return;
+      }
+
       const today = new Date();
       today.setHours(0,0,0,0);
       const start = new Date(targetKarnet.zawieszonyOd);

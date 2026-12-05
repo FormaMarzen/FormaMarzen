@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawieszenie';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -441,6 +442,19 @@ export default function KarnetyPage() {
 
     if (!confirm(`Czy na pewno chcesz zawiesić swój karnet od ${sOd} do ${sDo} (łącznie ${requestedDays} dni)?`)) return;
 
+    // ETAP 3F: zawieszenie przez bazę – te same zasady co w zakładce Karnety (gdy funkcji brak w bazie – po staremu)
+    const wynikBazy = await zawiesKarnetPrzezBaze(supabase, { karnetId: targetKarnet.id, od: sOd, do: sDo });
+    if (wynikBazy) {
+      if (!wynikBazy.ok) {
+        alert(wynikBazy.powod || 'Nie udało się zawiesić karnetu.');
+        return;
+      }
+      alert("Twój karnet został pomyślnie zawieszony! System automatycznie wypisał Cię z zajęć w wybranym okresie.");
+      setIsClientSuspendModalOpen(false);
+      loadData();
+      return;
+    }
+
     const updatedKarnety = currentUser.karnetyKlubowicza.map((k: any, idx: number) => {
       if (idx === 0) {
         return { 
@@ -479,7 +493,18 @@ export default function KarnetyPage() {
 
     const isContract = karnetTarget.isContract12M || karnetTarget.typKarnetu === 'Umowa 12 miesięcy';
     
-    if (!confirm(`Karnet był zawieszony od ${karnetTarget.zawieszonyOd} (łącznie ${diffDays} dni). \nCzy chcesz go teraz odwiesić i przedłużyć jego ważność o ${diffDays} dni?`)) return;
+    // ETAP 3F: odwieszenie przez bazę – faktyczne dni liczy baza (gdy funkcji brak w bazie – po staremu)
+    if (!confirm(`Czy na pewno chcesz teraz odwiesić karnet zawieszony od ${karnetTarget.zawieszonyOd}?`)) return;
+    const wynikBazy = await odwiesKarnetPrzezBaze(supabase, karnetTarget.id);
+    if (wynikBazy) {
+      if (!wynikBazy.ok) {
+        alert(wynikBazy.powod || 'Nie udało się odwiesić karnetu.');
+        return;
+      }
+      alert(`Karnet został odwieszony! Ważność karnetu: ${wynikBazy.waznyDo || karnetTarget.waznyDo}.`);
+      loadData();
+      return;
+    }
     
     let currentExpDate = new Date(karnetTarget.waznyDo);
     currentExpDate.setDate(currentExpDate.getDate() + diffDays);

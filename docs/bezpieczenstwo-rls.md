@@ -335,6 +335,22 @@ dotąd (`zakup_karnetu_autopay`, `zakup_umowy_autopay`, `przedluzenie_karnetu_au
 „Zamówienie: …”). Robot: `flowKarnetAutopay` (`ONLY_KARNET_AUTOPAY=1`). Cofnięcie:
 `supabase/rollback/20261209100000_karnet_autopay.sql` (razem z wycofaniem strony).
 
+**05.12.2026 – etap 3f – zawieszenie i odwieszenie karnetu przez bazę (migracja `20261210090000_karnet_zawieszenie`):**
+funkcje `karnet_zawies(id karnetu, od, do)` i `karnet_odwies(id karnetu)` (security definer), tylko swój profil, na
+AKTUALNEJ liście karnetów z bazy. Baza sprawdza zasady jak dotąd strona: początek najwcześniej jutro, koniec nie
+przed początkiem, nie po ważności, bez nakładania na inne zawieszenia, karnet nie zablokowany; zwykły karnet – limity
+okresów (kwartał, lipiec/sierpień, wrzesień po wakacjach, 14 dni); umowa 12M – pula dni (30), same weekendy się nie
+liczą. Zwykły karnet: ważność od razu dłuższa o dni zawieszenia. Umowa: dni idą do puli bonusu (po 12. racie).
+Zawieszenie wypisuje z zajęć w tym okresie i zwraca wejścia (jak dotąd). Odwieszenie przed końcem: baza liczy
+faktyczne dni i oddaje resztę (ważność krótsza / pula wraca); odwołanie przed początkiem – zawieszenie oznaczone
+`anulowano` i nie liczy się do limitów. Koniec zawieszenia po terminie robi serwer
+(`karnet_zawieszenia_zakoncz`, harmonogram `karnety-zawieszenia` co godzinę o :05) – BEZ drugiego wydłużenia
+ważności (dotąd robiła to strona przy otwarciu i wydłużała karnet drugi raz, a przy umowie dopisywała drugi wpis
+historii = podwójny bonus); wpis w `karnety_bufor_dziennik` (`koniec_zawieszenia`). Strony: Karnet, strona główna
+(usunięte samoczynne odwieszanie), ukryty panel klubowicza w Ustawieniach; gdy funkcji brak – po staremu. Robot:
+`flowKarnetZawieszenie` (`ONLY_KARNET_ZAWIESZENIE=1`). Cofnięcie: `supabase/rollback/20261210090000_karnet_zawieszenie.sql`
+(razem z wycofaniem strony). Karnety na produkcji z podwójnym wydłużeniem – poprawione osobno, po zgodzie właściciela.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
