@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "../raporty/klienci/supabase";
 import { authFetch } from '@/lib/authFetch';
+import { zaplacPortfelemPrzezBaze } from '@/lib/portfelZakup';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 
 interface Klient {
@@ -2035,34 +2036,46 @@ export default function AnalizaFormyPage() {
           return;
         }
 
-        const newWallet = currentWallet - kwota;
-        const { error: walletUpdateErr } = await supabase
-          .from('klienci')
-          .update({ portfel: newWallet })
-          .eq('id', kId);
+        // Opłatę pobiera baza (wpisowe edycji, bez zejścia poniżej zera, raz na edycję) i zapisuje uczestnika.
+        let newWallet = currentWallet - kwota;
+        const platnosc = await zaplacPortfelemPrzezBaze(supabase, 'redukcja', selectedEdycjaId, kId);
+        if (platnosc && !platnosc.ok) {
+          throw new Error(platnosc.powod === 'brak środków w portfelu'
+            ? 'Niewystarczające środki w portfelu. Wybierz płatność Autopay lub gotówką na recepcji.'
+            : (platnosc.powod || 'Nie udało się pobrać wpisowego z portfela.'));
+        }
+        if (platnosc) {
+          newWallet = Number(platnosc.portfel) || 0;
+        } else {
+          // baza bez nowej funkcji – stary sposób
+          const { error: walletUpdateErr } = await supabase
+            .from('klienci')
+            .update({ portfel: newWallet })
+            .eq('id', kId);
 
-        if (walletUpdateErr) {
-          throw new Error("Błąd podczas pobierania środków z portfela: " + walletUpdateErr.message);
+          if (walletUpdateErr) {
+            throw new Error("Błąd podczas pobierania środków z portfela: " + walletUpdateErr.message);
+          }
+
+          const { error: joinErr } = await supabase.from('klub_redukcja_uczestnicy').upsert([{
+            edycja_id: selectedEdycjaId,
+            klient_id: kId,
+            oplacone: true,
+            metoda_platnosci: 'portfel',
+            brak_pomiaru_koncowego: false,
+            pokaz_pomiary: true,
+            punkty_calkowite: 0.00
+          }], { onConflict: 'edycja_id,klient_id' });
+
+          if (joinErr) {
+            throw new Error("Błąd zapisu do wyzwania: " + joinErr.message);
+          }
         }
 
         if (selectedKlient && String(selectedKlient.id) === String(kId)) {
           setSelectedKlient(prev => prev ? { ...prev, portfel: newWallet } : null);
         }
         setKlienci(prev => prev.map(k => String(k.id) === String(kId) ? { ...k, portfel: newWallet } : k));
-
-        const { error: joinErr } = await supabase.from('klub_redukcja_uczestnicy').upsert([{
-          edycja_id: selectedEdycjaId,
-          klient_id: kId,
-          oplacone: true,
-          metoda_platnosci: 'portfel',
-          brak_pomiaru_koncowego: false,
-          pokaz_pomiary: true,
-          punkty_calkowite: 0.00
-        }], { onConflict: 'edycja_id,klient_id' });
-
-        if (joinErr) {
-          throw new Error("Błąd zapisu do wyzwania: " + joinErr.message);
-        }
 
         try {
           await supabase.from('powiadomienia').insert([{
