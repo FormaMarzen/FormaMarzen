@@ -2231,50 +2231,8 @@ export default function DashboardPage() {
               }
             }
 
-            // AUTOMATYCZNE ODWIESZENIE KARNETU GDY MINIE TERMIN ZAWIESZENIA
-            if (k.zawieszonyOd && k.zawieszonyDo && k.zawieszonyDo < todayDateOnly) {
-              const startD = new Date(k.zawieszonyOd);
-              const endD = new Date(k.zawieszonyDo);
-              startD.setHours(0, 0, 0, 0);
-              endD.setHours(0, 0, 0, 0);
-              let diffDays = Math.floor((endD.getTime() - startD.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-              if (diffDays < 1) diffDays = 1;
-
-              let newExpDateStr = k.waznyDo;
-              if (k.waznyDo) {
-                const curExp = new Date(k.waznyDo);
-                curExp.setDate(curExp.getDate() + diffDays);
-                newExpDateStr = curExp.toISOString().split('T')[0];
-              }
-
-              const historiaEntry = {
-                id: Date.now(),
-                od: k.zawieszonyOd,
-                do: k.zawieszonyDo,
-                dni: diffDays,
-                auto: true
-              };
-
-              let updatedSuspensionDaysLeft = k.contractSuspensionDaysLeft;
-              let updatedTotalSuspendedDaysUsed = k.totalSuspendedDaysUsed || 0;
-
-              if (isContract) {
-                const currentPool = k.contractSuspensionDaysLeft !== undefined ? k.contractSuspensionDaysLeft : 30;
-                updatedSuspensionDaysLeft = Math.max(0, currentPool - diffDays);
-                updatedTotalSuspendedDaysUsed += diffDays;
-              }
-
-              k.waznyDo = newExpDateStr;
-              k.zawieszonyOd = null;
-              k.zawieszonyDo = null;
-              k.statusTekst = isContract 
-                ? `Umowa 12M (Rata ${k.rata || '0/12'} • Ważny do: ${newExpDateStr})`
-                : `Ważny do: ${newExpDateStr}`;
-              k.contractSuspensionDaysLeft = updatedSuspensionDaysLeft;
-              k.totalSuspendedDaysUsed = updatedTotalSuspendedDaysUsed;
-              k.historiaZawieszen = [historiaEntry, ...(k.historiaZawieszen || [])];
-              karnetyZmienione = true;
-            }
+            // Koniec zawieszenia po terminie robi serwer (karnet_zawieszenia_zakoncz, co godzinę – etap 3f), bez drugiego
+            // wydłużenia ważności i bez drugiego wpisu w historii (dni doliczono już przy zawieszeniu).
 
             // Automatyczna aktualizacja etykiety karnetu oczekującego po wejściu w okres ważności
             const effectiveStart = getPassStartDate(k);

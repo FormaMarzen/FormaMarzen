@@ -3208,6 +3208,87 @@ async function flowKarnetPrzedluzPortfelem(browser, shotsDir) {
   }
 }
 
+// ETAP 3f: zawieszenie i odwieszenie karnetu przez bazę (karnet_zawies / karnet_odwies). Koniec zawieszenia po terminie
+// robi serwer (karnet_zawieszenia_zakoncz – tylko klucz serwera; testowane w bazie TEST), a strona już NIE wydłuża
+// karnetu drugi raz przy otwarciu.
+async function flowKarnetZawieszenie(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const pola = '"karnetyKlubowicza","historiaZawieszenGlobalna","Wygasa","zapisyNadchodzace","blokadaDo"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const zawies = (id, od, d) => rest('rpc/karnet_zawies', 'post', { p_karnet_id: String(id), p_od: od, p_do: d }, tokK);
+  const start = new Date().toISOString();
+  const open = { id: 1790000000601, nazwa: 'OPEN', cena: '319.00 PLN', cykl: 1, rata: '1 / 1', waznyDo: dzisWarszawa(30), pozostaloWejsc: null, isContract12M: false, statusTekst: `Ważny do: ${dzisWarszawa(30)}` };
+  // zawieszenie zakończone przedwczoraj (ważność już wydłużona przy zawieszeniu) – strona nie może jej wydłużyć drugi raz
+  const poZawieszeniu = { id: 1790000000603, nazwa: 'OPEN', cena: '319.00 PLN', cykl: 1, rata: '1 / 1', waznyDo: dzisWarszawa(20), pozostaloWejsc: null, isContract12M: false,
+    zawieszonyOd: dzisWarszawa(-10), zawieszonyDo: dzisWarszawa(-2), statusTekst: `Zawieszony (od ${dzisWarszawa(-10)} do ${dzisWarszawa(-2)})`,
+    historiaZawieszen: [{ od: dzisWarszawa(-10), do: dzisWarszawa(-2), dni: 9, status: 'aktywne' }] };
+  const zapisId = Date.now();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [open, poZawieszeniu], historiaZawieszenGlobalna: [], blokadaDo: null }, tokA);
+    await rest('zapisy_zajec', 'post', { id: zapisId, class_key: `9990001_${dzisWarszawa(3)}`, klient_id: kid, status: 'zapisany' }, tokA);
+
+    // 1. Zasady w bazie: od dziś i ponad 14 dni – odmowa
+    const r1 = await zawies(open.id, dzisWarszawa(0), dzisWarszawa(2));
+    const r2 = await zawies(open.id, dzisWarszawa(2), dzisWarszawa(16));
+    record('klubowicz', 'zabezpieczenie', 'etap 3f: zawieszenie od dziś i dłuższe niż 14 dni – baza odmawia',
+      /nie może rozpocząć się dzisiaj/.test(r1?.powod || '') && /dłuższe niż (14|28) dni/.test(r2?.powod || ''),
+      { note: `${r1?.powod} / ${r2?.powod}` });
+
+    // 2. Ekran: otwarcie Karnetów nie wydłuża drugi raz karnetu po zakończonym zawieszeniu; zawieszenie 4 dni przez bazę
+    const ostatniWpis = (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.waitForTimeout(3000);
+    await page.getByRole('button', { name: /ZAWIEŚ KARNET/ }).first().click({ timeout: 20000 });
+    const forma = page.locator('form').filter({ has: page.getByRole('button', { name: /Zamroź karnet/i }) }).first();
+    await forma.locator('select').first().selectOption(String(open.id)).catch(() => {});
+    await forma.locator('input[type="date"]').nth(0).fill(dzisWarszawa(2));
+    await forma.locator('input[type="date"]').nth(1).fill(dzisWarszawa(5));
+    await forma.getByRole('button', { name: /Zamroź karnet/i }).click({ timeout: 10000 });
+    await page.getByText(/Pomyślnie zawieszono karnet/).first().waitFor({ timeout: 20000 }).catch(() => {});
+    await page.waitForTimeout(2000);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_zawieszenie.png') }).catch(() => {});
+    const po = await stan();
+    const o = (po.karnetyKlubowicza || []).find(k => k.id === open.id) || {};
+    const p3 = (po.karnetyKlubowicza || []).find(k => k.id === poZawieszeniu.id) || {};
+    const glob = po.historiaZawieszenGlobalna || [];
+    const zapis = await rest(`zapisy_zajec?select=id&id=eq.${zapisId}`, 'get', undefined, tokA) || [];
+    const wpisy = await rest(`klienci_zmiany_obserwacja?select=id&klient_id=eq.${kid}&id=gt.${ostatniWpis}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'etap 3f: zawieszenie karnetu (ekran) przez bazę – ważność +4 dni, historia, wypis z zajęć w tym okresie; bez drugiego wydłużenia po zakończonym zawieszeniu',
+      o.zawieszonyOd === dzisWarszawa(2) && o.zawieszonyDo === dzisWarszawa(5) && o.waznyDo === dzisWarszawa(34)
+        && (o.historiaZawieszen || []).length === 1 && glob.length === 1 && glob[0].status === 'aktywne'
+        && zapis.length === 0 && p3.waznyDo === dzisWarszawa(20) && wpisy.length === 0,
+      { note: `zawieszony ${o.zawieszonyOd}–${o.zawieszonyDo}, ważny ${o.waznyDo} (oczek. ${dzisWarszawa(34)}), historia ${glob.length}, zapis ${zapis.length ? 'został' : 'usunięty'}, po zawieszeniu ważny ${p3.waznyDo} (oczek. ${dzisWarszawa(20)}), dziennik ${wpisy.length}` });
+
+    // 3. Odwołanie przed początkiem: ważność wraca, wpis „anulowano” (0 dni, nie liczy się do limitów); drugi raz – odmowa
+    const r4 = await rest('rpc/karnet_odwies', 'post', { p_karnet_id: String(open.id) }, tokK);
+    const r5 = await rest('rpc/karnet_odwies', 'post', { p_karnet_id: String(open.id) }, tokK);
+    const r6 = await zawies(open.id, dzisWarszawa(2), dzisWarszawa(5));
+    const po2 = await stan();
+    const o2 = (po2.karnetyKlubowicza || []).find(k => k.id === open.id) || {};
+    const g2 = (po2.historiaZawieszenGlobalna || [])[0] || {};
+    record('klubowicz', 'czynność', 'etap 3f: odwołanie zawieszenia przed początkiem – ważność wraca, termin znów wolny',
+      r4?.ok === true && Number(r4?.zwrot_dni) === 4 && r5?.powod === 'Ten karnet nie jest zawieszony.' && g2.anulowano === true && g2.dni === 0
+        && r6?.ok === true && o2.waznyDo === dzisWarszawa(34),
+      { note: `zwrot ${r4?.zwrot_dni} dni, drugi raz: ${r5?.powod}, anulowano ${g2.anulowano}, ponowne zawieszenie ${r6?.ok}, ważny ${o2.waznyDo}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_zawieszenie_blad.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'etap 3f: zawieszenie karnetu', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`zapisy_zajec?id=eq.${zapisId}`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.zajecia_wypis&created_at=gte.${encodeURIComponent(start)}`, 'delete', undefined, tokA);
+    if (kopia) await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
+  }
+}
+
 // ETAP 3e3: płatność AutoPay za karnet – serwer sprawdza w bazie, kto płaci, cenę, rabaty i kwotę, zanim wyśle do banku.
 // (Rozliczenie po potwierdzeniu z banku – karnet_autopay_rozlicz – działa tylko z kluczem serwera; testowane w bazie TEST.)
 async function flowKarnetAutopay(browser, shotsDir) {
@@ -4229,7 +4310,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4247,6 +4328,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_KARNET_PRZEDLUZ) await flowKarnetPrzedluzPortfelem(b, shotsDir);
     if (process.env.ONLY_OPLATA_RATY) await flowAdminOplataRaty(b, shotsDir);
     if (process.env.ONLY_KARNET_AUTOPAY) await flowKarnetAutopay(b, shotsDir);
+    if (process.env.ONLY_KARNET_ZAWIESZENIE) await flowKarnetZawieszenie(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4396,6 +4478,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetPrzedluzPortfelem(browser, shotsDir);
   await flowAdminOplataRaty(browser, shotsDir);
   await flowKarnetAutopay(browser, shotsDir);
+  await flowKarnetZawieszenie(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
