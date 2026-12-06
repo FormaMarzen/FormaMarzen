@@ -52,6 +52,8 @@ function TabelaKilometrow({ kml }: { kml: KilometrBiegu[] }) {
   );
 }
 
+const NA_WIERZCHU_DLUGICH = 5; // ostatnie długie biegi na wierzchu, reszta po „Pokaż wszystkie”
+
 export default function PanelBieg({ supabase, klientId, czyAdmin, onSzczegoly }: Props) {
   const [wczytano, setWczytano] = useState(false);
   const [brakKolumn, setBrakKolumn] = useState(false);
@@ -63,6 +65,8 @@ export default function PanelBieg({ supabase, klientId, czyAdmin, onSzczegoly }:
   const [profil, setProfil] = useState<any>({});
   const [otwarty, setOtwarty] = useState<string | null>(null);
   const [wszystkieTyg, setWszystkieTyg] = useState(false);
+  const [dlugieOtwarte, setDlugieOtwarte] = useState(true);
+  const [wszystkieDlugie, setWszystkieDlugie] = useState(false);
   const [zapis, setZapis] = useState(false);
   const [komunikat, setKomunikat] = useState<string | null>(null);
   const [odswiez, setOdswiez] = useState(0);
@@ -161,8 +165,12 @@ export default function PanelBieg({ supabase, klientId, czyAdmin, onSzczegoly }:
           </div>
 
           <div className="space-y-2">
-            <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-600">Długie biegi (od 20 km) – cała historia</h4>
-            {dlugie.length === 0 ? (
+            <button onClick={() => setDlugieOtwarte(o => !o)} data-testid="bieg-dlugie-zwin"
+              className="w-full flex items-center justify-between gap-2 text-left cursor-pointer">
+              <h4 className="text-[11px] font-black uppercase tracking-wider text-slate-600">Długie biegi (od 20 km) – cała historia{dlugie.length ? ` (${dlugie.length})` : ''}</h4>
+              <span className="text-[11px] font-bold text-sky-800">{dlugieOtwarte ? '▲ Zwiń' : '▼ Rozwiń'}</span>
+            </button>
+            {!dlugieOtwarte ? null : dlugie.length === 0 ? (
               <div className="text-[11px] text-slate-500" data-testid="bieg-dlugie-brak">Brak biegów od 20 km (albo historia jeszcze się dociąga).</div>
             ) : (
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
@@ -171,7 +179,7 @@ export default function PanelBieg({ supabase, klientId, czyAdmin, onSzczegoly }:
                     <tr><th className="py-2 px-2">Data</th><th className="py-2 px-2">Bieg</th><th className="py-2 px-2">km</th><th className="py-2 px-2">Czas</th><th className="py-2 px-2">Tempo</th><th className="py-2 px-2">Przewyższenie +/−</th><th className="py-2 px-2">Tętno</th><th className="py-2 px-2">Pogoda</th><th className="py-2 px-2">Pot</th><th className="py-2 px-2">Zwolnienie</th><th className="py-2 px-2"></th></tr>
                   </thead>
                   <tbody>
-                    {dlugie.map(b => {
+                    {(wszystkieDlugie ? dlugie : dlugie.slice(0, NA_WIERZCHU_DLUGICH)).map(b => {
                       const z = b.zwolnienie || null;
                       const kml: KilometrBiegu[] = Array.isArray(b.kilometry) ? b.kilometry : [];
                       return (
@@ -204,6 +212,11 @@ export default function PanelBieg({ supabase, klientId, czyAdmin, onSzczegoly }:
                   </tbody>
                 </table>
               </div>
+            )}
+            {dlugieOtwarte && dlugie.length > NA_WIERZCHU_DLUGICH && (
+              <button onClick={() => setWszystkieDlugie(w => !w)} data-testid="bieg-dlugie-wszystkie" className="text-[11px] font-bold text-sky-800 underline cursor-pointer">
+                {wszystkieDlugie ? `Pokaż tylko ${NA_WIERZCHU_DLUGICH} ostatnich` : `Pokaż wszystkie (${dlugie.length})`}
+              </button>
             )}
           </div>
 
