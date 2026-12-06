@@ -21,6 +21,7 @@ import PanelSkrot from './PanelSkrot';
 import PlikiZawodnika from './PlikiZawodnika';
 import PanelLacznik from './PanelLacznik';
 import RodzajTreningu from './RodzajTreningu';
+import PanelBieg from './PanelBieg';
 import ZawodyZawodnika from './ZawodyZawodnika';
 import SzczegolyAktywnosci from './SzczegolyAktywnosci';
 import EksportTygodnia from './EksportTygodnia';
@@ -385,6 +386,9 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
 
       {/* RODZAJ TRENINGU (personalny / grupowy) – informacja dla trenera AI */}
       {czyAdmin && <RodzajTreningu supabase={supabase} klientId={zawodnik.id} />}
+
+      {/* CEL PRZYGOTOWAŃ (HYROX / BIEG) – przy „Bieg”: historia biegów, rekordy, dane cyklu za zgodą */}
+      <PanelBieg supabase={supabase} klientId={zawodnik.id} czyAdmin={czyAdmin} onSzczegoly={setSzczegolyId} />
 
       {/* ŁĄCZNIK DLA TRENERA AI */}
       {czyAdmin && <PanelLacznik supabase={supabase} klientId={zawodnik.id} />}

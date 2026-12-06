@@ -2,9 +2,10 @@
 // Raport danych HYROX dla trenera AI (Claude) – tekst w formacie Markdown, zwięzły i kompletny.
 import 'server-only';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
-import { szczegolyAktywnosci } from '@/lib/garmin/szczegoly';
+import { szczegolyAktywnosci, wczytajAktywnosc } from '@/lib/garmin/szczegoly';
 import { sekcjaRodzajuTreningu } from '@/lib/hyroxAI/grafik';
 import { sekcjaZawodow } from '@/lib/hyroxAI/zawody';
+import { sekcjaBiegu } from '@/lib/hyroxAI/biegi';
 import {
   WSKAZNIKI_DZIENNE, ostatniTydzien, ostatnie30Dni, dzisWarszawa, dodajDni, polaczDni, wOkresie,
   sredniaPol, formatWartosci, procentStref, procentZSekund, formatCzasu, tempoNaKm, formatGodzMin,
@@ -158,15 +159,14 @@ export async function raportDlaAI(klientId: number): Promise<string> {
     linie.push('', `| Data | ${pola.map(p => `${p.nazwa}${p.jedn ? ` (${p.jedn})` : ''}`).join(' | ')} |`, `|---|${pola.map(() => '---').join('|')}|`);
     for (const x of sklad.slice(0, 30)) linie.push(`| ${x.data} | ${pola.map(p => n(x.dane[p.klucz], p.m)).join(' | ')} |`);
   } else linie.push('- brak pomiarów (waga Garmin Index albo wpis wagi w Garmin Connect)');
-  linie.push('', 'Szczegóły treningu (okrążenia z tętnem śr./maks., zapis tętna co ok. 10 s, serie siłowe, RPE): narzędzie `szczegoly_treningu` z ID z tabeli aktywności. Świeże dane z zegarka: narzędzie `odswiez_dane_garmin`.');
+  linie.push(...await sekcjaBiegu(klientId).catch(() => [] as string[]));
+  linie.push('', 'Szczegóły treningu (okrążenia z tętnem śr./maks., zapis tętna co ok. 10 s, serie siłowe, RPE): narzędzie `szczegoly_treningu` z ID z tabeli aktywności (także z tabeli długich biegów). Historia biegów (kilometry, filtry po dacie, dystansie i nazwie): narzędzie `historia_biegow`. Świeże dane z zegarka: narzędzie `odswiez_dane_garmin`.');
   return linie.join('\n');
 }
 
 // Szczegóły jednego treningu dla trenera AI – na żywo z Garmina (gdy połączony), inaczej z bazy.
 export async function szczegolyTreningu(klientId: number, id: string): Promise<string> {
-  const { data: a } = await supabaseSerwer().from('hyrox_aktywnosci')
-    .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, odcinki, dane')
-    .eq('klient_id', klientId).eq('zrodlo_id', String(id)).maybeSingle();
+  const a = await wczytajAktywnosc(klientId, String(id));
   if (!a) return `Nie znaleziono treningu o ID ${id}.`;
   const x: any = a;
   const sz = await szczegolyAktywnosci(klientId, String(id), 2000);

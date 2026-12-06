@@ -329,9 +329,10 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
 
     // 4. progi tętna (HRmax, LTHR) – przede wszystkim wartości ustawione w zegarku
     const start42 = plusDni(dzis, -41);
-    const [prognozy, wzgorza, mocBieg, ftpRower] = await Promise.all([
+    const [prognozy, wzgorzaDzis, wzgorza90, mocBieg, ftpRower] = await Promise.all([
       garminGet<any>(`/metrics-service/metrics/racepredictions/latest/${displayName}`, at),
       garminGet<any>(`/metrics-service/metrics/hillscore?calendarDate=${dzis}`, at),
+      garminGet<any>(`/metrics-service/metrics/hillscore/stats?startDate=${plusDni(dzis, -89)}&endDate=${dzis}&aggregation=daily`, at),
       garminGet<any>(`/biometric-service/biometric/powerToWeight/latest/${dzis}?sport=Running`, at),
       garminGet<any>('/biometric-service/biometric/latestFunctionalThresholdPower/CYCLING', at),
     ]);
@@ -491,11 +492,24 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
     const ctl = liczba(ostatniStatus.chronic_load) ?? liczba(daneProf.ctl_42d);
     const atl = liczba(ostatniStatus.acute_load) ?? liczba(daneProf.atl_7d);
     let vo2max: number | null = daneProf.vo2max_running ?? null;
+    let vo2zrodlo: string | null = daneProf.vo2max_zrodlo ?? null;
+    let vo2data: string | null = daneProf.vo2max_data ?? null;
+    let vo2zDnia = false;
     if (Array.isArray(vo2) && vo2.length) {
-      const g = vo2[vo2.length - 1]?.generic || {};
-      const v = Number(g.vo2MaxPreciseValue || g.vo2MaxValue || 0);
-      if (v > 0) vo2max = Number(v.toFixed(1));
+      for (let i = vo2.length - 1; i >= 0; i--) {
+        const g = vo2[i]?.generic || {};
+        const v = Number(g.vo2MaxPreciseValue || g.vo2MaxValue || 0);
+        if (v > 0) { vo2max = Number(v.toFixed(1)); vo2zrodlo = 'zegarek'; vo2data = tekst(g.calendarDate)?.slice(0, 10) ?? null; vo2zDnia = true; break; }
+      }
     }
+    // zapasowo: VO2max zapisany przy ostatnim biegu (Garmin podaje go w liście aktywności)
+    if (!vo2zDnia) {
+      const zBiegu = aktywnosci.find(a => czyBieg(String(a.activityType?.typeKey || ''), String(a.activityName || '')) && Number(a.vO2MaxValue) > 0);
+      if (zBiegu) { vo2max = Number(Number(zBiegu.vO2MaxValue).toFixed(1)); vo2zrodlo = 'bieg'; vo2data = String(zBiegu.startTimeLocal || '').slice(0, 10) || null; }
+    }
+    // Hill Score: wynik z dzisiaj, a gdy go nie ma – ostatni z 90 dni
+    const hillLista = (Array.isArray(wzgorza90?.hillScoreDTOList) ? wzgorza90.hillScoreDTOList : []).filter((h: any) => liczba(h?.overallScore) !== null);
+    const wzgorza = liczba(wzgorzaDzis?.overallScore) !== null ? wzgorzaDzis : hillLista[hillLista.length - 1] || wzgorzaDzis;
     let wytrzymalosc: number | null = daneProf.endurance_score ?? null;
     if (wytrz) { const v = Number(wytrz.avg || wytrz.overallScore || 0); if (v > 0) wytrzymalosc = Math.round(v); }
     const hrv28lista = (Array.isArray(hrv28?.hrvSummaries) ? hrv28.hrvSummaries : []).map((h: any) => Number(h.lastNightAvg || 0)).filter((v: number) => v > 0);
@@ -516,6 +530,8 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       atl_7d: atl,
       tsb_form: ctl !== null && atl !== null ? Number((ctl - atl).toFixed(1)) : null,
       vo2max_running: vo2max,
+      vo2max_zrodlo: vo2zrodlo,
+      vo2max_data: vo2data,
       endurance_score: wytrzymalosc,
       lthr_bpm: lthr,
       hr_max: hrMax,
@@ -536,6 +552,7 @@ export async function pobierzDlaZawodnika(klientId: number): Promise<WynikPobran
       hill_score: calk(wzgorza?.overallScore ?? (Array.isArray(wzgorza?.hillScoreDTOList) ? wzgorza.hillScoreDTOList.slice(-1)[0]?.overallScore : null)) ?? daneProf.hill_score ?? null,
       hill_score_sila: calk(wzgorza?.strengthScore) ?? daneProf.hill_score_sila ?? null,
       hill_score_wytrzymalosc: calk(wzgorza?.enduranceScore) ?? daneProf.hill_score_wytrzymalosc ?? null,
+      hill_score_data: tekst(wzgorza?.calendarDate)?.slice(0, 10) ?? daneProf.hill_score_data ?? null,
     };
     await db.from('hyrox_profil').upsert([{ klient_id: klientId, dane: nowyProfil, pobrano_at: new Date().toISOString() }], { onConflict: 'klient_id' });
 

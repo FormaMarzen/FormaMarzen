@@ -3964,6 +3964,130 @@ async function flowHyroxRodzajUI(browser, shotsDir) {
   await ctx.close();
 }
 
+// HYROX: cel przygotowań „Bieg” – przełącznik u administratora, długie biegi z całej historii (kilometry, zwolnienie),
+// tygodnie z 6 miesięcy, zgoda na dane cyklu (tylko zawodniczka ją włącza), zabezpieczenia
+async function flowHyroxBieg(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [przed] = await rest(`hyrox_zawodnicy?select=*&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { aktywny: true, cel_przygotowan: null }, tokA);
+  else await rest('hyrox_zawodnicy', 'post', { klient_id: kid, aktywny: true }, tokA);
+  if (przed?.cykl_zgoda) await rest('rpc/hyrox_cykl_zgoda', 'post', { p_klient_id: kid, p_zgoda: false }, tokA);
+  const stan = async () => ((await rest(`hyrox_zawodnicy?select=cel_przygotowan,cykl_zgoda&klient_id=eq.${kid}`, 'get', undefined, tokA)) || [])[0] || {};
+  await rest(`hyrox_biegi?klient_id=eq.${kid}&zrodlo_id=like.robot_bieg_*`, 'delete', undefined, tokA);
+  // biegi testowe: długi z kilometrami (rok temu), krótki (3 dni temu), długi bez policzonych kilometrów (2 miesiące temu)
+  const kilometry = Array.from({ length: 25 }, (_, i) => ({ km: i + 1, d: 1000, t: i < 15 ? 300 : 360, tempo: i < 15 ? 300 : 360, hr: i < 15 ? 150 : 160, hrMax: i < 15 ? 155 : 168, plus: i === 4 ? 30 : 2, minus: 2, kad: 170, wys: 230 }));
+  const dataA = dzisWarszawa(-360), dataB = dzisWarszawa(-3), dataC = dzisWarszawa(-60);
+  const biegi = [
+    { klient_id: kid, zrodlo_id: 'robot_bieg_1', start_at: `${dataA}T07:00:00Z`, data: dataA, typ: 'trail_running', nazwa: 'Ultra Kocioł ROBOT', dystans_m: 25000, czas_s: 8400, tetno_sr: 155, tetno_max: 168, przewyzszenie_plus: 78, przewyzszenie_minus: 50, kilometry,
+      zwolnienie: { od_km: 16, tempo_ref_s_km: 300, tempo_ref_skor_s_km: 300, spadek_konc_proc: 20, tetno_przed: 150, tetno_po: 160, pierwsza_polowa_s: 3750, druga_polowa_s: 4650 },
+      pogoda: { temp_c: 22.5, wilgotnosc_proc: 60, wiatr_kmh: 10, opis: 'Sunny' }, dane: { waterEstimated: 1800, calories: 1900 }, szczegoly_v: 1 },
+    { klient_id: kid, zrodlo_id: 'robot_bieg_2', start_at: `${dataB}T07:00:00Z`, data: dataB, typ: 'running', nazwa: 'Bieg ROBOT krótki', dystans_m: 8000, czas_s: 2400, przewyzszenie_plus: 15, dane: {}, szczegoly_v: 1 },
+    { klient_id: kid, zrodlo_id: 'robot_bieg_3', start_at: `${dataC}T07:00:00Z`, data: dataC, typ: 'running', nazwa: 'Długi ROBOT bez km', dystans_m: 21500, czas_s: 7000, przewyzszenie_plus: 40, dane: {}, szczegoly_v: 0 },
+  ];
+  const klucze = [...new Set(biegi.flatMap(b => Object.keys(b)))];
+  const wst = await rest('hyrox_biegi', 'post', biegi.map(b => Object.fromEntries(klucze.map(k => [k, b[k] ?? (k === 'dane' ? {} : null)]))), tokA);
+  record('admin', 'czynność', 'HYROX bieg: administrator zapisuje biegi (dane testowe)', Array.isArray(wst) && wst.length === 3, { note: Array.isArray(wst) ? '' : JSON.stringify(wst).slice(0, 120) });
+
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let okSekcja = false, okCel = false, okDlugie = false, okZwolnienie = false, okKm = false, okTyg = false, okCyklAdmin = false, uwagi = '';
+  try {
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'admin');
+    const otworz = async () => {
+      await page.goto(BASE_URL + '/hyrox'); await waitForApp(page);
+      await page.locator('[data-testid=hyrox-zawodnik]', { hasText: 'Testowy' }).first().click({ timeout: 20000 });
+      await page.locator('[data-testid=hyrox-bieg]').waitFor({ timeout: 20000 });
+    };
+    await otworz();
+    okSekcja = await page.locator('[data-testid=hyrox-cel-przelacznik]').isVisible();
+    await page.locator('[data-testid=hyrox-cel-bieg]').click();
+    await page.locator('[data-testid=bieg-tygodnie]').waitFor({ timeout: 15000 });
+    okCel = (await stan()).cel_przygotowan === 'bieg';
+    await otworz();
+    await page.locator('[data-testid=bieg-dlugie]').waitFor({ timeout: 15000 });
+    const wiersze = page.locator('[data-testid=bieg-dlugi-wiersz]');
+    const tekstDl = await page.locator('[data-testid=bieg-dlugie]').innerText();
+    okDlugie = (await wiersze.count()) === 2 && /Ultra Kocioł ROBOT/.test(tekstDl) && /Długi ROBOT bez km/.test(tekstDl) && !/Bieg ROBOT krótki/.test(tekstDl)
+      && /\+78 \/ −50/.test(tekstDl) && /1800 ml/.test(tekstDl) && /22,5°C/.test(tekstDl);
+    if (!okDlugie) uwagi += ` długie: ${tekstDl.replace(/\s+/g, ' ').slice(0, 200)}`;
+    const wA = wiersze.filter({ hasText: 'Ultra Kocioł ROBOT' }), wC = wiersze.filter({ hasText: 'Długi ROBOT bez km' });
+    okZwolnienie = /od 16\. km/.test(await wA.locator('[data-testid=bieg-zwolnienie]').innerText()) && /liczy się/.test(await wC.locator('[data-testid=bieg-zwolnienie]').innerText())
+      && (await page.locator('[data-testid=bieg-szczegoly]').count()) === 2;
+    await wA.locator('[data-testid=bieg-kilometry-przycisk]').click();
+    await page.locator('[data-testid=bieg-kilometry]').waitFor({ timeout: 10000 });
+    const kmTekst = await page.locator('[data-testid=bieg-kilometry]').innerText();
+    okKm = (await page.locator('[data-testid=bieg-km-wiersz]').count()) === 25 && /6:00/.test(kmTekst) && /\+30/.test(kmTekst);
+    const tyg = await page.locator('[data-testid=bieg-tydzien]').count();
+    const tygTekst = await page.locator('[data-testid=bieg-tygodnie]').innerText();
+    await page.locator('[data-testid=bieg-tygodnie-rozwin]').click();
+    const tygWszystkie = await page.locator('[data-testid=bieg-tydzien]').count();
+    okTyg = tyg === 8 && tygWszystkie >= 26 && /\b8 km/.test(tygTekst);
+    if (!okTyg) uwagi += ` tygodnie ${tyg}/${tygWszystkie}`;
+    const cyklTekst = await page.locator('[data-testid=bieg-cykl]').innerText();
+    okCyklAdmin = /Brak zgody/.test(cyklTekst) && (await page.locator('[data-testid=bieg-cykl-przelacz]').count()) === 0;
+    await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_bieg.png'), fullPage: true }).catch(() => {});
+  } catch (e) { uwagi += ` ${e.message.split('\n')[0].slice(0, 150)}`; }
+  record('admin', 'czynność', 'HYROX bieg: sekcja „Cel przygotowań” z przełącznikiem', okSekcja, { note: uwagi });
+  record('admin', 'czynność', 'HYROX bieg: przełącznik na „Bieg” zapisany', okCel, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: tabela długich biegów (od 20 km) – przewyższenia, pot, pogoda, bez krótkich', okDlugie, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: moment zwolnienia i przycisk „Wykresy” przy długich biegach', okZwolnienie, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: kilometry (tempo, tętno, podbiegi) po kliknięciu', okKm, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: tygodnie z 6 miesięcy (8 widocznych, reszta po rozwinięciu)', okTyg, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: administrator widzi brak zgody na dane cyklu, bez przycisku włączenia', okCyklAdmin, { note: '' });
+
+  // zgoda na dane cyklu: administrator nie włączy jej za zawodniczkę (ani funkcją, ani bezpośrednio)
+  const zgA = await rest('rpc/hyrox_cykl_zgoda', 'post', { p_klient_id: kid, p_zgoda: true }, tokA);
+  await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { cykl_zgoda: true }, tokA);
+  const poA = (await stan()).cykl_zgoda;
+  record('admin', 'zabezpieczenie', 'HYROX bieg: administrator nie włączy zgody na dane cyklu za zawodniczkę', zgA?.code === '42501' && poA === false, { note: `funkcja ${zgA?.code || JSON.stringify(zgA)}, po zmianie ${poA}` });
+
+  // zawodniczka: widzi swoje biegi, sama włącza zgodę, nie zmienia celu
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  let okKWidok = false, okKZgoda = false, uwagiK = '';
+  try {
+    const pk = await ctxK.newPage();
+    pk.on('dialog', d => d.accept().catch(() => {}));
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/hyrox'); await waitForApp(pk);
+    await pk.locator('[data-testid=bieg-dlugie]').waitFor({ timeout: 20000 });
+    okKWidok = (await pk.locator('[data-testid=bieg-dlugi-wiersz]').count()) === 2 && (await pk.locator('[data-testid=hyrox-cel-przelacznik]').count()) === 0;
+    await pk.locator('[data-testid=bieg-cykl-przelacz]').click();
+    await pk.locator('[data-testid=hyrox-bieg-komunikat]', { hasText: 'Zgoda zapisana' }).waitFor({ timeout: 10000 });
+    okKZgoda = (await stan()).cykl_zgoda === true;
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_hyrox_bieg.png'), fullPage: true }).catch(() => {});
+  } catch (e) { uwagiK += ` ${e.message.split('\n')[0].slice(0, 150)}`; }
+  record('klubowicz', 'czynność', 'HYROX bieg: zawodniczka widzi swoje długie biegi, bez przełącznika celu', okKWidok, { note: uwagiK });
+  record('klubowicz', 'czynność', 'HYROX bieg: zawodniczka sama włącza zgodę na dane cyklu', okKZgoda, { note: '' });
+  await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { cel_przygotowan: 'hyrox' }, tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX bieg: zawodnik nie zmieni celu przygotowań', (await stan()).cel_przygotowan === 'bieg', { note: '' });
+  const zapisK = await rest('hyrox_biegi', 'post', [{ klient_id: kid, zrodlo_id: 'robot_bieg_9', dystans_m: 1 }], tokK);
+  record('klubowicz', 'zabezpieczenie', 'HYROX bieg: zawodnik nie dopisze biegu', !(Array.isArray(zapisK) && zapisK.length), { note: '' });
+  const anon = await rest(`hyrox_biegi?select=zrodlo_id&klient_id=eq.${kid}`, 'get', undefined, TEST_ANON);
+  const anonCykl = await rest('hyrox_cykl?select=klient_id', 'get', undefined, TEST_ANON);
+  record('gość', 'zabezpieczenie', 'HYROX bieg: gość nie widzi biegów ani danych cyklu', Array.isArray(anon) && anon.length === 0 && (!Array.isArray(anonCykl) || anonCykl.length === 0), { note: '' });
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  if (anna) {
+    const st = await rest('rpc/hyrox_biegi_status', 'post', { p_klient_id: anna.id }, tokK);
+    const zg = await rest('rpc/hyrox_cykl_zgoda', 'post', { p_klient_id: anna.id, p_zgoda: true }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'HYROX bieg: zawodnik nie zobaczy stanu cudzych biegów ani nie zmieni cudzej zgody', st === null && zg?.code === '42501', { note: `stan ${JSON.stringify(st)}, zgoda ${zg?.code}` });
+  }
+  const stK = await rest('rpc/hyrox_biegi_status', 'post', { p_klient_id: kid }, tokK);
+  record('klubowicz', 'czynność', 'HYROX bieg: zawodnik widzi stan swojej historii biegów', stK && stK.liczba === 3 && stK.dlugich === 2 && stK.z_kilometrami === 1, { note: JSON.stringify(stK).slice(0, 120) });
+  // administrator może wyłączyć zgodę
+  const wyl = await rest('rpc/hyrox_cykl_zgoda', 'post', { p_klient_id: kid, p_zgoda: false }, tokA);
+  record('admin', 'czynność', 'HYROX bieg: administrator może wyłączyć dane cyklu', wyl === false && (await stan()).cykl_zgoda === false, { note: JSON.stringify(wyl) });
+  const cron = await (await lokalnie()).post(`${BASE_URL}/api/hyrox/garmin/biegi`, { data: { klient_id: kid }, headers: { 'x-automaty-token': 'zly-klucz' } });
+  record('gość', 'zabezpieczenie', 'HYROX bieg: pobieranie historii biegów wymaga klucza harmonogramu', cron.status() === 401, { note: `status ${cron.status()}` });
+
+  // sprzątanie
+  await rest(`hyrox_biegi?klient_id=eq.${kid}&zrodlo_id=like.robot_bieg_*`, 'delete', undefined, tokA);
+  if (przed) await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'patch', { aktywny: przed.aktywny, cel_przygotowan: przed.cel_przygotowan ?? null }, tokA);
+  else await rest(`hyrox_zawodnicy?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+  await ctx.close(); await ctxK.close();
+}
+
 async function flowHyroxZawody(browser, shotsDir) {
   // HYROX: zawody zawodnika – lista z hyroxpoland.com, start, wydarzenie ręczne, odliczanie u zawodnika, zabezpieczenia
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
@@ -4520,7 +4644,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4542,6 +4666,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA) await flowBezAutoPrzedluzenia(b, shotsDir);
     if (process.env.ONLY_BEZ_ZAPISU_KARNETU) await flowBezZapisuKarnetuZPrzegladarki(b, shotsDir);
     if (process.env.ONLY_OBECNOSCI) await flowObecnosciNiesprawdzone(b, shotsDir);
+    if (process.env.ONLY_BIEG) await flowHyroxBieg(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
@@ -4695,6 +4820,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);
   await flowObecnosciNiesprawdzone(browser, shotsDir);
+  await flowHyroxBieg(browser, shotsDir);
   await browser.close();
   fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
   const failed = results.filter(r => !r.ok).length;
