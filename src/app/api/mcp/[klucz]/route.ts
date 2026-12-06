@@ -7,6 +7,7 @@ import { raportDlaAI, szczegolyTreningu } from '@/lib/hyroxAI/raportAI';
 import { grafikDlaAI } from '@/lib/hyroxAI/grafik';
 import { historiaBiegow } from '@/lib/hyroxAI/biegi';
 import { plikiZawodnika } from '@/lib/hyroxAI/pliki';
+import { rozpoznajWywolanie, sekcjaNarzedzi } from '@/lib/hyroxAI/posrednik';
 import { pobierzDlaZawodnika } from '@/lib/garmin/pobieranie';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 
@@ -26,7 +27,7 @@ const NARZEDZIA = [
   {
     name: 'szczegoly_treningu',
     title: 'Szczegóły treningu (okrążenia, zapis tętna)',
-    description: 'Zwraca szczegóły jednego treningu prosto z Garmina: podsumowanie (TE, główna korzyść, RPE i odczucie z zegarka, kadencja, długość kroku, moc), czas w strefach z pełnego zapisu tętna, okrążenia (tętno śr. i maks., tempo, kadencja, moc), zapis tętna co ok. 10 s oraz serie siłowe (ćwiczenie, powtórzenia, ciężar). Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox.',
+    description: 'Zwraca szczegóły jednego treningu prosto z Garmina: podsumowanie (TE, główna korzyść, RPE i odczucie z zegarka, kadencja, długość kroku, moc), czas w strefach z pełnego zapisu tętna, okrążenia (tętno śr. i maks., tempo, kadencja, moc), zapis tętna co ok. 10 s oraz serie siłowe (ćwiczenie, powtórzenia, ciężar). Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox. Id = „plik-7” otwiera plik nr 7 dodany przez zawodnika, a „@nazwa_narzedzia {json}” wywołuje inne narzędzie łącznika (lista na końcu pobierz_dane_hyrox).',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'ID treningu z tabeli aktywności' } }, required: ['id'], additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
@@ -86,9 +87,20 @@ const blad = (id: Zapytanie['id'], code: number, message: string) => ({ jsonrpc:
 const tekst = (t: string, isError = false) => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError: true } : {}) });
 
 async function wywolajNarzedzie(klientId: number, nazwa: string, arg: Record<string, unknown>) {
-  if (nazwa === 'pobierz_dane_hyrox') return tekst(await raportDlaAI(klientId));
+  if (nazwa === 'pobierz_dane_hyrox') return tekst(`${await raportDlaAI(klientId)}\n${sekcjaNarzedzi(NARZEDZIA)}`);
   if (nazwa === 'sprawdz_grafik') return tekst(await grafikDlaAI(klientId, arg?.od));
-  if (nazwa === 'szczegoly_treningu') return tekst(await szczegolyTreningu(klientId, String(arg?.id || '')));
+  if (nazwa === 'szczegoly_treningu') {
+    // furtka dla rozmów rozpoczętych przed dodaniem nowszych narzędzi: id = „@nazwa {json}” albo „plik-7”
+    const posr = rozpoznajWywolanie(String(arg?.id || ''));
+    if (posr) {
+      if ('blad' in posr) return tekst(posr.blad, true);
+      if (posr.nazwa === 'szczegoly_treningu' || !NARZEDZIA.some(n => n.name === posr.nazwa)) {
+        return tekst(`Nie ma narzędzia „${posr.nazwa}”. Dostępne: ${NARZEDZIA.map(n => n.name).filter(n => n !== 'szczegoly_treningu').join(', ')}.`, true);
+      }
+      return wywolajNarzedzie(klientId, posr.nazwa, posr.arg);
+    }
+    return tekst(await szczegolyTreningu(klientId, String(arg?.id || '')));
+  }
   if (nazwa === 'historia_biegow') return tekst(await historiaBiegow(klientId, arg));
   if (nazwa === 'pliki_zawodnika') return plikiZawodnika(klientId, arg);
   if (nazwa === 'odswiez_dane_garmin') {

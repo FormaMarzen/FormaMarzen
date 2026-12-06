@@ -147,7 +147,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
   else linie.push('- brak');
   if ((pliki as any[])?.length) {
     linie.push('', '## 7. Pliki i zrzuty dodane przez zawodnika (14 dni)');
-    linie.push('Treść pliku (analiza treningu FIT/GPX/TCX, zdjęcie): narzędzie `pliki_zawodnika` z ID; starsze pliki: `pliki_zawodnika` bez ID.');
+    linie.push('Treść pliku (analiza treningu FIT/GPX/TCX, zdjęcie): narzędzie `pliki_zawodnika` z ID; starsze pliki: `pliki_zawodnika` bez ID. Gdy nie widzisz tego narzędzia: `szczegoly_treningu` z id = `plik-<ID>` (np. `plik-7`) albo `pliki` (lista).');
     for (const p of pliki as any[]) linie.push(`- ID ${p.id} • ${p.data}: ${p.nazwa}`);
   }
   linie.push('', '## 8. Waga i skład ciała (Garmin, 90 dni)');
