@@ -402,6 +402,12 @@ klucz łącznika (`klient_id` + `id`). Okno „Pliki i zrzuty ekranu”: na wier
 „Historii plików” z wyszukiwarką (nazwa, data); pliki nie są usuwane, linki do plików tworzone tylko dla widocznych dni.
 Robot: `flowHyrox` (`ONLY_HYROX=1`). Cofnięcie: wycofanie PR.
 
+**Łącznik AI – furtka dla starszych rozmów (06.12.2026, bez migracji):** Claude zapamiętuje listę narzędzi z chwili rozpoczęcia
+rozmowy, więc nowsze narzędzia są w starych rozmowach niewidoczne. `szczegoly_treningu` przyjmuje w polu id wywołanie innego
+narzędzia łącznika: `@nazwa {json}` (np. `@pliki_zawodnika {"id": 7}`) albo skrót `plik-7` / `pliki`; na końcu `pobierz_dane_hyrox`
+jest aktualna lista narzędzi (budowana z listy łącznika – nowe narzędzia pojawiają się same). Ten sam klucz zawodnika, te same
+uprawnienia (tylko dane tego zawodnika); `szczegoly_treningu` nie wywoła samego siebie (`src/lib/hyroxAI/posrednik.ts`).
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
