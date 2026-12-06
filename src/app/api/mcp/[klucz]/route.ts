@@ -5,6 +5,7 @@ import { NextResponse } from 'next/server';
 import { zawodnikDlaKlucza } from '@/lib/hyroxAI/lacznik';
 import { raportDlaAI, szczegolyTreningu } from '@/lib/hyroxAI/raportAI';
 import { grafikDlaAI } from '@/lib/hyroxAI/grafik';
+import { historiaBiegow } from '@/lib/hyroxAI/biegi';
 import { pobierzDlaZawodnika } from '@/lib/garmin/pobieranie';
 import { supabaseSerwer } from '@/lib/supabaseSerwer';
 
@@ -17,7 +18,7 @@ const NARZEDZIA = [
   {
     name: 'pobierz_dane_hyrox',
     title: 'Pobierz moje dane treningowe (HYROX)',
-    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: zawody, do których się przygotowuje (data, miejsce, dni i tygodnie do startu, kategoria, godzina startu), regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), jedzenie z Fitatu (kcal, białko, węglowodany, tłuszcz), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, waga i skład ciała (90 dni), DOMS/RPE, plany treningowe i pliki dodane przez zawodnika. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
+    description: 'Zwraca aktualne dane zawodnika z aplikacji Forma Marzeń: zawody, do których się przygotowuje (data, miejsce, dni i tygodnie do startu, kategoria, godzina startu), regeneracja i telemetria z zegarka Garmin (dziś, średnia ostatniego tygodnia nd–sb, średnia 30 dni), jedzenie z Fitatu (kcal, białko, węglowodany, tłuszcz), model obciążeń (CTL/ATL/TSB, VO2max, LTHR/HRmax, EF, dryf), strefy tętna, dane dzień po dniu z 30 dni, aktywności z 14 dni, waga i skład ciała (90 dni), DOMS/RPE, plany treningowe i pliki dodane przez zawodnika, a przy celu „Bieg”: rekordy życiowe, historia prognoz czasów i VO2max, tygodnie biegowe z 6 miesięcy, miesiące z 12 miesięcy, długie biegi (od 20 km) z całej historii i – za zgodą – dane cyklu. Używaj zawsze, gdy potrzebujesz danych o treningu, regeneracji lub formie.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
@@ -26,6 +27,23 @@ const NARZEDZIA = [
     title: 'Szczegóły treningu (okrążenia, zapis tętna)',
     description: 'Zwraca szczegóły jednego treningu prosto z Garmina: podsumowanie (TE, główna korzyść, RPE i odczucie z zegarka, kadencja, długość kroku, moc), czas w strefach z pełnego zapisu tętna, okrążenia (tętno śr. i maks., tempo, kadencja, moc), zapis tętna co ok. 10 s oraz serie siłowe (ćwiczenie, powtórzenia, ciężar). Parametr id = wartość z kolumny ID w tabeli aktywności z narzędzia pobierz_dane_hyrox.',
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'ID treningu z tabeli aktywności' } }, required: ['id'], additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'historia_biegow',
+    title: 'Historia biegów (kilometry, przewyższenia, pogoda, zwolnienie)',
+    description: 'Historia biegów zawodnika z Garmina: wszystkie biegi z ostatnich 12 miesięcy i wszystkie biegi od 20 km z całej historii zegarka. Z parametrem id – jeden bieg: tempo, tętno, kadencja i podbiegi/zbiegi na każdym kilometrze, szacowany moment zwolnienia, połowy biegu, pogoda, utrata potu i wszystkie dane aktywności z Garmina. Bez id – lista biegów z filtrami: od / do (RRRR-MM-DD), min_km (np. 20), szukaj (fragment nazwy, np. „Kocioł”). Wykresy i zapis tętna co kilka sekund: szczegoly_treningu z tym samym ID.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'ID biegu (z tabeli długich biegów albo z listy)' },
+        od: { type: 'string', description: 'Od dnia, RRRR-MM-DD' },
+        do: { type: 'string', description: 'Do dnia, RRRR-MM-DD' },
+        min_km: { type: 'number', description: 'Minimalny dystans w km' },
+        szukaj: { type: 'string', description: 'Fragment nazwy biegu' },
+      },
+      additionalProperties: false,
+    },
     annotations: { readOnlyHint: true },
   },
   {
@@ -54,6 +72,7 @@ async function wywolajNarzedzie(klientId: number, nazwa: string, arg: Record<str
   if (nazwa === 'pobierz_dane_hyrox') return tekst(await raportDlaAI(klientId));
   if (nazwa === 'sprawdz_grafik') return tekst(await grafikDlaAI(klientId, arg?.od));
   if (nazwa === 'szczegoly_treningu') return tekst(await szczegolyTreningu(klientId, String(arg?.id || '')));
+  if (nazwa === 'historia_biegow') return tekst(await historiaBiegow(klientId, arg));
   if (nazwa === 'odswiez_dane_garmin') {
     const { data: g } = await supabaseSerwer().from('hyrox_garmin').select('ostatnia_proba_at').eq('klient_id', klientId).maybeSingle();
     if (!g) return tekst('Zawodnik nie ma połączonego konta Garmin w aplikacji Forma Marzeń.', true);
@@ -89,7 +108,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ klu
         protocolVersion: WERSJE.includes(chce) ? chce : WERSJE[1],
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: 'forma-marzen-hyrox', title: 'Forma Marzeń – HYROX', version: '1.0.0' },
-        instructions: 'Dane treningowe zawodnika HYROX z aplikacji klubu Forma Marzeń (zawody i odliczanie do startu, zegarek Garmin, DOMS/RPE, plany, rodzaj treningu: personalny albo grupowy). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych, a sprawdz_grafik przy planowaniu kolejnego tygodnia (grafik zajęć klubu i zapisy zawodnika).',
+        instructions: 'Dane treningowe zawodnika HYROX albo biegacza z aplikacji klubu Forma Marzeń (zawody i odliczanie do startu, zegarek Garmin, DOMS/RPE, plany, rodzaj treningu: personalny albo grupowy, cel przygotowań: HYROX albo bieg). Używaj pobierz_dane_hyrox, gdy potrzebujesz aktualnych danych, historia_biegow do analizy wcześniejszych biegów (kilometry, przewyższenia, pogoda), a sprawdz_grafik przy planowaniu kolejnego tygodnia (grafik zajęć klubu i zapisy zawodnika).',
       }));
     }
     case 'ping':

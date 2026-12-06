@@ -187,6 +187,21 @@ export async function garminGet<T>(sciezka: string, accessToken: string): Promis
   }
 }
 
+// Jak garminGet, ale z kodem odpowiedzi (0 = brak połączenia) – żeby odróżnić „brak danych” od „za dużo zapytań / awaria”
+export async function garminGetZeStatusem<T>(sciezka: string, accessToken: string): Promise<{ status: number; dane: T | null }> {
+  try {
+    const res = await fetch(sciezka.startsWith('http') ? sciezka : `${CONNECT_API}${sciezka}`, {
+      headers: { Authorization: `Bearer ${accessToken}`, 'User-Agent': USER_AGENT, 'DI-Backend': 'connectapi.garmin.com', Accept: 'application/json' },
+      cache: 'no-store',
+    });
+    if (!res.ok) return { status: res.status, dane: null };
+    const tekst = await res.text();
+    return { status: res.status, dane: tekst ? (JSON.parse(tekst) as T) : null };
+  } catch {
+    return { status: 0, dane: null };
+  }
+}
+
 // Ważny dostęp (odświeża, gdy wygasa za mniej niż 90 s)
 export async function wazneTokeny(t: GarminTokeny): Promise<{ tokeny: GarminTokeny; zmienione: boolean }> {
   const teraz = Math.floor(Date.now() / 1000);

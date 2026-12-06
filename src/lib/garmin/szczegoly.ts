@@ -207,12 +207,34 @@ function zBazy(a: any, uwaga: string): SzczegolyAktywnosci {
   };
 }
 
-// maksPunktow: ile punktów przebiegu zwrócić (ekran: 600; trener AI: więcej, by mieć tętno co kilka sekund)
-export async function szczegolyAktywnosci(klientId: number, zrodloId: string, maksPunktow = MAKS_PUNKTOW): Promise<SzczegolyAktywnosci | null> {
+// Trening z listy aktywności (42 dni) albo – starszy bieg – z historii biegów (cel „Bieg”), w tym samym kształcie
+export async function wczytajAktywnosc(klientId: number, zrodloId: string): Promise<any | null> {
   const db = supabaseSerwer();
   const { data: a } = await db.from('hyrox_aktywnosci')
     .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kalorie, odcinki, dane')
     .eq('klient_id', klientId).eq('zrodlo_id', zrodloId).maybeSingle();
+  if (a) return a;
+  const { data: b } = await db.from('hyrox_biegi')
+    .select('zrodlo_id, start_at, typ, nazwa, czas_s, dystans_m, tetno_sr, tetno_max, kilometry, dane')
+    .eq('klient_id', klientId).eq('zrodlo_id', zrodloId).maybeSingle();
+  if (!b) return null;
+  const x: any = b, g: any = x.dane || {};
+  const num = (v: any) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v));
+  return {
+    zrodlo_id: x.zrodlo_id, start_at: x.start_at, typ: x.typ, nazwa: x.nazwa, czas_s: x.czas_s, dystans_m: x.dystans_m,
+    tetno_sr: x.tetno_sr, tetno_max: x.tetno_max, kalorie: num(g.calories) !== null ? Math.round(Number(g.calories)) : null,
+    odcinki: Array.isArray(x.kilometry) ? x.kilometry.map((k: any) => ({ nr: k.km, d: k.d, t: k.t, hr: k.hr, hrMax: k.hrMax })) : null,
+    dane: {
+      training_load: num(g.activityTrainingLoad), te_aerobic: num(g.aerobicTrainingEffect), te_anaerobic: num(g.anaerobicTrainingEffect),
+      te_label: g.trainingEffectLabel ?? null, kadencja: num(g.averageRunningCadenceInStepsPerMinute), moc_sr: num(g.avgPower),
+    },
+  };
+}
+
+// maksPunktow: ile punktów przebiegu zwrócić (ekran: 600; trener AI: więcej, by mieć tętno co kilka sekund)
+export async function szczegolyAktywnosci(klientId: number, zrodloId: string, maksPunktow = MAKS_PUNKTOW): Promise<SzczegolyAktywnosci | null> {
+  const db = supabaseSerwer();
+  const a = await wczytajAktywnosc(klientId, zrodloId);
   if (!a) return null;
   if (!/^\d{1,20}$/.test(zrodloId)) return zBazy(a, zrodloId.startsWith('strava_') ? 'Trening ze Stravy – pokazujemy dane zapisane w aplikacji (okrążenia i strefy z zapisu tętna).' : 'Szczegóły dostępne tylko dla treningów z Garmina.');
   const { data: pol } = await db.from('hyrox_garmin').select('tokeny').eq('klient_id', klientId).maybeSingle();

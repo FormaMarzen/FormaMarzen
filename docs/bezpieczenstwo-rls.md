@@ -379,6 +379,20 @@ małe podsumowanie: osoby w aplikacji, aktywne karnety (zaczęte i niewygasłe, 
 miesiąc (karnet kilkumiesięczny – cena podzielona przez liczbę miesięcy, umowa 12M – jedna rata). Liczone z danych już
 wczytanych przez stronę, bez zmian w bazie.
 
+**HYROX – cel „Bieg”, historia biegów, dane cyklu (06.12.2026, migracja `20261212090000_hyrox_bieg`):**
+`hyrox_zawodnicy` – nowe kolumny `cel_przygotowan` (`hyrox` / `bieg` / puste; zmienia administrator), `cykl_zgoda`,
+`cykl_zgoda_at`. Zgodę na dane cyklu włącza **tylko sama zawodniczka** (funkcja `hyrox_cykl_zgoda(klient, zgoda)`);
+administrator może ją tylko wyłączyć; wyłączenie usuwa pobrane dane cyklu. Wyzwalacz `hyrox_cykl_zgoda_straznik` pilnuje tego
+także przy zwykłym zapisie wiersza. `hyrox_biegi` (biegi z 12 miesięcy + wszystkie biegi od 20 km z całej historii zegarka:
+tempo i tętno na każdy km, przewyższenie, moment zwolnienia, pogoda, pot) – administrator wszystko, zawodnik tylko odczyt
+swoich, trener i gość nic. `hyrox_cykl` – odczyt administrator i zawodniczka, zapis tylko serwer. Pobieranie: serwer
+(`/api/hyrox/garmin/biegi`, token automatów), harmonogram `hyrox-biegi` co 5 min po 3 zawodników z celem „Bieg”, aż cała
+historia zostanie przejrzana; potem raz na dobę nowe biegi. Funkcje tylko dla serwera: `hyrox_profil_dopisz`,
+`hyrox_biegi_do_pobrania`, `hyrox_biegi_planuj`; status `hyrox_biegi_status(klient)` – administrator albo właściciel danych.
+Trener AI: sekcja „9. Bieg” w raporcie i narzędzie `historia_biegow`. Uwaga: adresy Garmina są nieoficjalne – sprawdzone
+dopiero na produkcji. Robot: `flowHyroxBieg` (`ONLY_BIEG=1`). Cofnięcie: `supabase/rollback/20261212090000_hyrox_bieg.sql`
+(usuwa pobraną historię biegów i dane cyklu – da się je pobrać ponownie) + wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
