@@ -46,7 +46,7 @@ export async function raportDlaAI(klientId: number): Promise<string> {
       .eq('klient_id', klientId).gte('start_at', `${dodajDni(dzis, -14)}T00:00:00Z`).order('start_at', { ascending: false }),
     db.from('hyrox_profil').select('dane, pobrano_at').eq('klient_id', klientId).maybeSingle(),
     db.from('hyrox_plany').select('rodzaj, nazwa, opis, created_at').eq('klient_id', klientId).order('created_at', { ascending: false }),
-    db.from('hyrox_pliki').select('data, nazwa').eq('klient_id', klientId).gte('data', dodajDni(dzis, -14)).order('data', { ascending: false }),
+    db.from('hyrox_pliki').select('id, data, nazwa').eq('klient_id', klientId).gte('data', dodajDni(dzis, -14)).order('data', { ascending: false }),
     db.from('hyrox_garmin').select('ostatnie_pobranie_at, ostatni_blad').eq('klient_id', klientId).maybeSingle(),
   ]);
   const { data: skladDni } = await db.from('hyrox_dane_dzienne').select('data, dane').eq('klient_id', klientId)
@@ -147,7 +147,8 @@ export async function raportDlaAI(klientId: number): Promise<string> {
   else linie.push('- brak');
   if ((pliki as any[])?.length) {
     linie.push('', '## 7. Pliki i zrzuty dodane przez zawodnika (14 dni)');
-    for (const p of pliki as any[]) linie.push(`- ${p.data}: ${p.nazwa}`);
+    linie.push('Treść pliku (analiza treningu FIT/GPX/TCX, zdjęcie): narzędzie `pliki_zawodnika` z ID; starsze pliki: `pliki_zawodnika` bez ID.');
+    for (const p of pliki as any[]) linie.push(`- ID ${p.id} • ${p.data}: ${p.nazwa}`);
   }
   linie.push('', '## 8. Waga i skład ciała (Garmin, 90 dni)');
   if (sklad.length) {

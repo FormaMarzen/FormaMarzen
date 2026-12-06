@@ -393,6 +393,15 @@ Trener AI: sekcja „9. Bieg” w raporcie i narzędzie `historia_biegow`. Uwaga
 dopiero na produkcji. Robot: `flowHyroxBieg` (`ONLY_BIEG=1`). Cofnięcie: `supabase/rollback/20261212090000_hyrox_bieg.sql`
 (usuwa pobraną historię biegów i dane cyklu – da się je pobrać ponownie) + wycofanie PR.
 
+**HYROX – pliki zawodnika dla trenera AI i historia plików (06.12.2026, bez migracji):** nowe narzędzie łącznika
+`pliki_zawodnika` – bez ID lista wszystkich plików zawodnika (filtry od/do/szukaj), z ID zawartość jednego pliku: FIT/GPX/TCX
+(eksporty ze Stravy / zegarka) czytane na serwerze bez zewnętrznych bibliotek (`src/lib/plikiTreningowe.ts`: podsumowanie,
+kilometry, czas w przedziałach tętna, okrążenia, serie siłowe, długości basenu, zapis w czasie), zdjęcia JPG/PNG/GIF/WEBP do
+ok. 3,7 MB jako obraz, pliki tekstowe jako tekst; PDF i HEIC – komunikat. Serwer czyta tylko pliki zawodnika, do którego należy
+klucz łącznika (`klient_id` + `id`). Okno „Pliki i zrzuty ekranu”: na wierzchu tylko ostatnie 7 dni, starsze dni w zwiniętej
+„Historii plików” z wyszukiwarką (nazwa, data); pliki nie są usuwane, linki do plików tworzone tylko dla widocznych dni.
+Robot: `flowHyrox` (`ONLY_HYROX=1`). Cofnięcie: wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
