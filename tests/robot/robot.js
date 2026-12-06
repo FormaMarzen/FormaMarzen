@@ -4019,7 +4019,7 @@ async function flowHyroxBieg(browser, shotsDir) {
   record('admin', 'czynność', 'HYROX bieg: administrator zapisuje biegi (dane testowe)', Array.isArray(wst) && wst.length === 3, { note: Array.isArray(wst) ? '' : JSON.stringify(wst).slice(0, 120) });
 
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
-  let okSekcja = false, okCel = false, okDlugie = false, okZwolnienie = false, okKm = false, okTyg = false, okCyklAdmin = false, uwagi = '';
+  let okSekcja = false, okCel = false, okDlugie = false, okZwolnienie = false, okKm = false, okTyg = false, okCyklAdmin = false, okListaZwijana = false, uwagi = '';
   try {
     const page = await ctx.newPage();
     page.on('dialog', d => d.accept().catch(() => {}));
@@ -4056,6 +4056,22 @@ async function flowHyroxBieg(browser, shotsDir) {
     if (!okTyg) uwagi += ` tygodnie ${tyg}/${tygWszystkie}`;
     const cyklTekst = await page.locator('[data-testid=bieg-cykl]').innerText();
     okCyklAdmin = /Brak zgody/.test(cyklTekst) && (await page.locator('[data-testid=bieg-cykl-przelacz]').count()) === 0;
+    // lista zwijana: 5 ostatnich długich biegów na wierzchu, reszta po „Pokaż wszystkie”, nagłówek zwija całość
+    const starsze = [4, 5, 6, 7].map(i => { const d = dzisWarszawa(-400 - i * 7); return { klient_id: kid, zrodlo_id: `robot_bieg_${i}`, start_at: `${d}T07:00:00Z`, data: d, typ: 'running', nazwa: `Stary długi ROBOT ${i}`, dystans_m: 26000 + i, czas_s: 9000, dane: {}, szczegoly_v: 0 }; });
+    await rest('hyrox_biegi', 'post', starsze, tokA);
+    await otworz();
+    await page.locator('[data-testid=bieg-dlugie]').waitFor({ timeout: 15000 });
+    const naWierzchu = await page.locator('[data-testid=bieg-dlugi-wiersz]').count();
+    const opisZwin = await page.locator('[data-testid=bieg-dlugie-zwin]').innerText();
+    await page.locator('[data-testid=bieg-dlugie-wszystkie]').click();
+    const wszystkie = await page.locator('[data-testid=bieg-dlugi-wiersz]').count();
+    await page.locator('[data-testid=bieg-dlugie-zwin]').click();
+    const poZwinieciu = await page.locator('[data-testid=bieg-dlugi-wiersz]').count();
+    await page.locator('[data-testid=bieg-dlugie-zwin]').click();
+    const poRozwinieciu = await page.locator('[data-testid=bieg-dlugi-wiersz]').count();
+    okListaZwijana = naWierzchu === 5 && wszystkie === 6 && poZwinieciu === 0 && poRozwinieciu === 6 && /\(6\)/.test(opisZwin);
+    if (!okListaZwijana) uwagi += ` lista: ${naWierzchu}/${wszystkie}/${poZwinieciu}/${poRozwinieciu} „${opisZwin.replace(/\s+/g, ' ')}”`;
+    await rest(`hyrox_biegi?klient_id=eq.${kid}&zrodlo_id=in.(robot_bieg_4,robot_bieg_5,robot_bieg_6,robot_bieg_7)`, 'delete', undefined, tokA);
     await page.screenshot({ path: path.join(shotsDir, 'admin_hyrox_bieg.png'), fullPage: true }).catch(() => {});
   } catch (e) { uwagi += ` ${e.message.split('\n')[0].slice(0, 150)}`; }
   record('admin', 'czynność', 'HYROX bieg: sekcja „Cel przygotowań” z przełącznikiem', okSekcja, { note: uwagi });
@@ -4065,6 +4081,7 @@ async function flowHyroxBieg(browser, shotsDir) {
   record('admin', 'czynność', 'HYROX bieg: kilometry (tempo, tętno, podbiegi) po kliknięciu', okKm, { note: '' });
   record('admin', 'czynność', 'HYROX bieg: tygodnie z 6 miesięcy (8 widocznych, reszta po rozwinięciu)', okTyg, { note: '' });
   record('admin', 'czynność', 'HYROX bieg: administrator widzi brak zgody na dane cyklu, bez przycisku włączenia', okCyklAdmin, { note: '' });
+  record('admin', 'czynność', 'HYROX bieg: lista długich biegów zwijana (5 ostatnich, reszta po „Pokaż wszystkie”)', okListaZwijana, { note: '' });
 
   // zgoda na dane cyklu: administrator nie włączy jej za zawodniczkę (ani funkcją, ani bezpośrednio)
   const zgA = await rest('rpc/hyrox_cykl_zgoda', 'post', { p_klient_id: kid, p_zgoda: true }, tokA);
