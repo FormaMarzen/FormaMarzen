@@ -2013,6 +2013,35 @@ async function flowHyrox(browser, shotsDir) {
   await rest(`hyrox_pliki?klient_id=eq.${kid}`, 'delete', undefined, tokK);
   const poUsun = await rest(`hyrox_pliki?select=id&klient_id=eq.${kid}`, 'get', undefined, tokA);
   record('klubowicz', 'zabezpieczenie', 'HYROX: zawodnik nie usuwa okienek', Array.isArray(poUsun) && poUsun.length === 2, { note: `${poUsun && poUsun.length}` });
+  // Historia plików: na wierzchu tylko 7 dni, starsze – zwinięte, z wyszukiwarką
+  let okHist = false, noteHist = '';
+  try {
+    const dzienPL = (ileDni) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' }).format(new Date(Date.now() - ileDni * 86400000));
+    const d10 = dzienPL(10), d40 = dzienPL(40);
+    const wst = await rest('hyrox_pliki', 'post', [
+      { klient_id: kid, data: d10, nazwa: 'robot-stary-bieg.fit', sciezka: `${kid}/${d10}/robot-stary-bieg.fit` },
+      { klient_id: kid, data: d40, nazwa: 'robot-zrzut-listopad.png', sciezka: `${kid}/${d40}/robot-zrzut-listopad.png` },
+    ], tokA);
+    await pageK.reload(); await pageK.locator('[data-testid=hyrox-pliki]').waitFor({ timeout: 20000 });
+    const przycisk = pageK.locator('[data-testid=hyrox-pliki-historia-przycisk]');
+    await przycisk.waitFor({ timeout: 20000 });
+    const opis = (await przycisk.innerText()).replace(/\s+/g, ' ');
+    const dniNaWierzchu = await pageK.locator('[data-testid=hyrox-pliki-biezace] [data-testid=hyrox-pliki-dzien]').count();
+    const staryNaWierzchu = await pageK.locator('[data-testid=hyrox-pliki-biezace]').getByText('robot-stary-bieg.fit').count();
+    const zwinieta = await pageK.locator('[data-testid=hyrox-pliki-historia] [data-testid=hyrox-pliki-dzien]').count();
+    await przycisk.click();
+    const rozwinieta = await pageK.locator('[data-testid=hyrox-pliki-historia] [data-testid=hyrox-pliki-dzien]').count();
+    await pageK.locator('[data-testid=hyrox-pliki-szukaj]').fill('stary');
+    const poSzukaj = await pageK.locator('[data-testid=hyrox-pliki-historia] [data-testid=hyrox-pliki-dzien]').count();
+    const znaleziony = await pageK.locator('[data-testid=hyrox-pliki-historia]').getByText('robot-stary-bieg.fit').count();
+    await pageK.locator('[data-testid=hyrox-pliki-szukaj]').fill('nie-ma-takiego');
+    const brak = await pageK.locator('[data-testid=hyrox-pliki-brak-wynikow]').count();
+    okHist = Array.isArray(wst) && wst.length === 2 && /2 dni, 2 plików/.test(opis) && dniNaWierzchu === 1 && staryNaWierzchu === 0
+      && zwinieta === 0 && rozwinieta === 2 && poSzukaj === 1 && znaleziony === 1 && brak === 1;
+    noteHist = `wst=${Array.isArray(wst) ? wst.length : JSON.stringify(wst).slice(0, 80)} „${opis}” wierzch=${dniNaWierzchu}/${staryNaWierzchu} zwin=${zwinieta} rozw=${rozwinieta} szukaj=${poSzukaj}/${znaleziony} brak=${brak}`;
+  } catch (e) { noteHist += ' błąd: ' + e.message.slice(0, 120); }
+  await rest(`hyrox_pliki?klient_id=eq.${kid}&nazwa=like.robot-*`, 'delete', undefined, tokA);
+  record('klubowicz', 'czynność', 'HYROX: pliki starsze niż 7 dni w zwiniętej „Historii plików” z wyszukiwarką', okHist, { note: noteHist });
   const plikTrenera = await rest(`hyrox_pliki?select=id&klient_id=eq.${kid}`, 'get', undefined, tokT);
   record('trener', 'zabezpieczenie', 'HYROX: pliki zawodnika niewidoczne', Array.isArray(plikTrenera) && plikTrenera.length === 0, { note: '' });
 
@@ -4644,7 +4673,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -4667,6 +4696,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_BEZ_ZAPISU_KARNETU) await flowBezZapisuKarnetuZPrzegladarki(b, shotsDir);
     if (process.env.ONLY_OBECNOSCI) await flowObecnosciNiesprawdzone(b, shotsDir);
     if (process.env.ONLY_BIEG) await flowHyroxBieg(b, shotsDir);
+    if (process.env.ONLY_HYROX) await flowHyrox(b, shotsDir);
     if (process.env.ONLY_STRAVA) await flowHyroxStrava(b, shotsDir);
     if (process.env.ONLY_SKROT) await flowHyroxSkrot(b, shotsDir);
     if (process.env.ONLY_ODWOLANIE_UI) await flowOdwolanieUI(b, shotsDir);
