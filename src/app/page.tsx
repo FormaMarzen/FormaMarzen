@@ -165,6 +165,11 @@ export default function DashboardPage() {
   const [showAllCountdowns, setShowAllCountdowns] = useState(false);
 
   // POMOCNIK GENEROWANIA WARIANTÓW CLASS_KEY (ODPORNY NA PREFIKSY NP. j_15 ORAZ BIEŻĄCY ROK)
+  // Zajęcia jednorazowe w danym dniu grafiku: po pełnej dacie (z rokiem), a gdy jej brak – po dniu i miesiącu.
+  // Samo DD/MM pokazywało te same zajęcia także rok później.
+  const jednorazoweWDniu = (item: any, col: { date: string; isoDate: string }) =>
+    /^\d{4}-\d{2}-\d{2}$/.test(String(item?.fullDateStr || '')) ? item.fullDateStr === col.isoDate : item.displayDate === col.date;
+
   const getKeysVariants = (classId: string | number, dateStr: string, explicitYear?: number) => {
     const keys = new Set<string>();
     if (!dateStr) return [`${classId}`];
@@ -864,7 +869,7 @@ export default function DashboardPage() {
         });
 
       const jednorazDnia = jednorazowe
-        .filter((item: any) => item.displayDate === col.date)
+        .filter((item: any) => jednorazoweWDniu(item, col))
         .map((item: any) => {
           const classKey = `${item.id}_${col.date}`;
           const override = overridesMap[classKey];
@@ -978,7 +983,7 @@ export default function DashboardPage() {
         });
 
       const jednorazDnia = jednorazowe
-        .filter((item: any) => item.displayDate === col.date)
+        .filter((item: any) => jednorazoweWDniu(item, col))
         .map((item: any) => {
           const classKey = `${item.id}_${col.date}`;
           const override = overridesMap[classKey];
@@ -1087,7 +1092,7 @@ export default function DashboardPage() {
         });
 
       const jednorazDnia = jednorazowe
-        .filter((item: any) => item.displayDate === col.date)
+        .filter((item: any) => jednorazoweWDniu(item, col))
         .map((item: any) => {
           const classKey = `${item.id}_${col.date}`;
           const override = overridesMap[classKey];
@@ -2388,7 +2393,10 @@ export default function DashboardPage() {
             const lastUnderscore = z.class_key.lastIndexOf('_');
             const classId = z.class_key.substring(0, lastUnderscore);
             const datePart = z.class_key.substring(lastUnderscore + 1);
-            const allVariants = getKeysVariants(classId, datePart);
+            // rok z daty zapisu (jak w bazie), nie z oglądanego tygodnia – inaczej po przewinięciu grafiku
+            // na inny rok ten sam zapis pojawiał się w „Aktywnych zapisach” drugi raz, z innym rokiem
+            const rokZapisu = dataZajecZKlucza(z.class_key, z.created_at)?.getFullYear();
+            const allVariants = getKeysVariants(classId, datePart, rokZapisu);
             allVariants.forEach(vKey => {
               if (!groupedZapisy[vKey]) groupedZapisy[vKey] = [];
               if (!groupedZapisy[vKey].some((item: any) => item.id === z.klient_id)) {
@@ -6444,7 +6452,7 @@ export default function DashboardPage() {
                   return true;
                 });
                 const jednorazoweDnia = czyObózAktywny ? [] : jednorazoweZajecia
-                .filter((item: any) => item.displayDate === col.date)
+                .filter((item: any) => jednorazoweWDniu(item, col))
                 .map((item: any) => {
                   const classKey = `${item.id}_${col.date}`;
                   const override = nadpisaneZajeciaDni[classKey];
