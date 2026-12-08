@@ -30,6 +30,7 @@ type Zawodnik = { id: number; imie: string; nazwisko: string; email?: string | n
 type Plan = { id: number; rodzaj: string | null; nazwa: string | null; sciezka: string; typ_pliku: string | null; opis: string | null; created_at: string; url?: string | null };
 type RodzajPlanu = 'makrocykl' | 'tydzien';
 
+const NA_WIERZCHU_SKLADU = 5; // waga i skład ciała: 5 ostatnich pomiarów na wierzchu, starsze (do 90 dni) po rozwinięciu
 const dzienMiesiac = (d: string) => `${d.slice(8, 10)}.${d.slice(5, 7)}`;
 
 const BUCKET = 'hyrox-plany';
@@ -124,6 +125,7 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
   const [opisPlanu, setOpisPlanu] = useState('');
   const [opisTygodnia, setOpisTygodnia] = useState(() => { const t = najblizszyTydzien(); return `Tydzień ${dzienMiesiac(t.od)} – ${dzienMiesiac(t.do)}`; });
   const [pokazStareTygodnie, setPokazStareTygodnie] = useState(false);
+  const [wszystkieSklad, setWszystkieSklad] = useState(false);
   const [formData, setFormData] = useState(dzisWarszawa());
   const [formDoms, setFormDoms] = useState(3);
   const [formRpe, setFormRpe] = useState(5);
@@ -570,8 +572,8 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {sklad.slice(0, 20).map(x => (
-                  <tr key={x.data}>
+                {(wszystkieSklad ? sklad : sklad.slice(0, NA_WIERZCHU_SKLADU)).map(x => (
+                  <tr key={x.data} data-testid="hyrox-sklad-wiersz">
                     <td className="py-1.5 px-3 font-mono whitespace-nowrap">{x.data}</td>
                     {POLA_SKLADU.filter(pole => sklad.some(y => typeof y.dane[pole.klucz] === 'number')).map(pole => <td key={pole.klucz} className="py-1.5 px-3 font-mono">{fmt(x.dane[pole.klucz], pole.m)}</td>)}
                   </tr>
@@ -579,6 +581,12 @@ export default function OknoZawodnika({ supabase, zawodnik, czyAdmin }: { supaba
               </tbody>
             </table>
           </div>
+          {sklad.length > NA_WIERZCHU_SKLADU && (
+            <button onClick={() => setWszystkieSklad(w => !w)} data-testid="hyrox-sklad-rozwin"
+              className="text-[11px] font-bold text-sky-800 underline cursor-pointer">
+              {wszystkieSklad ? `▲ Zwiń do ${NA_WIERZCHU_SKLADU} ostatnich pomiarów` : `▼ Pokaż starsze pomiary (${sklad.length - NA_WIERZCHU_SKLADU})`}
+            </button>
+          )}
         </>)}
       </section>
 
