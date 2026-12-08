@@ -2110,6 +2110,30 @@ async function flowHyrox(browser, shotsDir) {
   record('gość', 'zabezpieczenie', 'HYROX: szczegóły aktywności wymagają logowania', szczAnon.status() === 401, { note: `status ${szczAnon.status()}` });
   // skład ciała: sekcja widoczna
   record('klubowicz', 'czynność', 'HYROX: sekcja wagi i składu ciała', await pageK.locator('[data-testid=hyrox-sklad]').isVisible().catch(() => false), { note: '' });
+  // Tabela wagi zwijana: 5 ostatnich pomiarów na wierzchu, starsze po „Pokaż starsze pomiary”
+  let okSkladZwin = false, noteSkladZwin = '';
+  const dniSkladu = [];
+  try {
+    const dzienPL = (ile) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Warsaw' }).format(new Date(Date.now() - ile * 86400000));
+    const zajete = new Set(((await rest(`hyrox_dane_dzienne?select=data&klient_id=eq.${kid}&data=gte.${dzienPL(89)}&data=lte.${dzienPL(60)}`, 'get', undefined, tokA)) || []).map(r => r.data));
+    for (let i = 60; i <= 89 && dniSkladu.length < 7; i++) if (!zajete.has(dzienPL(i))) dniSkladu.push(dzienPL(i));
+    const wst = await rest('hyrox_dane_dzienne', 'post', dniSkladu.map((d, i) => ({ klient_id: kid, data: d, dane: { sklad_waga_kg: 70 + i / 10, sklad_tluszcz_proc: 20 } })), tokA);
+    const wszystkie = ((await rest(`hyrox_dane_dzienne?select=data,dane&klient_id=eq.${kid}&data=gte.${dzienPL(90)}`, 'get', undefined, tokA)) || [])
+      .filter(r => typeof r.dane?.sklad_waga_kg === 'number').length;
+    await pageK.reload(); await pageK.locator('[data-testid=hyrox-sklad-tabela]').waitFor({ timeout: 20000 });
+    const naWierzchu = await pageK.locator('[data-testid=hyrox-sklad-wiersz]').count();
+    const przycisk = pageK.locator('[data-testid=hyrox-sklad-rozwin]');
+    const opis = await przycisk.innerText();
+    await przycisk.click();
+    const rozwiniete = await pageK.locator('[data-testid=hyrox-sklad-wiersz]').count();
+    await przycisk.click();
+    const zwiniete = await pageK.locator('[data-testid=hyrox-sklad-wiersz]').count();
+    okSkladZwin = Array.isArray(wst) && wst.length === 7 && wszystkie >= 7 && naWierzchu === 5 && rozwiniete === wszystkie && zwiniete === 5
+      && opis.includes(`(${wszystkie - 5})`);
+    noteSkladZwin = `pomiarów ${wszystkie}, wierzch ${naWierzchu}, rozwinięte ${rozwiniete}, zwinięte ${zwiniete}, „${opis}”`;
+  } catch (e) { noteSkladZwin += ' błąd: ' + e.message.slice(0, 120); }
+  if (dniSkladu.length) await rest(`hyrox_dane_dzienne?klient_id=eq.${kid}&data=in.(${dniSkladu.join(',')})`, 'delete', undefined, tokA);
+  record('klubowicz', 'czynność', 'HYROX: tabela wagi zwijana (5 ostatnich pomiarów, starsze po rozwinięciu)', okSkladZwin, { note: noteSkladZwin });
   // progi tętna: źródło widoczne, ręczne ustawienie tylko dla administratora
   const zrodloProgow = await pageK.locator('[data-testid=hyrox-progi-zrodlo]').isVisible().catch(() => false);
   const przyciskProgow = await pageK.locator('[data-testid=hyrox-progi-ustaw]').count();
