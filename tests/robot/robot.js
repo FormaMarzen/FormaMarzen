@@ -2474,6 +2474,43 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
 // Zajęcia jednorazowe na dziś; klubowicz dostaje na czas testu karnet „ROBOT 10 wejść” (zwroty wejść), potem przywracamy karnety.
 // ZAWIESZENIE – zapowiedź: przed początkiem „⏳ Zawieszenie zaplanowane” i zwykły napis ważności,
 // po końcu (zanim serwer wyczyści dane) – bez „Zawieszony”. Tylko wyświetlanie, dane karnetu przywracane.
+// Obecności: przypomnienie dla trenera wysyła serwer (15 min po zajęciach z niesprawdzoną obecnością) – nie przeglądarka
+async function flowObecnosciPrzypomnienia(browser) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const zablokowane = r => !Array.isArray(r) && typeof r !== 'number' && r && (r.code === '42501' || /permission denied/i.test(r.message || ''));
+  for (const [rola, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['trener', tokT], ['administrator', tokA]]) {
+    const r1 = await rest('rpc/obecnosci_przypomnienia_wyslij', 'post', {}, tok);
+    const r2 = await rest('rpc/obecnosci_przypomnienia_do_wyslania', 'post', {}, tok);
+    const r3 = await rest('obecnosci_przypomnienia?select=klucz&limit=1', 'get', undefined, tok);
+    record(rola === 'gość' ? 'gość' : rola === 'administrator' ? 'admin' : rola, 'zabezpieczenie',
+      `obecności: ${rola} nie uruchomi przypomnień i nie czyta ich dziennika`, zablokowane(r1) && zablokowane(r2) && zablokowane(r3),
+      { note: `${JSON.stringify(r1).slice(0, 60)} | ${JSON.stringify(r2).slice(0, 60)} | ${JSON.stringify(r3).slice(0, 60)}` });
+  }
+  const bezKlucza = await (await lokalnie()).post(`${BASE_URL}/api/obecnosci`, { data: { klucze: ['11_2026-12-08'] } });
+  const zlyKlucz = await (await lokalnie()).post(`${BASE_URL}/api/obecnosci`, { headers: { 'x-automaty-token': 'zly-klucz' }, data: { klucze: ['11_2026-12-08'] } });
+  record('gość', 'zabezpieczenie', 'obecności: powiadomienie push tylko z kluczem harmonogramu', bezKlucza.status() === 401 && zlyKlucz.status() === 401, { note: `${bezKlucza.status()} / ${zlyKlucz.status()}` });
+
+  // strona główna trenera nie wysyła już przypomnień z przeglądarki (push ani wpisu w dzienniku)
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const wysylki = [];
+  page.on('request', r => {
+    const u = r.url();
+    if (r.method() === 'POST' && (u.includes('/api/push/send') || (u.includes('/rest/v1/booking_logs') && /TRAINER_REMINDER/.test(r.postData() || '')))) wysylki.push(u.replace(TEST_URL, '').slice(0, 80));
+  });
+  try {
+    await login(page, 'trener');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.waitForTimeout(6000);
+    record('trener', 'czynność', 'obecności: strona główna trenera nie wysyła przypomnień z przeglądarki', wysylki.length === 0, { note: wysylki.join(', ') || 'brak wysyłek' });
+  } catch (e) {
+    record('trener', 'czynność', 'obecności: strona główna trenera', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+  }
+}
+
 // Medicover: ważność do końca miesiąca (od 20. – kolejnego), tylko jeden, przedłużenie od 20., automat usuwania tylko dla serwera
 async function flowMedicover(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
@@ -4930,6 +4967,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_OBECNOSCI_PRZYPOMNIENIA) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowObecnosciPrzypomnienia(b);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_MEDICOVER) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     await flowMedicover(b, shotsDir);
@@ -5065,6 +5109,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowUrodziny(browser, shotsDir);
   await flowZawieszenieZapowiedz(browser, shotsDir);
   await flowMedicover(browser, shotsDir);
+  await flowObecnosciPrzypomnienia(browser);
   await flowUmowyNieoplacone();
   await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);

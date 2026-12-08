@@ -2501,6 +2501,7 @@ export default function ClubChat() {
         const cleanPreview = (m.tresc || "")
           .replace(/\[REMINDER_5MIN_[^\]]+\]/g, "")
           .replace(/\[REMINDER_END_OF_DAY_[^\]]+\]/g, "")
+          .replace(/\[REMINDER_PO_ZAJECIACH_[^\]]+\]/g, "")
           .trim();
         latestMessageTextMap.set(
           otherId,
@@ -2777,11 +2778,14 @@ export default function ClubChat() {
     const rawText = msg.tresc || "";
 
     const isTrainer5MinReminder = rawText.includes("[REMINDER_5MIN_");
-    const isTrainerEndOfDayReminder = rawText.includes("[REMINDER_END_OF_DAY_");
+    // przypomnienie z serwera 15 min po zajęciach z niesprawdzoną obecnością – wygląd jak dawne podsumowanie dnia
+    const isTrainerPoZajeciach = rawText.includes("[REMINDER_PO_ZAJECIACH_");
+    const isTrainerEndOfDayReminder = rawText.includes("[REMINDER_END_OF_DAY_") || isTrainerPoZajeciach;
 
     const cleanDisplayContent = rawText
       .replace(/\[REMINDER_5MIN_[^\]]+\]/g, "")
       .replace(/\[REMINDER_END_OF_DAY_[^\]]+\]/g, "")
+      .replace(/\[REMINDER_PO_ZAJECIACH_[^\]]+\]/g, "")
       .trim();
 
     const isRedukcjaAlert = isSystemSender && (rawText.includes("Wyzwanie") || rawText.includes("redukcji") || rawText.includes("Redukcji") || rawText.includes("KOMUNIKAT SYSTEMOWY"));
@@ -2883,11 +2887,11 @@ export default function ClubChat() {
             <div className="flex items-center gap-2">
               <span className="text-2xl">📋</span>
               <span className="font-black text-[11px] uppercase tracking-wider text-emerald-300">
-                Podsumowanie Dnia Trenera
+                {isTrainerPoZajeciach ? "Nie sprawdzono obecności" : "Podsumowanie Dnia Trenera"}
               </span>
             </div>
             <span className="text-[9px] bg-emerald-400 text-slate-950 font-black px-2 py-0.5 rounded-full uppercase shadow-xs">
-              Weryfikacja
+              {isTrainerPoZajeciach ? "Obecność" : "Weryfikacja"}
             </span>
           </div>
           <p className={`${getChatTextClass("message")} leading-relaxed font-semibold text-slate-100 break-words`}>
@@ -2899,7 +2903,7 @@ export default function ClubChat() {
               onClick={() => handleCloseChat()}
               className="bg-emerald-400 hover:bg-emerald-500 text-slate-950 font-black text-xs px-3.5 py-1.5 rounded-xl transition-all shadow-sm cursor-pointer"
             >
-              Otwórz grafik i zweryfikuj listy ➔
+              {isTrainerPoZajeciach ? "Przejdź do zajęć i sprawdź obecność ➔" : "Otwórz grafik i zweryfikuj listy ➔"}
             </button>
           </div>
         </div>
@@ -4588,6 +4592,7 @@ export default function ClubChat() {
                       msg.nadawca_rola === "system" ||
                       msg.tresc?.includes("[REMINDER_5MIN_") ||
                       msg.tresc?.includes("[REMINDER_END_OF_DAY_") ||
+                      msg.tresc?.includes("[REMINDER_PO_ZAJECIACH_") ||
                       msg.tresc?.includes("🎖️") ||
                       msg.tresc?.includes("⚔️") ||
                       msg.tresc?.includes("🎂") ||
