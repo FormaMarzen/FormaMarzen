@@ -408,6 +408,15 @@ narzędzia łącznika: `@nazwa {json}` (np. `@pliki_zawodnika {"id": 7}`) albo s
 jest aktualna lista narzędzi (budowana z listy łącznika – nowe narzędzia pojawiają się same). Ten sam klucz zawodnika, te same
 uprawnienia (tylko dane tego zawodnika); `szczegoly_treningu` nie wywoła samego siebie (`src/lib/hyroxAI/posrednik.ts`).
 
+**Urodziny z serwera (migracja `20261213090000_urodziny_serwer`):** życzenia z rabatem 20% wysyła baza w dniu urodzin
+od 5:00 czasu polskiego (pg_cron `urodziny`, co godzinę w minucie 3), a nie przeglądarka klubowicza (wcześniej dopiero po wejściu
+w Karnet, a mechanizm w czacie nie działał – czytał nieistniejącą kolumnę). `urodziny_do_wyslania(p_teraz)` – klubowicze z dzisiejszą
+datą w kolumnie „Urodziny” (RRRR-MM-DD; 29.02 → 28.02 w roku zwykłym) bez tegorocznych życzeń (`ostatnie_zyczenia_rok`);
+`urodziny_wyslij(p_teraz)` – w jednym poleceniu wpisuje rok i wiadomość w czacie (nadawca 5000 „Forma Marzeń (System)”), drugi raz
+nic nie wysyła; potem prosi `/api/urodziny` (klucz harmonogramu z sejfu) o push – tylko do osób z wpisanym tegorocznym rokiem.
+Obie funkcje niedostępne dla gościa i zalogowanych. Rabat 20% przez 5 dni bez zmian (liczy go strona Karnet).
+Cofnięcie: `supabase/rollback/20261213090000_urodziny_serwer.sql` + wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

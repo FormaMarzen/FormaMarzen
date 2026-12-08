@@ -2472,6 +2472,45 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
 
 // Grupa „klienci”, krok B (04.12): automaty grafiku wykonywane przez funkcje w bazie (automat_*).
 // Zajęcia jednorazowe na dziś; klubowicz dostaje na czas testu karnet „ROBOT 10 wejść” (zwroty wejść), potem przywracamy karnety.
+// URODZINY: życzenia wysyła serwer (funkcja urodziny_wyslij w bazie, pg_cron od 5:00) – nie przeglądarka klubowicza.
+async function flowUrodziny(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  // funkcje urodzin niedostępne dla gościa, klubowicza i administratora w przeglądarce
+  for (const [rola, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['administrator', tokA]]) {
+    const r1 = await rest('rpc/urodziny_wyslij', 'post', {}, tok);
+    const r2 = await rest('rpc/urodziny_do_wyslania', 'post', {}, tok);
+    const zablokowane = r => !Array.isArray(r) && typeof r !== 'number' && r && (r.code === '42501' || /permission denied/i.test(r.message || ''));
+    record(rola === 'gość' ? 'gość' : rola === 'klubowicz' ? 'klubowicz' : 'admin', 'zabezpieczenie',
+      `urodziny: ${rola} nie uruchomi wysyłki życzeń`, zablokowane(r1) && zablokowane(r2), { note: `${JSON.stringify(r1).slice(0, 80)} | ${JSON.stringify(r2).slice(0, 80)}` });
+  }
+  const bezKlucza = await (await lokalnie()).post(`${BASE_URL}/api/urodziny`, { data: { klienci: [kid], rok: 2026 } });
+  const zlyKlucz = await (await lokalnie()).post(`${BASE_URL}/api/urodziny`, { headers: { 'x-automaty-token': 'zly-klucz' }, data: { klienci: [kid], rok: 2026 } });
+  record('gość', 'zabezpieczenie', 'urodziny: powiadomienie push tylko z kluczem harmonogramu', bezKlucza.status() === 401 && zlyKlucz.status() === 401, { note: `${bezKlucza.status()} / ${zlyKlucz.status()}` });
+
+  // strona Karnet w dniu urodzin nie wysyła już wiadomości (robi to serwer o 5:00)
+  const [przed] = await rest(`klienci?select="Urodziny",ostatnie_zyczenia_rok&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const dzis = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' }).format(new Date());
+  const start = new Date().toISOString();
+  await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: `1990-${dzis.slice(5)}`, ostatnie_zyczenia_rok: null }, tokA);
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.waitForTimeout(6000);
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'urodziny-karnet.png') }).catch(() => {});
+    const wiad = await rest(`czat_wiadomosci?select=id&odbiorca_id=eq.${kid}&tresc=like.*okazji%20urodzin*&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA);
+    const [po] = await rest(`klienci?select=ostatnie_zyczenia_rok&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'urodziny: wejście w Karnet w dniu urodzin nie wysyła życzeń z przeglądarki',
+      Array.isArray(wiad) && wiad.length === 0 && po && po.ostatnie_zyczenia_rok == null, { note: `wiadomości ${Array.isArray(wiad) ? wiad.length : JSON.stringify(wiad)}, rok ${po && po.ostatnie_zyczenia_rok}` });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: przed ? przed.Urodziny : null, ostatnie_zyczenia_rok: przed ? przed.ostatnie_zyczenia_rok : null }, tokA);
+  }
+}
+
 async function flowAutomatyDb() {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
   const kid = await ownClientId();
@@ -4754,6 +4793,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_URODZINY) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowUrodziny(b, shotsDir);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_AUTOMATY_DB) {
     await flowAutomatyDb();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -4865,6 +4911,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowGrafikDb();
   await flowKlienciListaDb();
   await flowAutomatyDb();
+  await flowUrodziny(browser, shotsDir);
   await flowUmowyNieoplacone();
   await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);

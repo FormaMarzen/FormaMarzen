@@ -496,36 +496,7 @@ export default function KarnetyPage() {
     return { isBirthdayWindow: false, daysLeft: 0, isToday: false, alreadyUsedThisYear: isUsed };
   };
 
-  const sendBirthdayChatMessage = async (client: any) => {
-    if (!client || !client.id) return;
-    const currentYear = new Date().getFullYear();
-    const lastSentYear = client.ostatnie_zyczenia_rok || client.urodziny_wiadomosc_rok;
-
-    if (Number(lastSentYear) === currentYear) return;
-
-    const birthdayMessage = `🎂 Wszystkiego najlepszego z okazji urodzin od całego zespołu FORMA MARZEŃ! 🎉 Z tej okazji przygotowaliśmy dla Ciebie specjalny prezent: 20% rabatu na zakup lub przedłużenie karnetu (do jednorazowego wykorzystania w ciągu 5 dni). Rabat nalicza się automatycznie w Twoim panelu!`;
-
-    try {
-      await supabase.from('czat_wiadomosci').insert([{
-        nadawca_id: SYSTEM_CHAT_ID,
-        nadawca_nazwa: 'Forma Marzeń (System)',
-        nadawca_avatar: null,
-        odbiorca_id: client.id,
-        tresc: birthdayMessage,
-        przeczytana: false,
-        przeczytana_at: null,
-        created_at: new Date().toISOString()
-      }]);
-    } catch (e) {
-      console.log("Błąd zapisu wiadomości urodzinowej:", e);
-    }
-
-    try {
-      await supabase.from('klienci').update({
-        ostatnie_zyczenia_rok: currentYear
-      }).eq('id', client.id);
-    } catch (e) {}
-  };
+  // Życzenia urodzinowe (czat + powiadomienie) wysyła serwer w dniu urodzin od 5:00 – funkcja urodziny_wyslij w bazie.
 
   // POMOCNIK: WYSYŁANIE POWIADOMIENIA PUSH DO ADMINÓW
   const triggerPushNotificationToAdmin = async (title: string, message: string) => {
@@ -1506,10 +1477,6 @@ export default function KarnetyPage() {
           
           if (myUser) {
             setCurrentUser(myUser);
-            const bStatus = checkBirthdayStatus(myUser.birthDate, myUser.urodziny_rabat_rok);
-            if (bStatus.isBirthdayWindow) {
-              sendBirthdayChatMessage(myUser);
-            }
           }
         }
       }
