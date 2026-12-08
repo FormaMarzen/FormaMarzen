@@ -422,6 +422,19 @@ zawieszenia (`src/lib/karnetStan.ts`: `napisStanuKarnetu`, `zawieszenieZaplanowa
 „⏳ Zawieszenie zaplanowane od … do …” (strona główna, Karnet, profil u administratora); po końcu – „Ważny do: …”, nawet zanim
 serwer (`karnet_zawieszenia_zakoncz`, co godzinę) wyczyści dane. Robot: `ONLY_ZAWIESZENIE_ZAPOWIEDZ=1`.
 
+**Medicover (migracja `20261214090000_medicover_zasady.sql`):** strażnik `klienci_medicover_zasady` (BEFORE INSERT/UPDATE
+„karnetyKlubowicza”, każda ścieżka zapisu): nowy Medicover – ważny do końca bieżącego miesiąca (zakup 1–19) albo kolejnego
+(od 20.), `dataZakupu`; przedłużenie przez klubowicza tylko od 20. dnia (albo po wygaśnięciu), zawsze do końca kolejnego miesiąca;
+administrator / automaty – data przycinana do końca kolejnego miesiąca; drugi ważny Medicover – odmowa (zalogowani; automaty bez
+logowania nigdy nie dostają odmowy). `karnet_kup_portfelem` / `karnet_przedluz_portfelem` odsyłają stronie datę po strażniku.
+`medicover_do_usuniecia(p_teraz)` – podgląd: ważny, niezawieszony Medicover bez obecności przez 21 dni (obecność = zapis „zapisany”
+na zajęcia do dziś, bez „nieobecny”; koniec zawieszenia liczy się jak obecność) albo bez żadnej obecności 14 dni od zakupu
+(stare karnety bez `dataZakupu` – data z identyfikatora karnetu). `medicover_usun(p_wykonaj, p_teraz)` – usuwa karnet, wypisuje
+z przyszłych zajęć (`zapisy_wypisz_przyszle`), wpis `transakcje` „medicover_usuniety”, wiadomość w czacie (5000), push przez
+`/api/medicover` (tylko osoby z wpisem z ostatniej doby). pg_cron „medicover” codziennie 6:17 UTC. Funkcje niedostępne dla
+gościa i zalogowanych. Strona Karnet zamiast „Przedłuż” pokazuje, od kiedy można przedłużyć (`src/lib/medicover.ts`).
+Robot: `ONLY_MEDICOVER=1`. Cofnięcie: `supabase/rollback/20261214090000_medicover_zasady.sql` + wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
