@@ -14,6 +14,7 @@ import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
+import { dataZajecZKlucza, rokDlaDnia } from '@/lib/dataZajec';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -90,40 +91,9 @@ const getContractEndOfMonthDate = (baseDateStr?: string | null): string => {
 };
 
 // PRECYZYJNY PARSER DATY Z CLASS_KEY
-const parseDateFromClassKey = (classKey: string): Date => {
-  if (!classKey) return new Date();
-  const lastUnderscore = classKey.lastIndexOf('_');
-  const datePart = lastUnderscore !== -1 ? classKey.substring(lastUnderscore + 1) : '';
-  const currentYear = new Date().getFullYear();
-
-  if (!datePart) return new Date();
-
-  if (datePart.includes('/')) {
-    const segments = datePart.split('/');
-    if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    } else if (segments.length === 3) {
-      const [d, m, y] = segments;
-      const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-      return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  } else if (datePart.includes('-')) {
-    const segments = datePart.split('-');
-    if (segments.length === 3) {
-      if (segments[0].length === 4) {
-        const [y, m, d] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      } else {
-        const [d, m, y] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    } else if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  }
-  return new Date();
+const parseDateFromClassKey = (classKey: string, utworzono?: string | null): Date => {
+  // rok jak w bazie: najbliżej dnia zapisu (bez niego – dzisiejszego), np. zapis z grudnia na „02/01” to styczeń następnego roku
+  return dataZajecZKlucza(classKey, utworzono) || new Date();
 };
 
 // HELPER: POBIERANIE DATY ROZPOCZĘCIA WAŻNOŚCI KARNETU (waznyOd lub z opisu statusTekst)
@@ -205,7 +175,7 @@ export default function DashboardPage() {
       const parts = dateStr.split('/');
       const d = parseInt(parts[0], 10);
       const m = parseInt(parts[1], 10);
-      const yr = explicitYear || (selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear());
+      const yr = explicitYear || rokDlaDnia(d, m, selectedWeekDate);
 
       const dPadded = String(d).padStart(2, '0');
       const mPadded = String(m).padStart(2, '0');
@@ -295,6 +265,7 @@ export default function DashboardPage() {
     let d = 0, m = 0, y = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
     if (displayDate.includes('/')) {
       [d, m] = displayDate.split('/').map(Number);
+      y = rokDlaDnia(d, m, selectedWeekDate);
     } else if (displayDate.includes('-')) {
       const p = displayDate.split('-').map(Number);
       y = p[0]; m = p[1]; d = p[2];
@@ -334,7 +305,7 @@ export default function DashboardPage() {
     if (!classItem) return;
     if (await automatyPoWypisie(classItem, displayDate, false)) return;
     const classKey = `${classItem.id}_${displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(displayDate);
     const allVariantKeys = getKeysVariants(classItem.id, displayDate, classYear);
     const limitZajec = classItem.limit || 12;
     
@@ -659,6 +630,9 @@ export default function DashboardPage() {
 
   const [showAllMyClasses, setShowAllMyClasses] = useState(false);
   const [selectedWeekDate, setSelectedWeekDate] = useState<Date>(new Date());
+  // rok zajęć z daty „DD/MM” (albo RRRR-MM-DD) – najbliżej wybranego tygodnia, także na przełomie roku
+  const rokTygodnia = (dataZajec?: string | null): number =>
+    (dataZajecZKlucza(dataZajec, selectedWeekDate) || selectedWeekDate || new Date()).getFullYear();
   // Obecności: zajęcia z ostatnich 14 dni z niesprawdzoną obecnością (admin – wszystkie, trener – swoje; liczy baza)
   const [niesprawdzoneObecnosci, setNiesprawdzoneObecnosci] = useState<any[]>([]);
 
@@ -680,7 +654,7 @@ export default function DashboardPage() {
   });
 
   // PRECYZYJNY HELPER ROZWIĄZYWANIA ZAJĘĆ (ODPORNY NA PREFIKS j_ I INNE WARIANTY)
-  const findClassDetails = (classId: string | number, dateStr: string) => {
+  const findClassDetails = (classId: string | number, dateStr: string, wzgledem?: string | Date | null) => {
     if (!dateStr) return null;
     let d = 1, m = 1;
     const now = new Date();
@@ -697,14 +671,8 @@ export default function DashboardPage() {
       const parts = dateStr.split('/').map(Number);
       d = parts[0];
       m = parts[1];
-      const currentMonth = now.getMonth() + 1;
-      const currentDay = now.getDate();
-      
-      if (m < currentMonth || (m === currentMonth && d < currentDay)) {
-        year = now.getFullYear() + 1;
-      } else {
-        year = now.getFullYear();
-      }
+      // rok jak w bazie: najbliżej dnia zapisu (bez niego – dzisiejszego), pół roku w przód lub w tył
+      year = rokDlaDnia(d, m, wzgledem || now);
     }
 
     const dayDate = new Date(year, m - 1, d);
@@ -771,7 +739,7 @@ export default function DashboardPage() {
       d = p[2];
     }
 
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(displayDate);
     const [sh = '00', sm = '00'] = (classItem.start || '00:00').split(':');
     const classStartDateTime = new Date(classYear, m - 1, d, parseInt(sh), parseInt(sm), 0);
     const now = new Date();
@@ -850,7 +818,7 @@ export default function DashboardPage() {
       targetDate = new Date(y, m - 1, d);
     } else if (displayDate && displayDate.includes('/')) {
       const [d, m] = displayDate.split('/').map(Number);
-      const y = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const y = rokTygodnia(displayDate);
       targetDate = new Date(y, m - 1, d);
     } else {
       targetDate = new Date();
@@ -1316,7 +1284,7 @@ export default function DashboardPage() {
         m = p[1];
         d = p[2];
       }
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const classYear = rokTygodnia(displayDate);
       const [sh = '00', sm = '00'] = (classItem.start || '00:00').split(':');
       const classStartDateTime = new Date(classYear, m - 1, d, parseInt(sh), parseInt(sm), 0);
       const now = new Date();
@@ -1462,7 +1430,7 @@ export default function DashboardPage() {
         m = p[1];
         d = p[2];
       }
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const classYear = rokTygodnia(displayDate);
       const [sh = '00', sm = '00'] = (classItem.start || '00:00').split(':');
       const classStartDateTime = new Date(classYear, m - 1, d, parseInt(sh), parseInt(sm), 0);
       const now = new Date();
@@ -1981,7 +1949,7 @@ export default function DashboardPage() {
         if (zapisyData && zapisyData.length > 0) {
           zapisyData.forEach((s: any) => {
             if (!s.klient_id) return;
-            const classDate = parseDateFromClassKey(s.class_key);
+            const classDate = parseDateFromClassKey(s.class_key, s.created_at);
             const classDateIso = `${classDate.getFullYear()}-${String(classDate.getMonth() + 1).padStart(2, '0')}-${String(classDate.getDate()).padStart(2, '0')}`;
             
             if (classDate >= nowBeginning) {
@@ -2556,7 +2524,7 @@ export default function DashboardPage() {
   const openHistoryModal = async (item: any, displayDate: string) => {
     setHistoryModalClass({ ...item, displayDate });
     setModalHistoryData([]); 
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(displayDate);
     const keys = getKeysVariants(item.id, displayDate, classYear);
     
     const { data } = await supabase
@@ -2643,7 +2611,7 @@ export default function DashboardPage() {
     const newLimitNum = parseInt(editLimit, 10) || 12;
 
     const classKey = `${editClassModalData.id}_${editClassModalData.displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(editClassModalData.displayDate);
     const allVariantKeys = getKeysVariants(editClassModalData.id, editClassModalData.displayDate, classYear);
 
     await supabase.from('nadpisania_zajec').delete().in('class_key', allVariantKeys);
@@ -2709,7 +2677,7 @@ export default function DashboardPage() {
 
   const handleToggleOdwolajZajecia = async (item: any, displayDate: string) => {
     const classKey = `${item.id}_${displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(displayDate);
     const allVariantKeys = getKeysVariants(item.id, displayDate, classYear);
     const nextOdwołaneState = !item.isOdwołane;
 
@@ -2836,7 +2804,7 @@ export default function DashboardPage() {
 
   const handleToggleUsunZajecia = async (item: any, displayDate: string) => {
     const classKey = `${item.id}_${displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(displayDate);
     const keysToDelete = getKeysVariants(item.id, displayDate, classYear);
     const nextUsunięteState = !item.isUsunięte;
 
@@ -3060,7 +3028,7 @@ export default function DashboardPage() {
         const dateStr = lastUnderscore !== -1 ? signup.class_key.substring(lastUnderscore + 1) : '';
 
         if (dateStr) {
-          const classDetails = findClassDetails(classId, dateStr);
+          const classDetails = findClassDetails(classId, dateStr, signup.created_at);
           if (classDetails) {
             const [sh = '00', sm = '00'] = (classDetails.start || '00:00').split(':');
             const classStartDateTime = new Date(
@@ -3132,7 +3100,7 @@ export default function DashboardPage() {
         const dateStr = lastUnderscore !== -1 ? signup.class_key.substring(lastUnderscore + 1) : '';
 
         if (dateStr) {
-          const classDetails = findClassDetails(classId, dateStr);
+          const classDetails = findClassDetails(classId, dateStr, signup.created_at);
           if (classDetails) {
             const classDateStr = classDetails.isoDateStr;
             const classDate = new Date(classDetails.targetDayDate.getFullYear(), classDetails.targetDayDate.getMonth(), classDetails.targetDayDate.getDate(), 23, 59, 59);
@@ -3552,7 +3520,7 @@ export default function DashboardPage() {
         const dateStr = lastUnderscore !== -1 ? signup.class_key.substring(lastUnderscore + 1) : '';
 
         if (dateStr) {
-          const classDetails = findClassDetails(classId, dateStr);
+          const classDetails = findClassDetails(classId, dateStr, signup.created_at);
           if (classDetails) {
             const [sh = '00', sm = '00'] = (classDetails.start || '00:00').split(':');
             const classStartDateTime = new Date(
@@ -3749,7 +3717,7 @@ export default function DashboardPage() {
         const dateStr = lastUnderscore !== -1 ? signup.class_key.substring(lastUnderscore + 1) : '';
 
         if (dateStr) {
-          const classDetails = findClassDetails(classId, dateStr);
+          const classDetails = findClassDetails(classId, dateStr, signup.created_at);
           if (classDetails) {
             const [sh = '00', sm = '00'] = (classDetails.start || '00:00').split(':');
             const classStartDateTime = new Date(
@@ -3908,7 +3876,8 @@ export default function DashboardPage() {
       const dateStr = lastUnderscore !== -1 ? classKey.substring(lastUnderscore + 1) : '';
 
       if (dateStr) {
-        const classDetails = findClassDetails(classId, dateStr);
+        const zapisKlienta = Array.isArray(uczestnicy) ? uczestnicy.find((u: any) => String(u.klient_id || u.id) === String(klientId)) : null;
+        const classDetails = findClassDetails(classId, dateStr, zapisKlienta?.created_at);
         if (classDetails) {
           const uniqueKey = `${classDetails.id}_${classDetails.isoDateStr}`;
           if (countedIsoKeys.has(uniqueKey)) return;
@@ -3938,7 +3907,7 @@ export default function DashboardPage() {
   // OPTYMISTYCZNA OBSŁUGA OBECNOŚCI
   const toggleObecny = async (klientId: number) => {
     if (!selectedClass) return;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
     const aktualni = zapisyNaZajecia[`${selectedClass.id}_${selectedClass.displayDate}`] || [];
     const szukany = aktualni.find(k => String(k.klient_id || k.id) === String(klientId));
@@ -3972,7 +3941,7 @@ export default function DashboardPage() {
     if (!selectedClass) return;
 
     if (osobaZapisana.nieobecny) {
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const classYear = rokTygodnia(selectedClass.displayDate);
       const keys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
       setZapisyNaZajecia(prev => {
         const updated = { ...prev };
@@ -4004,7 +3973,7 @@ export default function DashboardPage() {
   const wykonajNieobecnoscDlaTrenera = async (osobaZapisana: any, klient: any) => {
     if (!selectedClass) return;
     const classKey = `${selectedClass.id}_${selectedClass.displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
 
     setZapisyNaZajecia(prev => {
@@ -4098,7 +4067,7 @@ export default function DashboardPage() {
         m = p[1];
         d = p[2];
       }
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : now.getFullYear();
+      const classYear = rokTygodnia(dateStr);
       const [sh = '00', sm = '00'] = (selectedClass.start || '00:00').split(':');
       const classStartDateTime = new Date(classYear, m - 1, d, parseInt(sh), parseInt(sm), 0);
       const calcClassDateStr = selectedClass.isoDate || `${classYear}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
@@ -4520,7 +4489,7 @@ export default function DashboardPage() {
 
     try {
       const classKey = `${selectedClass.id}_${selectedClass.displayDate}`;
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const classYear = rokTygodnia(selectedClass.displayDate);
       const allVariantKeys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
       
       const { data: liveDbCheck } = await supabase
@@ -4668,7 +4637,7 @@ export default function DashboardPage() {
 
   const handleUpdateWaitlistCutoff = async (newCutoff: number) => {
     if (!selectedClass || !editWaitlistTarget) return;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
     
     if (editWaitlistTarget.zapis_id) {
@@ -4697,7 +4666,7 @@ export default function DashboardPage() {
     if (!currentUser || !selectedClass) return;
     
     const classKey = `${selectedClass.id}_${selectedClass.displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keysToDelete = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
     const aktualni = zapisyNaZajecia[classKey] || [];
     const myEntry = aktualni.find((u: any) => String(u.klient_id || u.id) === String(currentUser.id));
@@ -5007,7 +4976,7 @@ export default function DashboardPage() {
         m = p[1];
         d = p[2];
       }
-      const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+      const classYear = rokTygodnia(dateStr);
       const classDateObj = new Date(classYear, m - 1, d);
       const calcClassDateStr = selectedClass.isoDate || `${classDateObj.getFullYear()}-${String(classDateObj.getMonth() + 1).padStart(2, '0')}-${String(classDateObj.getDate()).padStart(2, '0')}`;
 
@@ -5218,7 +5187,7 @@ export default function DashboardPage() {
   const handlePotwierdzWypisanie = async () => {
     if (!selectedClass || !clientToUnregister) return;
     const classKey = `${selectedClass.id}_${selectedClass.displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keysToDelete = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
     const aktualni = zapisyNaZajecia[classKey] || [];
     const myEntry = aktualni.find((u: any) => String(u.klient_id || u.id) === String(clientToUnregister.id));
@@ -5353,7 +5322,7 @@ export default function DashboardPage() {
   const handlePotwierdzNieobecnosc = async () => {
     if (!selectedClass || !clientToMarkAbsent) return;
     const classKey = `${selectedClass.id}_${selectedClass.displayDate}`;
-    const classYear = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+    const classYear = rokTygodnia(selectedClass.displayDate);
     const keys = getKeysVariants(selectedClass.id, selectedClass.displayDate, classYear);
     const aktualni = zapisyNaZajecia[classKey] || [];
     const myEntry = aktualni.find((u: any) => String(u.klient_id || u.id) === String(clientToMarkAbsent.id));
@@ -5493,7 +5462,7 @@ export default function DashboardPage() {
         const classId = lastUnderscore !== -1 ? classKey.substring(0, lastUnderscore) : classKey;
         const dateStr = lastUnderscore !== -1 ? classKey.substring(lastUnderscore + 1) : '';
         if (dateStr) {
-          const classInfo = findClassDetails(classId, dateStr);
+          const classInfo = findClassDetails(classId, dateStr, mojZapis.created_at);
 
           if (classInfo) {
             if (appRole === 'klubowicz' && classInfo.isUsunięte) {
@@ -6341,7 +6310,7 @@ export default function DashboardPage() {
                       const lastUnderscore = op.class_key.lastIndexOf('_');
                       const cId = op.class_key.substring(0, lastUnderscore);
                       const dPart = op.class_key.substring(lastUnderscore + 1);
-                      classDetailsResolved = findClassDetails(cId, dPart);
+                      classDetailsResolved = findClassDetails(cId, dPart, op.created_at);
                     }
 
                     const isSignup = op.typ_operacji === 'zajecia_zapis';
@@ -7050,7 +7019,7 @@ export default function DashboardPage() {
           const p = selectedClass.isoDate.split('-');
           m = p[1]; d = p[2];
         }
-        const yr = selectedWeekDate ? selectedWeekDate.getFullYear() : new Date().getFullYear();
+        const yr = rokTygodnia((selectedClass.displayDate && selectedClass.displayDate.includes('/') ? selectedClass.displayDate : selectedClass.isoDate));
         const cDate = new Date(yr, parseInt(m, 10) - 1, parseInt(d, 10));
         const dayNames = ['Niedziela', 'Poniedziałek', 'Wtorek', 'Środa', 'Czwartek', 'Piątek', 'Sobota'];
         const dayName = dayNames[cDate.getDay()];
@@ -7439,7 +7408,7 @@ export default function DashboardPage() {
                         if (selectedClass.displayDate && selectedClass.displayDate.includes('/')) {
                           [d, m] = selectedClass.displayDate.split('/').map(Number);
                         }
-                        const yr = selectedWeekDate ? selectedWeekDate.getFullYear() : now.getFullYear();
+                        const yr = rokTygodnia(selectedClass.displayDate);
                         return `${yr}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
                       })();
 

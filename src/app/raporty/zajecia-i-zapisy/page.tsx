@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { supabase } from '../klienci/supabase';
+import { rokDlaDnia } from '@/lib/dataZajec';
 
 interface AuditLogEntry {
   id: string | number;
@@ -103,7 +104,10 @@ export default function ClassesReportPage() {
   ) => {
     if (!classKey || !classKey.includes('_')) return null;
 
-    const [classIdRaw, datePartRaw] = classKey.split('_');
+    // id zajęć to wszystko przed ostatnim „_” (także „j_9” dla zajęć jednorazowych), data – po nim
+    const ostatni = classKey.lastIndexOf('_');
+    const classIdRaw = classKey.substring(0, ostatni);
+    const datePartRaw = classKey.substring(ostatni + 1);
     if (!datePartRaw) return null;
 
     let d = 1, m = 1;
@@ -120,6 +124,8 @@ export default function ClassesReportPage() {
       const p = datePartRaw.split('/').map(Number);
       d = p[0];
       m = p[1];
+      // rok jak w bazie: najbliżej dnia zapisu (zapis z grudnia na „02/01” to styczeń następnego roku)
+      yr = rokDlaDnia(d, m, createdDate);
     }
 
     const sessionDate = new Date(yr, m - 1, d);
