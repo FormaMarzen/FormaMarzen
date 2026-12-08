@@ -7,6 +7,7 @@ import { authFetch } from '@/lib/authFetch';
 import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia, dataZKluczaZajec } from '@/lib/dostepyDodatkowe';
 import { wypiszZZajecPrzezBaze } from '@/lib/wypisZZajec';
+import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
@@ -6341,6 +6342,11 @@ export default function DashboardPage() {
                         Ważny do: {currentUser.karnetyKlubowicza[0].waznyDo}
                       </span>
                     )}
+                    {currentUser.karnetyKlubowicza && currentUser.karnetyKlubowicza.length > 0 && zawieszenieZaplanowane(currentUser.karnetyKlubowicza[0], todayStr) && (
+                      <span data-testid="glowna-zawieszenie-zaplanowane" className="bg-sky-50 text-sky-900 px-4 py-1.5 rounded-full text-xs font-black border border-sky-200 flex items-center gap-1">
+                        ⏳ ZAWIESZENIE ZAPLANOWANE: OD {currentUser.karnetyKlubowicza[0].zawieszonyOd}{currentUser.karnetyKlubowicza[0].zawieszonyDo ? ` DO ${currentUser.karnetyKlubowicza[0].zawieszonyDo}` : ''}
+                      </span>
+                    )}
                     {currentUser.karnetyKlubowicza && currentUser.karnetyKlubowicza.length > 0 && isPassCurrentlySuspended(currentUser.karnetyKlubowicza[0], todayStr) && (
                       <span className="bg-amber-100 text-amber-900 px-4 py-1.5 rounded-full text-xs font-black border border-amber-200 flex items-center gap-1">
                         ⏸️ ZAWIESZONE: OD {currentUser.karnetyKlubowicza[0].zawieszonyOd} {currentUser.karnetyKlubowicza[0].zawieszonyDo ? `DO ${currentUser.karnetyKlubowicza[0].zawieszonyDo}` : ''}
@@ -8153,10 +8159,15 @@ export default function DashboardPage() {
                                       ⏸️ ZAWIESZONE: OD {karnet.zawieszonyOd} {karnet.zawieszonyDo ? `DO ${karnet.zawieszonyDo}` : ''}
                                     </span>
                                   )}
+                                  {zawieszenieZaplanowane(karnet, todayStr) && (
+                                    <span data-testid="karnet-zawieszenie-zaplanowane" className="bg-sky-50 text-sky-900 text-xs font-black px-2.5 py-1 rounded border border-sky-200">
+                                      ⏳ Zawieszenie zaplanowane: od {karnet.zawieszonyOd}{karnet.zawieszonyDo ? ` do ${karnet.zawieszonyDo}` : ''}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className={`${statusColorClass} text-[11px] font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap`}>
-                                    {karnet.statusTekst || `Ważny do: ${karnet.waznyDo}`}
+                                    <span data-testid="karnet-napis-stanu">{napisStanuKarnetu(karnet, todayStr)}</span>
                                   </span>
                                   <span className="bg-slate-100 text-slate-700 text-[11px] font-bold px-2.5 py-0.5 rounded-full border border-slate-200">
                                     Cena: {karnet.cena}

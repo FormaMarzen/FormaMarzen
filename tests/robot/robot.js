@@ -2472,6 +2472,70 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
 
 // Grupa „klienci”, krok B (04.12): automaty grafiku wykonywane przez funkcje w bazie (automat_*).
 // Zajęcia jednorazowe na dziś; klubowicz dostaje na czas testu karnet „ROBOT 10 wejść” (zwroty wejść), potem przywracamy karnety.
+// ZAWIESZENIE – zapowiedź: przed początkiem „⏳ Zawieszenie zaplanowane” i zwykły napis ważności,
+// po końcu (zanim serwer wyczyści dane) – bez „Zawieszony”. Tylko wyświetlanie, dane karnetu przywracane.
+async function flowZawieszenieZapowiedz(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  let lista = kl && kl.karnetyKlubowicza;
+  if (typeof lista === 'string') { try { lista = JSON.parse(lista); } catch { lista = []; } }
+  if (!Array.isArray(lista) || !lista.length) { record('klubowicz', 'czynność', 'zawieszenie – zapowiedź', true, { note: 'pominięte – brak karnetu', skipped: true }); return; }
+  const oryginal = JSON.parse(JSON.stringify(lista));
+  const dzien = n => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' }).format(new Date(Date.now() + n * 86400000));
+  const ustaw = async (zmiana) => {
+    const nowa = JSON.parse(JSON.stringify(oryginal));
+    nowa[0] = { ...nowa[0], ...zmiana };
+    return rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: nowa }, tokA);
+  };
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    await login(page, 'klubowicz');
+    // A) zaplanowane: od +5 do +10 dni, w danych stary napis „Zawieszony do …”
+    const od = dzien(5), doo = dzien(10);
+    await ustaw({ zawieszonyOd: od, zawieszonyDo: doo, statusTekst: `Zawieszony do ${doo}`, waznyDo: oryginal[0].waznyDo || dzien(40) });
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.waitForTimeout(2500);
+    const glZapl = await page.locator('[data-testid=glowna-zawieszenie-zaplanowane]').first().innerText().catch(() => '');
+    const glBaner = await page.getByText('Twój karnet jest zawieszony').count();
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'zawieszenie-zaplanowane-glowna.png') }).catch(() => {});
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.locator('[data-testid=karnet-status]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    const kZapl = await page.locator('[data-testid=karnet-zawieszenie-zaplanowane]').first().innerText().catch(() => '');
+    const kStatus = await page.locator('[data-testid=karnet-status]').first().innerText().catch(() => '');
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'zawieszenie-zaplanowane-karnet.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'zawieszenie: zaplanowane – strona główna pokazuje zapowiedź, bez „Twój karnet jest zawieszony”',
+      glZapl.includes(od) && glZapl.includes(doo) && glBaner === 0, { note: `zapowiedź „${glZapl}”, baner ${glBaner}` });
+    record('klubowicz', 'czynność', 'zawieszenie: zaplanowane – Karnet pokazuje „Ważny do” i zapowiedź, bez „Zawieszony”',
+      kZapl.includes(od) && /Ważny do/.test(kStatus) && !/zawieszon/i.test(kStatus), { note: `status „${kStatus}”, zapowiedź „${kZapl}”` });
+
+    // B) zakończone wczoraj, dane jeszcze niewyczyszczone przez serwer (napis „Zawieszony (od … do …)”)
+    const od2 = dzien(-10), do2 = dzien(-1);
+    await ustaw({ zawieszonyOd: od2, zawieszonyDo: do2, statusTekst: `Zawieszony (od ${od2} do ${do2})`, waznyDo: oryginal[0].waznyDo || dzien(40) });
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.waitForTimeout(2500);
+    const glBaner2 = await page.getByText('Twój karnet jest zawieszony').count();
+    const glZapl2 = await page.locator('[data-testid=glowna-zawieszenie-zaplanowane]').count();
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    await page.locator('[data-testid=karnet-status]').first().waitFor({ timeout: 20000 }).catch(() => {});
+    const kStatus2 = await page.locator('[data-testid=karnet-status]').first().innerText().catch(() => '');
+    const kZapl2 = await page.locator('[data-testid=karnet-zawieszenie-zaplanowane]').count();
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'zawieszenie-po-koncu-karnet.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'zawieszenie: po końcu – bez informacji o zawieszeniu na stronie głównej i w Karnecie',
+      glBaner2 === 0 && glZapl2 === 0 && kZapl2 === 0 && /Ważny do/.test(kStatus2) && !/zawieszon/i.test(kStatus2), { note: `baner ${glBaner2}, status „${kStatus2}”` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'zawieszenie – zapowiedź', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: oryginal }, tokA);
+  }
+}
+
 // URODZINY: życzenia wysyła serwer (funkcja urodziny_wyslij w bazie, pg_cron od 5:00) – nie przeglądarka klubowicza.
 async function flowUrodziny(browser, shotsDir) {
   const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
@@ -4793,6 +4857,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_ZAWIESZENIE_ZAPOWIEDZ) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowZawieszenieZapowiedz(b, shotsDir);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_URODZINY) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     await flowUrodziny(b, shotsDir);
@@ -4912,6 +4983,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKlienciListaDb();
   await flowAutomatyDb();
   await flowUrodziny(browser, shotsDir);
+  await flowZawieszenieZapowiedz(browser, shotsDir);
   await flowUmowyNieoplacone();
   await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);

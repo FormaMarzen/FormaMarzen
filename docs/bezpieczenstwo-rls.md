@@ -417,6 +417,11 @@ nic nie wysyła; potem prosi `/api/urodziny` (klucz harmonogramu z sejfu) o push
 Obie funkcje niedostępne dla gościa i zalogowanych. Rabat 20% przez 5 dni bez zmian (liczy go strona Karnet).
 Cofnięcie: `supabase/rollback/20261213090000_urodziny_serwer.sql` + wycofanie PR.
 
+**Zapowiedź zawieszenia (bez migracji):** napis „Zawieszony…” zapisany przy zawieszeniu ekrany pokazują tylko w trakcie
+zawieszenia (`src/lib/karnetStan.ts`: `napisStanuKarnetu`, `zawieszenieZaplanowane`). Przed początkiem – „Ważny do: …” +
+„⏳ Zawieszenie zaplanowane od … do …” (strona główna, Karnet, profil u administratora); po końcu – „Ważny do: …”, nawet zanim
+serwer (`karnet_zawieszenia_zakoncz`, co godzinę) wyczyści dane. Robot: `ONLY_ZAWIESZENIE_ZAPOWIEDZ=1`.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**

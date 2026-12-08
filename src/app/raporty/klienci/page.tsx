@@ -10,6 +10,7 @@ import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } fr
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
+import { napisStanuKarnetu } from '@/lib/karnetStan';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -3991,13 +3992,13 @@ export default function KlienciPage() {
                                 )}
                                 {czyZawieszony && (
                                   <span className="bg-amber-100 text-amber-900 text-xs font-black px-2.5 py-0.5 rounded border border-amber-300">
-                                    ⏸️ Zawieszony: od {karnet.zawieszonyOd} do {karnet.zawieszonyDo || 'odwołania'}
+                                    {karnet.zawieszonyOd > todayStr ? '⏳ Zawieszenie zaplanowane' : '⏸️ Zawieszony'}: od {karnet.zawieszonyOd} do {karnet.zawieszonyDo || 'odwołania'}
                                   </span>
                                 )}
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={`${statusColorClass} text-[11px] font-bold px-2.5 py-0.5 rounded-full border whitespace-nowrap`}>
-                                  {karnet.statusTekst || `Ważny do: ${karnet.waznyDo}`}
+                                  {napisStanuKarnetu(karnet, todayStr)}
                                 </span>
                                 <span className="bg-slate-100 text-slate-700 text-[11px] font-bold px-2.5 py-0.5 rounded-full border border-slate-200">
                                   Cena: {karnet.cena} {karnet.znizkaProcentowa || ''}
