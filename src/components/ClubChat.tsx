@@ -186,7 +186,6 @@ export default function ClubChat() {
   const keepPinnedToBottomRef = useRef<boolean>(true);
 
   // Flaga zapobiegająca wielokrotnemu sprawdzaniu urodzin w tej samej sesji
-  const birthdayCheckRanRef = useRef<boolean>(false);
 
   // Zapobieganie niepotrzebnym re-renderom przy identycznych danych z pollingu
   const lastGroupMsgSignatureRef = useRef<string>("");
@@ -1007,111 +1006,7 @@ export default function ClubChat() {
     }
   };
 
-  // AUTOMATYCZNE WYSYŁANIE ŻYCZEŃ URODZINOWYCH Z RABATEM -20% W DNIU URODZIN (RANO)
-  const checkAndSendDailyBirthdays = async (clientsList: any[]) => {
-    if (birthdayCheckRanRef.current || !clientsList || clientsList.length === 0) return;
-    birthdayCheckRanRef.current = true;
-
-    const today = new Date();
-    const currentDay = today.getDate();
-    const currentMonth = today.getMonth() + 1; // 1-12
-    const currentYear = today.getFullYear();
-
-    const birthdayClients = clientsList.filter((c: any) => {
-      if (!c || Number(c.id) === SYSTEM_ID || Number(c.id) === 999999999) return false;
-      const rawDate = c["Data urodzenia"] || c.data_urodzenia || c.birthDate || c.birth_date || c.urodziny;
-      if (!rawDate) return false;
-
-      try {
-        let bDay: number | null = null;
-        let bMonth: number | null = null;
-
-        if (typeof rawDate === "string") {
-          if (rawDate.includes("-")) {
-            const parts = rawDate.split("-");
-            if (parts[0].length === 4) {
-              bMonth = parseInt(parts[1], 10);
-              bDay = parseInt(parts[2], 10);
-            } else {
-              bDay = parseInt(parts[0], 10);
-              bMonth = parseInt(parts[1], 10);
-            }
-          } else if (rawDate.includes(".")) {
-            const parts = rawDate.split(".");
-            bDay = parseInt(parts[0], 10);
-            bMonth = parseInt(parts[1], 10);
-          }
-        } else if (rawDate instanceof Date) {
-          bDay = rawDate.getDate();
-          bMonth = rawDate.getMonth() + 1;
-        }
-
-        return bDay === currentDay && bMonth === currentMonth;
-      } catch {
-        return false;
-      }
-    });
-
-    if (birthdayClients.length === 0) return;
-
-    for (const client of birthdayClients) {
-      try {
-        const { data: existingMsg } = await supabase
-          .from("czat_wiadomosci")
-          .select("id, created_at")
-          .eq("odbiorca_id", client.id)
-          .like("tresc", "%okazji urodzin%")
-          .gte("created_at", `${currentYear}-01-01T00:00:00.000Z`)
-          .limit(1);
-
-        if (!existingMsg || existingMsg.length === 0) {
-          const birthdayText = "🎂 Wszystkiego najlepszego z okazji urodzin od całego zespołu FORMA MARZEŃ! 🎉 Z tej okazji przygotowaliśmy dla Ciebie specjalny prezent: 20% rabatu na zakup lub przedłużenie karnetu (do jednorazowego wykorzystania w ciągu 5 dni). Rabat nalicza się automatycznie w Twoim panelu!";
-
-          const birthdayPayload: any = {
-            nadawca_id: SYSTEM_ID,
-            nadawca_nazwa: "Forma Marzeń",
-            nadawca_avatar: null,
-            odbiorca_id: client.id,
-            grupa_id: null,
-            tresc: birthdayText,
-            attachment_url: null,
-            attachment_type: null,
-            attachment_name: null,
-            przeczytana: false,
-            przeczytana_at: null,
-            przypinana: false,
-            reakcje: {},
-            nadawca_rola: "system",
-          };
-
-          const { data: insertedData, error: insertError } = await supabase
-            .from("czat_wiadomosci")
-            .insert([birthdayPayload])
-            .select();
-
-          if (!insertError && insertedData && insertedData.length > 0) {
-            sendChatPushNotification(
-              client.id,
-              "Forma Marzeń",
-              "🎂 Wszystkiego najlepszego z okazji urodzin! Odbierz swój prezent: 20% rabatu na karnet 🎉",
-              "/?tab=karnet"
-            );
-
-            setMessages((prev) => {
-              const map = new Map();
-              prev.forEach((m) => map.set(m.id, m));
-              map.set(insertedData[0].id, insertedData[0]);
-              return Array.from(map.values()).sort(
-                (a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-              );
-            });
-          }
-        }
-      } catch (err) {
-        console.error("Błąd automatycznej wysyłki życzeń urodzinowych:", err);
-      }
-    }
-  };
+  // Życzenia urodzinowe wysyła serwer (funkcja urodziny_wyslij w bazie, codziennie od 5:00) – nie przeglądarka.
 
   useEffect(() => {
     const initUser = async () => {
@@ -1166,9 +1061,6 @@ export default function ClubChat() {
             ];
 
         setKlienci(allUsers);
-
-        // Automatyczne poranne sprawdzenie solenizantów i wysyłka wiadomości z odznaką/rabatem
-        checkAndSendDailyBirthdays(allUsers);
 
         const myProfiles = enriched.filter((c: any) => c.email === userEmail);
         const primaryProfile = myProfiles[0];
