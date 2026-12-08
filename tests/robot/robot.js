@@ -1692,7 +1692,6 @@ async function flowZapisWejscie(browser, shotsDir) {
       { note: `przycisk ${jestWypis}, zapisów ${zapisyPo.length}, wejść ${poWypisie.pozostaloWejsc}, „${poWypisie.statusTekst}”, dziennik ${wpisyPo.length}, historia „${(trW?.opis || '').slice(-30)}”` });
 
     // 5. „Moje zapisy”: wypis – wejście wraca (1 → 2). Zwykłe zajęcia z grafiku za 2 dni
-    //    (ta strona nie rozpoznaje zajęć jednorazowych „j_…” – osobna sprawa, poza etapem 3c)
     const [g] = await rest('grafik_zajec?select=id&order=id.asc&limit=1', 'get', undefined, tokA) || [];
     kluczGrafik = g ? `${g.id}_${dzisWarszawa(2)}` : null;
     if (kluczGrafik) await rest('zapisy_zajec', 'post', { class_key: kluczGrafik, klient_id: kid, status: 'zapisany' }, tokA);
@@ -2508,6 +2507,52 @@ async function flowObecnosciPrzypomnienia(browser) {
     record('trener', 'czynność', 'obecności: strona główna trenera', false, { note: e.message.split('\n')[0].slice(0, 160) });
   } finally {
     await ctx.close();
+  }
+}
+
+// „Moje zapisy”: zajęcia jednorazowe („j_{id}_{DD/MM}”) z właściwą nazwą, godziną i datą,
+// a zapis z końca roku na zajęcia w styczniu – w przyszłym roku (aktywne zapisy, nie historia)
+async function flowMojeZapisyJednorazowe(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const tytul = `ROBOT Jednorazowe ${ts}`;
+  const t = warszawaTeraz(2 * 24 * 60);
+  const rok = Number(warszawaTeraz(0).y);
+  const [z] = await rest('zajecia_jednorazowe', 'post', { title: tytul, start_time: '17:30', end_time: '18:30', trainer: 'Robot', limit_miejsc: 12, display_date: `${t.d}/${t.m}`, full_date_str: `${t.y}-${t.m}-${t.d}` }, tokA) || [];
+  const [g] = await rest('grafik_zajec?select=id&order=id.asc&limit=1', 'get', undefined, tokA) || [];
+  if (!z || !g || !kid) { record('klubowicz', 'czynność', 'Moje zapisy: zajęcia jednorazowe', false, { note: 'brak zajęć, grafiku lub profilu' }); return; }
+  const kluczJ = `j_${z.id}_${t.d}/${t.m}`;
+  const kluczStyczen = `${g.id}_02/01`;
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    await rest('zapisy_zajec', 'post', { class_key: kluczJ, klient_id: kid, status: 'zapisany' }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: kluczStyczen, klient_id: kid, status: 'zapisany', created_at: `${rok}-12-28T10:00:00Z` }, tokA);
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/moje-zapisy');
+    await waitForApp(page);
+    const naglowek = page.locator('h2:has-text("AKTYWNE ZAPISY NA ZAJĘCIA")');
+    await naglowek.waitFor({ timeout: 30000 }).catch(() => {});
+    const sekcja = naglowek.locator('xpath=../..');
+    const wiecej = sekcja.locator('button:has-text("Pokaż wszystkie")');
+    if (await wiecej.isVisible().catch(() => false)) await wiecej.click();
+    await page.waitForTimeout(1000);
+    const tekst = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const dataJ = new Date(Number(t.y), Number(t.m) - 1, Number(t.d)).toLocaleDateString('pl-PL', { day: 'numeric', month: 'long', year: 'numeric' });
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_moje_zapisy_jednorazowe.png'), fullPage: true }).catch(() => {});
+    record('klubowicz', 'czynność', 'Moje zapisy: zajęcia jednorazowe z nazwą, godziną i datą w aktywnych zapisach',
+      tekst.includes(`${tytul} 17:30`) && tekst.includes(dataJ),
+      { note: `szukano „${tytul} 17:30” i „${dataJ}”` });
+    record('klubowicz', 'czynność', 'Moje zapisy: zapis z 28.12 na 02/01 to styczeń przyszłego roku (aktywne zapisy)',
+      tekst.includes(`2 stycznia ${rok + 1}`),
+      { note: `szukano „2 stycznia ${rok + 1}”` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'Moje zapisy: zajęcia jednorazowe', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`zapisy_zajec?klient_id=eq.${kid}&class_key=in.(${encodeURIComponent(`"${kluczJ}","${kluczStyczen}"`)})`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
   }
 }
 
@@ -4974,6 +5019,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_MOJE_ZAPISY) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowMojeZapisyJednorazowe(b, shotsDir);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_MEDICOVER) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     await flowMedicover(b, shotsDir);
@@ -5110,6 +5162,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowZawieszenieZapowiedz(browser, shotsDir);
   await flowMedicover(browser, shotsDir);
   await flowObecnosciPrzypomnienia(browser);
+  await flowMojeZapisyJednorazowe(browser, shotsDir);
   await flowUmowyNieoplacone();
   await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);

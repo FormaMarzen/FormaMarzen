@@ -44,6 +44,30 @@ const fetchAllFromSupabase = async (
   return result;
 };
 
+// Klucz zapisu: „{id}_{DD/MM}” (grafik) albo „j_{id}_{DD/MM}” (zajęcia jednorazowe).
+// Data jest zawsze po ostatnim „_”, numer zajęć – przed nią (bez przedrostka „j_”).
+function rozbijKluczZajec(classKey?: string | null): { classId: string; jednorazowe: boolean; datePart: string } {
+  const k = classKey ? String(classKey) : '';
+  const jednorazowe = k.startsWith('j_');
+  const reszta = jednorazowe ? k.slice(2) : k;
+  const i = reszta.lastIndexOf('_');
+  if (i < 0) return { classId: reszta, jednorazowe, datePart: '' };
+  return { classId: reszta.slice(0, i), jednorazowe, datePart: reszta.slice(i + 1) };
+}
+
+// Data „DD/MM” bez roku: rok z dnia zapisu; gdy wyszłaby wyraźnie przed dniem zapisu
+// (np. zapis 28.12 na 02/01), to zajęcia są w następnym roku.
+function dataBezRoku(d: number, m: number, rok: number, createdAt?: string): Date {
+  const data = new Date(rok, m - 1, d);
+  if (createdAt) {
+    const zapis = new Date(createdAt);
+    if (!isNaN(zapis.getTime()) && data.getTime() < zapis.getTime() - 60 * 24 * 60 * 60 * 1000) {
+      return new Date(rok + 1, m - 1, d);
+    }
+  }
+  return data;
+}
+
 export default function MojeZapisyPage() {
   const [activeTab, setActiveTab] = useState<'zapisy' | 'ranking'>('zapisy');
   const [isOnlyRanking, setIsOnlyRanking] = useState(false);
@@ -99,8 +123,7 @@ export default function MojeZapisyPage() {
 
   // Bezpieczne parsowanie daty z uwzględnieniem roku utworzenia wpisu
   const parseDateFromClassKey = useCallback((classKey: string, createdAt?: string) => {
-    const parts = classKey ? String(classKey).split('_') : [];
-    const datePart = parts[1] || '';
+    const datePart = rozbijKluczZajec(classKey).datePart;
     
     let fallbackYear = new Date().getFullYear();
     if (createdAt) {
@@ -116,7 +139,7 @@ export default function MojeZapisyPage() {
       const segments = datePart.split('/');
       if (segments.length === 2) {
         const [d, m] = segments;
-        return new Date(fallbackYear, parseInt(m, 10) - 1, parseInt(d, 10));
+        return dataBezRoku(parseInt(d, 10), parseInt(m, 10), fallbackYear, createdAt);
       } else if (segments.length === 3) {
         const [d, m, y] = segments;
         const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
@@ -135,7 +158,7 @@ export default function MojeZapisyPage() {
         }
       } else if (segments.length === 2) {
         const [d, m] = segments;
-        return new Date(fallbackYear, parseInt(m, 10) - 1, parseInt(d, 10));
+        return dataBezRoku(parseInt(d, 10), parseInt(m, 10), fallbackYear, createdAt);
       }
     }
     return createdAt ? new Date(createdAt) : new Date();
@@ -231,8 +254,7 @@ export default function MojeZapisyPage() {
           const now = new Date();
 
           uniqueUserZapisy.forEach((z: any) => {
-            const parts = z.class_key ? String(z.class_key).split('_') : [];
-            const classId = parts[0];
+            const { classId, jednorazowe: czyJednorazowe } = rozbijKluczZajec(z.class_key);
             let znalezionaNazwa = z.tytul || z.zajecia || null;
             let znalezionaGodzina = '';
             let limitMiejsc = 12;
@@ -244,7 +266,8 @@ export default function MojeZapisyPage() {
             }
 
             if (classId) {
-              const szablon = szablonyMap.get(classId);
+              // klucz „j_…” to zajęcia jednorazowe – nie mylić z zajęciami z grafiku o tym samym numerze
+              const szablon = czyJednorazowe ? null : szablonyMap.get(classId);
               if (szablon) {
                 if (!znalezionaNazwa) znalezionaNazwa = szablon.title || szablon.nazwa;
                 if (!znalezionaGodzina) znalezionaGodzina = szablon.start || szablon.start_time;
