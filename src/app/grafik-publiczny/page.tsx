@@ -17,6 +17,8 @@ export default function PublicSchedulePage() {
   const [jednorazoweZajecia, setJednorazoweZajecia] = useState<any[]>([]);
   const [nadpisaneZajeciaDni, setNadpisaneZajeciaDni] = useState<{ [key: string]: any }>({});
   const [wydarzeniaKilkudniowe, setWydarzeniaKilkudniowe] = useState<any[]>([]);
+  // Dni świąteczne z serwera (ustawowe + Wigilia + 31.12 + dodane przez administratora)
+  const [dniSwiateczne, setDniSwiateczne] = useState<{ data: string; nazwa: string; obowiazuje: boolean }[]>([]);
   const [zapisyNaZajecia, setZapisyNaZajecia] = useState<{ [key: string]: any[] }>({});
   const [rodzajeZajec, setRodzajeZajec] = useState<any[]>([]);
   const [katalogKarnetow, setKatalogKarnetow] = useState<any[]>([]);
@@ -179,7 +181,8 @@ export default function PublicSchedulePage() {
         zapisyRes,
         wydarzeniaRes,
         rodzajeRes,
-        karnetyRes
+        karnetyRes,
+        swietaRes
       ] = await Promise.allSettled([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
         supabase.from('grafik_zajec').select('*').limit(2000),
@@ -189,7 +192,13 @@ export default function PublicSchedulePage() {
         supabase.rpc('zapisy_publiczne'),
         supabase.from('wydarzenia_kilkudniowe').select('*').limit(1000),
         supabase.from('rodzaje_zajec').select('*').limit(1000),
-        supabase.from('katalog_karnetow').select('*').order('kolejnosc', { ascending: true }).limit(1000)
+        supabase.from('katalog_karnetow').select('*').order('kolejnosc', { ascending: true }).limit(1000),
+        (() => {
+          const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          const od = new Date(); od.setDate(od.getDate() - 60);
+          const doD = new Date(); doD.setDate(doD.getDate() + 450);
+          return supabase.rpc('swieta_w_zakresie', { p_od: iso(od), p_do: iso(doD) });
+        })()
       ]);
 
       // 1. Reguły rezerwacji
@@ -339,6 +348,11 @@ export default function PublicSchedulePage() {
           dateFrom: w.date_from,
           dateTo: w.date_to
         })));
+      }
+
+      // 6b. Dni świąteczne
+      if (swietaRes.status === 'fulfilled' && Array.isArray(swietaRes.value.data)) {
+        setDniSwiateczne((swietaRes.value.data as any[]).map(s => ({ data: String(s.data), nazwa: String(s.nazwa || ''), obowiazuje: !!s.obowiazuje })));
       }
 
       // 7. Rodzaje zajęć
@@ -719,7 +733,9 @@ export default function PublicSchedulePage() {
             <main className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4 items-start mb-8">
               {daysList.map((col, idx) => {
                 const aktywneWydarzeniaDnia = wydarzeniaKilkudniowe.filter((w: any) => col.isoDate >= w.dateFrom && col.isoDate <= w.dateTo);
-                const czyObózAktywny = aktywneWydarzeniaDnia.length > 0;
+                const swietoDnia = dniSwiateczne.find(s => s.data === col.isoDate) || null;
+                const swietoAktywne = !!swietoDnia?.obowiazuje;
+                const czyObózAktywny = aktywneWydarzeniaDnia.length > 0 || swietoAktywne;
 
                 const standardoweDnia = czyObózAktywny ? [] : zapisaneZajecia
                   .filter((item: any) => {
@@ -782,7 +798,25 @@ export default function PublicSchedulePage() {
                     }`}>
                       <span className={col.isToday ? 'text-rose-700' : ''}>{col.day}</span>{' '}
                       <span className={`text-[10px] font-normal ${col.isToday ? 'text-rose-800' : 'text-slate-500'}`}>({col.date})</span>
+                      {swietoDnia && (
+                        <div className="mt-1">
+                          <span className="inline-block px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-black normal-case">
+                            🎉 {swietoDnia.nazwa}
+                          </span>
+                        </div>
+                      )}
                     </div>
+
+                    {swietoAktywne && swietoDnia && (
+                      <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 text-center space-y-1.5 shadow-sm">
+                        <div className="py-1.5 px-3 bg-amber-200 text-amber-950 font-black rounded-xl text-xs uppercase tracking-wider border border-amber-300">
+                          🎉 {swietoDnia.nazwa}
+                        </div>
+                        <div className="text-[11px] text-amber-900 font-bold">
+                          Odwołano zajęcia – dzień świąteczny
+                        </div>
+                      </div>
+                    )}
 
                     {aktywneWydarzeniaDnia.map((wydarzenie: any) => (
                       <div key={wydarzenie.id} className="bg-rose-100 border border-rose-300 rounded-2xl p-4 text-center space-y-1.5 shadow-sm">
@@ -860,7 +894,7 @@ export default function PublicSchedulePage() {
                         );
                       })
                     ) : (
-                      aktywneWydarzeniaDnia.length === 0 && (
+                      aktywneWydarzeniaDnia.length === 0 && !swietoAktywne && (
                         <div className="py-10 text-center text-xs text-slate-400 font-medium">
                           Brak zajęć w tym dniu.
                         </div>

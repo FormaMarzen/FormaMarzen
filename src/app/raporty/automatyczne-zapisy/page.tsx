@@ -692,7 +692,8 @@ export default function AutomatyczneZapisyPage() {
         zapisyData,
         autoData,
         nadpisaniaData,
-        wydarzeniaRes
+        wydarzeniaRes,
+        swietaRes
       ] = await Promise.all([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
         fetchAllFromSupabase('klienci', '*', 'id', true, 10),
@@ -700,7 +701,14 @@ export default function AutomatyczneZapisyPage() {
         fetchAllFromSupabase('zapisy_zajec', '*', 'id', false, 10),
         fetchAllFromSupabase('automatyczne_zapisy', '*', 'id', false, 5),
         fetchAllFromSupabase('nadpisania_zajec', '*', 'id', false, 5),
-        supabase.from('wydarzenia_kilkudniowe').select('date_from, date_to').limit(1000)
+        supabase.from('wydarzenia_kilkudniowe').select('date_from, date_to').limit(1000),
+        // dni świąteczne (obowiązujące) – zajęcia się nie odbywają, tak jak w dniach wydarzeń klubu
+        (() => {
+          const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          const od = new Date(); od.setDate(od.getDate() - 7);
+          const doD = new Date(); doD.setDate(doD.getDate() + 120);
+          return supabase.rpc('swieta_w_zakresie', { p_od: iso(od), p_do: iso(doD) });
+        })()
       ]);
 
       let activeRules = DEFAULT_RULES;
@@ -754,7 +762,12 @@ export default function AutomatyczneZapisyPage() {
 
       if (autoData) {
         setAutoBookingsList(autoData);
-        await syncAutoBookings(autoData, enrichedClients, combinedGrafik, activeRules, nadpisaniaData || [], wydarzeniaRes?.data || []);
+        await syncAutoBookings(autoData, enrichedClients, combinedGrafik, activeRules, nadpisaniaData || [], [
+          ...(wydarzeniaRes?.data || []),
+          ...((Array.isArray(swietaRes?.data) ? swietaRes.data : []) as { data: string; obowiazuje: boolean }[])
+            .filter(sw => sw.obowiazuje)
+            .map(sw => ({ date_from: sw.data, date_to: sw.data }))
+        ]);
         
         const refreshedZapisy = await fetchAllFromSupabase('zapisy_zajec', '*', 'id', false, 10);
         if (refreshedZapisy) setZapisyList(refreshedZapisy);
