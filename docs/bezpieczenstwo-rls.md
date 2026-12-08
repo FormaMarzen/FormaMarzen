@@ -435,6 +435,17 @@ z przyszłych zajęć (`zapisy_wypisz_przyszle`), wpis `transakcje` „medicover
 gościa i zalogowanych. Strona Karnet zamiast „Przedłuż” pokazuje, od kiedy można przedłużyć (`src/lib/medicover.ts`).
 Robot: `ONLY_MEDICOVER=1`. Cofnięcie: `supabase/rollback/20261214090000_medicover_zasady.sql` + wycofanie PR.
 
+**Przypomnienia o obecności (migracja `20261215090000_obecnosci_przypomnienia.sql`):** wysyła serwer, nie przeglądarka (stary
+mechanizm na stronie głównej działał tylko przy otwartej aplikacji, a wiadomość w czacie nie zapisywała się – usunięty razem
+z przypomnieniem 5 min przed zajęciami i podsumowaniem dnia, decyzja właściciela 08.12.2026). `obecnosci_przypomnienia_do_wyslania(p_teraz)`
+– dzisiejsze zajęcia (jak w grafiku: `automat_zajecia`, nadpisania, odwołania, dni wydarzeń) 15 min–3 h po końcu, z kimś z listy
+głównej bez „obecny”/„nieobecny”, prowadzone przez trenera z tabeli `trenerzy` (bez administratora). `obecnosci_przypomnienia_wyslij`
+– wpis w dzienniku `obecnosci_przypomnienia` (każde zajęcia najwyżej raz; RLS bez zasad – tylko serwer; wpisy starsze niż 60 dni
+usuwane), wiadomość w czacie od 5000 ze znacznikiem `[REMINDER_PO_ZAJECIACH_…]`, push przez `/api/obecnosci` (klucz harmonogramu;
+każde przypomnienie oznaczane przed wysyłką). pg_cron „obecnosci-przypomnienia” co minutę. Tabela „Nie sprawdzono obecności”
+na stronie głównej bez zmian. Robot: `ONLY_OBECNOSCI_PRZYPOMNIENIA=1`.
+Cofnięcie: `supabase/rollback/20261215090000_obecnosci_przypomnienia.sql` + wycofanie PR.
+
 **Zaplanowane sprawdzenia:** 01.12 21:30 – dziennik bazy po RLS etap A; 03.12 20:10 – porównanie automatów (serwer vs przeglądarka).
 
 **Następne kroki:**
