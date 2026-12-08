@@ -3155,6 +3155,10 @@ async function flowSwieta(browser, shotsDir) {
     await pk.goto(BASE_URL + '/');
     await waitForApp(pk);
     await tydzien(pk, isoD);
+    // grafik doczytuje się chwilę po zmianie tygodnia – czekamy na plakietkę, potem rozwijamy dzień
+    await pk.getByTestId('plakietka-swieta').filter({ hasText: nazwa }).first().waitFor({ timeout: 30000 }).catch(() => {});
+    await tydzien(pk, isoD);
+    await pk.getByTestId('karta-swieta').filter({ hasText: nazwa }).first().waitFor({ timeout: 15000 }).catch(() => {});
     const plakietkaK = await pk.getByTestId('plakietka-swieta').filter({ hasText: nazwa }).count();
     const kartaK = await pk.getByTestId('karta-swieta').filter({ hasText: nazwa }).count();
     const zajK = await pk.getByText(`ROBOT Święto zajęcia ${ts}`).count();
@@ -3177,8 +3181,13 @@ async function flowSwieta(browser, shotsDir) {
     const u1 = await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: false }, tokA);
     const [n1] = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: '2027-11-11', p_do: '2027-11-11' })) || [];
     await tydzien(pk, '2027-11-11');
-    const plakietkaN = await pk.getByTestId('plakietka-swieta').filter({ hasText: 'Święto Niepodległości' }).count();
-    const kartaN = await pk.locator('[data-dzien="2027-11-11"]').getByTestId('karta-swieta').count();
+    const dzienN = pk.locator('[data-dzien="2027-11-11"]');
+    await dzienN.getByTestId('plakietka-swieta').filter({ hasText: 'Święto Niepodległości' }).first().waitFor({ timeout: 30000 }).catch(() => {});
+    // poczekaj, aż grafik doczyta stan po usunięciu święta (karta znika)
+    for (let i = 0; i < 20 && await dzienN.getByTestId('karta-swieta').count(); i++) await pk.waitForTimeout(1000);
+    const plakietkaN = await dzienN.getByTestId('plakietka-swieta').filter({ hasText: 'Święto Niepodległości' }).count();
+    const kartaN = await dzienN.getByTestId('karta-swieta').count();
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_swieto_usuniete.png') }).catch(() => {});
     const u2 = await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: true }, tokA);
     const [n2] = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: '2027-11-11', p_do: '2027-11-11' })) || [];
     record('admin', 'czynność', 'święta: usunięte święto ustawowe – tylko mała informacja przy dacie; przywrócone – znowu obowiązuje',
