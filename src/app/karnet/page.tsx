@@ -7,6 +7,7 @@ import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { kupKarnetPrzezBaze, przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
 import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawieszenie';
 import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
+import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -3507,13 +3508,18 @@ export default function KarnetyPage() {
                               </span>
                             ) : 'Bez limitu'}
                           </span>
-                          <span className={`font-semibold px-3 py-1 rounded-full text-xs border shadow-sm ${statusColorClass}`}>
+                          <span data-testid="karnet-status" className={`font-semibold px-3 py-1 rounded-full text-xs border shadow-sm ${statusColorClass}`}>
                             {isLatePaymentBlocked
                               ? 'Blokada zapisów (Brak wpłaty do 3. dnia m-ca)'
                               : isSuspendedLocal
                               ? `Zawieszony (od ${karnet.zawieszonyOd} do ${karnet.zawieszonyDo})`
-                              : karnet.statusTekst || `Ważny do: ${karnet.waznyDo}`}
+                              : napisStanuKarnetu(karnet, todayStr)}
                           </span>
+                          {!isSuspendedLocal && zawieszenieZaplanowane(karnet, todayStr) && (
+                            <span data-testid="karnet-zawieszenie-zaplanowane" className="bg-sky-50 text-sky-900 font-semibold px-3 py-1 rounded-full text-xs border border-sky-200 shadow-sm">
+                              ⏳ Zawieszenie zaplanowane: od {karnet.zawieszonyOd}{karnet.zawieszonyDo ? ` do ${karnet.zawieszonyDo}` : ''}
+                            </span>
+                          )}
                           {karnet.cena && !isBonus13thActive && (
                             <span className="bg-slate-100 text-slate-700 font-semibold px-3 py-1 rounded-full text-xs border border-slate-200">
                               Cena: {karnet.cena}
