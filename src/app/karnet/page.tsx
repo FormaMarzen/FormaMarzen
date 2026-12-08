@@ -8,6 +8,7 @@ import { kupKarnetPrzezBaze, przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
 import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawieszenie';
 import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
 import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
+import { czyMedicover, medicoverPrzedluzenie } from '@/lib/medicover';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -3597,6 +3598,13 @@ export default function KarnetyPage() {
                           >
                             <span className="text-sm">🎟️</span> KUP NOWY KARNET
                           </button>
+                        ) : czyMedicover(karnet.nazwa) && !medicoverPrzedluzenie(karnet.waznyDo).mozna ? (
+                          <span
+                            data-testid="medicover-przedluzenie-info"
+                            className="bg-slate-50 border border-slate-200 text-slate-600 font-bold text-xs px-4 py-2 rounded-xl"
+                          >
+                            🕒 {medicoverPrzedluzenie(karnet.waznyDo).powod}
+                          </span>
                         ) : (
                           <button 
                             onClick={() => { resetDiscountState(); setPassToExtend(karnet); setIsExtendModalOpen(true); }}

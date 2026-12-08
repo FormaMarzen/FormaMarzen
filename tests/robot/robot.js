@@ -2474,6 +2474,79 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
 // Zajęcia jednorazowe na dziś; klubowicz dostaje na czas testu karnet „ROBOT 10 wejść” (zwroty wejść), potem przywracamy karnety.
 // ZAWIESZENIE – zapowiedź: przed początkiem „⏳ Zawieszenie zaplanowane” i zwykły napis ważności,
 // po końcu (zanim serwer wyczyści dane) – bez „Zawieszony”. Tylko wyświetlanie, dane karnetu przywracane.
+// Medicover: ważność do końca miesiąca (od 20. – kolejnego), tylko jeden, przedłużenie od 20., automat usuwania tylko dla serwera
+async function flowMedicover(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select="karnetyKlubowicza","Wygasa"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  if (!kl) { record('klubowicz', 'czynność', 'Medicover', false, { note: 'brak profilu klubowicza' }); return; }
+  const oryginal = kl.karnetyKlubowicza;
+  const wygasaOryg = kl.Wygasa;
+  const dzis = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Warsaw' }).format(new Date());
+  const [r, m, d] = dzis.split('-').map(Number);
+  const oczekiwana = new Date(Date.UTC(r, m + (d >= 20 ? 1 : 0), 0)).toISOString().slice(0, 10);
+  const plus31 = new Date(Date.UTC(r, m - 1, d + 31)).toISOString().slice(0, 10);
+  const nazwa = 'MEDICOVER SPORT - Open';
+  const transakcje = [];
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    // usuń ewentualny Medicover z poprzedniego przebiegu
+    let lista = typeof oryginal === 'string' ? JSON.parse(oryginal || '[]') : (oryginal || []);
+    lista = lista.filter(k => !/medicover/i.test((k && k.nazwa) || ''));
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: lista }, tokA);
+
+    const w1 = await rest('rpc/karnet_kup_portfelem', 'post', {
+      p_nazwa: nazwa, p_cena: 0, p_karnet: { id: Date.now(), nazwa, cena: '0.00 PLN', waznyDo: plus31, statusTekst: `Ważny do: ${plus31}` }, p_profil: {}, p_kod_id: null,
+    }, tokK);
+    if (w1 && w1.transakcja_id) transakcje.push(w1.transakcja_id);
+    record('klubowicz', 'czynność', `Medicover: zakup – ważny do końca ${d >= 20 ? 'kolejnego' : 'bieżącego'} miesiąca (${oczekiwana}), strona dostaje tę datę`,
+      Boolean(w1 && w1.ok && w1.waznyDo === oczekiwana && w1.karnet && w1.karnet.waznyDo === oczekiwana && w1.karnet.dataZakupu === dzis && w1.wygasa >= oczekiwana),
+      { note: w1 && w1.ok ? `waznyDo ${w1.waznyDo}, karnet ${w1.karnet && w1.karnet.waznyDo}, zakup ${w1.karnet && w1.karnet.dataZakupu}` : JSON.stringify(w1).slice(0, 160) });
+
+    await new Promise(res => setTimeout(res, 11000)); // baza odrzuca drugą operację w ciągu 10 s (podwójne kliknięcie)
+    const w2 = await rest('rpc/karnet_kup_portfelem', 'post', {
+      p_nazwa: nazwa, p_cena: 0, p_karnet: { id: Date.now(), nazwa, cena: '0.00 PLN', waznyDo: plus31 }, p_profil: {}, p_kod_id: null,
+    }, tokK);
+    if (w2 && w2.transakcja_id) transakcje.push(w2.transakcja_id);
+    record('klubowicz', 'czynność', 'Medicover: drugi ważny karnet – odmowa z komunikatem po polsku',
+      Boolean(w2 && !w2.ok && /tylko jeden/.test(w2.message || '')), { note: (w2 && (w2.message || w2.powod)) || JSON.stringify(w2).slice(0, 160) });
+
+    const [po] = await rest(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    const lp = po ? (typeof po.karnetyKlubowicza === 'string' ? JSON.parse(po.karnetyKlubowicza) : po.karnetyKlubowicza) : [];
+    const mk = (lp || []).find(k => /medicover/i.test((k && k.nazwa) || ''));
+    const w3 = mk ? await rest('rpc/karnet_przedluz_portfelem', 'post', {
+      p_karnet_id: String(mk.id), p_cena: 0, p_karnet: { waznyDo: new Date(Date.UTC(r, m + 1, 0)).toISOString().slice(0, 10) }, p_profil: {}, p_kod_id: null,
+    }, tokK) : null;
+    if (w3 && w3.transakcja_id) transakcje.push(w3.transakcja_id);
+    record('klubowicz', 'czynność', 'Medicover: przedłużenie zaraz po zakupie – odmowa (od 20. dnia / już do końca kolejnego miesiąca)',
+      Boolean(w3 && !w3.ok && /Medicover/.test(w3.message || '')), { note: (w3 && (w3.message || w3.powod)) || 'brak karnetu' });
+
+    // automat usuwania – tylko serwer
+    const st1 = await rest('rpc/medicover_usun', 'post', { p_wykonaj: false }, tokK);
+    const st2 = await rest('rpc/medicover_do_usuniecia', 'post', {}, tokA);
+    record('klubowicz', 'czynność', 'Medicover: automat usuwania niedostępny dla klubowicza i administratora z aplikacji',
+      Boolean(st1 && st1.code && st2 && st2.code), { note: `${st1 && st1.code} / ${st2 && st2.code}` });
+
+    // strona Karnet: zamiast „Przedłuż” – informacja, od kiedy można
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/karnet');
+    await waitForApp(page);
+    const info = page.locator('[data-testid=medicover-przedluzenie-info]').first();
+    await info.waitFor({ timeout: 20000 }).catch(() => {});
+    const tekst = await info.innerText().catch(() => '');
+    if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'medicover-karnet.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'Medicover: Karnet pokazuje, od kiedy można przedłużyć (bez przycisku „Przedłuż”)',
+      /20\. dnia|końca kolejnego miesiąca/.test(tekst), { note: tekst.slice(0, 160) || 'brak informacji' });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'Medicover', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await ctx.close();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: oryginal, Wygasa: wygasaOryg }, tokA);
+    for (const t of transakcje) await rest(`transakcje?id=eq.${t}`, 'delete', undefined, tokA).catch(() => {});
+  }
+}
+
 async function flowZawieszenieZapowiedz(browser, shotsDir) {
   const tokA = await tokenFor('admin');
   const kid = await ownClientId();
@@ -4857,6 +4930,13 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_MEDICOVER) {
+    const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    await flowMedicover(b, shotsDir);
+    await b.close();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_ZAWIESZENIE_ZAPOWIEDZ) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     await flowZawieszenieZapowiedz(b, shotsDir);
@@ -4984,6 +5064,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowAutomatyDb();
   await flowUrodziny(browser, shotsDir);
   await flowZawieszenieZapowiedz(browser, shotsDir);
+  await flowMedicover(browser, shotsDir);
   await flowUmowyNieoplacone();
   await flowStraznikZapisow();
   await flowRedukcjaUI(browser, shotsDir);
