@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { dataZajecZKlucza, rozbijKluczZajec } from '@/lib/dataZajec';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 // Kalendarz w telefonie pobiera plik bez logowania, a tabele klientów i zapisów są zamknięte dla niezalogowanych –
@@ -79,27 +80,16 @@ export async function GET(request: Request) {
             nadpisania?.forEach((n: any) => { nadpisaniaMap[n.class_key] = n; });
 
             signups.forEach((s: any) => {
-              const parts = (s.class_key || '').split('_');
-              const classId = parts[0];
-              const dateStr = parts[1];
+              // „{id}_{DD/MM}” albo „j_{id}_{DD/MM}”; rok jak w bazie – najbliżej dnia zapisu
+              const { classId, jednorazowe: czyJednorazowe } = rozbijKluczZajec(s.class_key);
+              const dataZajec = dataZajecZKlucza(s.class_key, s.created_at);
 
-              if (dateStr) {
-                let year = new Date().getFullYear();
-                let month = 1;
-                let day = 1;
+              if (dataZajec) {
+                const year = dataZajec.getFullYear();
+                const month = dataZajec.getMonth() + 1;
+                const day = dataZajec.getDate();
 
-                if (dateStr.includes('/')) {
-                  const [d, m] = dateStr.split('/').map(Number);
-                  day = d;
-                  month = m;
-                } else if (dateStr.includes('-')) {
-                  const [y, m, d] = dateStr.split('-').map(Number);
-                  year = y;
-                  month = m;
-                  day = d;
-                }
-
-                const std = szablony?.find((sz: any) => String(sz.id) === classId);
+                const std = czyJednorazowe ? undefined : szablony?.find((sz: any) => String(sz.id) === classId);
                 const jed = jednorazowe?.find((j: any) => String(j.id) === classId);
                 const override = nadpisaniaMap[s.class_key];
                 const cls = override ? { ...std, ...jed, ...override } : (std || jed);

@@ -741,7 +741,9 @@ export default function PublicSchedulePage() {
                   .filter((item: any) => !item.isUsunięte);
 
                 const jednorazoweDnia = czyObózAktywny ? [] : jednorazoweZajecia
-                  .filter((item: any) => item.displayDate === col.date || item.fullDateStr === col.isoDate || item.displayDate === col.isoDate)
+                  .filter((item: any) => /^\d{4}-\d{2}-\d{2}$/.test(String(item.fullDateStr || ''))
+                    ? item.fullDateStr === col.isoDate // pełna data z rokiem – bez powtórki za rok
+                    : (item.displayDate === col.date || item.displayDate === col.isoDate))
                   .map((item: any) => {
                     const override = findOverride(item, col);
                     const merged = override ? { ...item, ...override } : item;

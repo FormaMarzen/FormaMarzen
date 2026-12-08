@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { dataZajecZKlucza } from '@/lib/dataZajec';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -28,39 +29,9 @@ export default function ActivityReportPage() {
   const datePickerRef = useRef<HTMLDivElement>(null);
 
   // Bezpieczny parser daty z formatu class_key (np. 7_07/09, 7_07/09/2026, 7_2026-09-07)
-  const parseDateFromClassKey = useCallback((classKey: string): Date => {
-    const parts = classKey ? String(classKey).split('_') : [];
-    const datePart = parts[1] || '';
-    const currentYear = new Date().getFullYear();
-
-    if (!datePart) return new Date();
-
-    if (datePart.includes('/')) {
-      const segments = datePart.split('/');
-      if (segments.length === 2) {
-        const [d, m] = segments;
-        return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-      } else if (segments.length === 3) {
-        const [d, m, y] = segments;
-        const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-        return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    } else if (datePart.includes('-')) {
-      const segments = datePart.split('-');
-      if (segments.length === 3) {
-        if (segments[0].length === 4) {
-          const [y, m, d] = segments;
-          return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-        } else {
-          const [d, m, y] = segments;
-          return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-        }
-      } else if (segments.length === 2) {
-        const [d, m] = segments;
-        return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    }
-    return new Date();
+  const parseDateFromClassKey = useCallback((classKey: string, utworzono?: string | null): Date => {
+    // rok jak w bazie: najbliżej dnia zapisu (bez niego – dzisiejszego), np. zapis z grudnia na „02/01” to styczeń następnego roku
+    return dataZajecZKlucza(classKey, utworzono) || new Date();
   }, []);
 
   // Zamknięcie kalendarza po kliknięciu poza obszar
@@ -143,7 +114,7 @@ export default function ActivityReportPage() {
         // Pomijamy anulowane lub nieobecności
         if (z.nieobecny === true || String(z.nieobecny).toLowerCase() === 'true') return;
 
-        const classDateObj = parseDateFromClassKey(z.class_key);
+        const classDateObj = parseDateFromClassKey(z.class_key, z.created_at);
         const timeVal = classDateObj.getTime();
 
         // Ostatni trening (nie z przyszłości)

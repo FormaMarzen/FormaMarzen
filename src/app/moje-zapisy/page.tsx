@@ -6,6 +6,7 @@ import { pobierzListeKlientow } from '@/lib/klienciLista';
 import { dostepObejmujeZajecia } from '@/lib/dostepyDodatkowe';
 import { authFetch } from '@/lib/authFetch';
 import { wypiszZZajecPrzezBaze } from '@/lib/wypisZZajec';
+import { dataZajecZKlucza, rozbijKluczZajec } from '@/lib/dataZajec';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -43,30 +44,6 @@ const fetchAllFromSupabase = async (
   }
   return result;
 };
-
-// Klucz zapisu: „{id}_{DD/MM}” (grafik) albo „j_{id}_{DD/MM}” (zajęcia jednorazowe).
-// Data jest zawsze po ostatnim „_”, numer zajęć – przed nią (bez przedrostka „j_”).
-function rozbijKluczZajec(classKey?: string | null): { classId: string; jednorazowe: boolean; datePart: string } {
-  const k = classKey ? String(classKey) : '';
-  const jednorazowe = k.startsWith('j_');
-  const reszta = jednorazowe ? k.slice(2) : k;
-  const i = reszta.lastIndexOf('_');
-  if (i < 0) return { classId: reszta, jednorazowe, datePart: '' };
-  return { classId: reszta.slice(0, i), jednorazowe, datePart: reszta.slice(i + 1) };
-}
-
-// Data „DD/MM” bez roku: rok z dnia zapisu; gdy wyszłaby wyraźnie przed dniem zapisu
-// (np. zapis 28.12 na 02/01), to zajęcia są w następnym roku.
-function dataBezRoku(d: number, m: number, rok: number, createdAt?: string): Date {
-  const data = new Date(rok, m - 1, d);
-  if (createdAt) {
-    const zapis = new Date(createdAt);
-    if (!isNaN(zapis.getTime()) && data.getTime() < zapis.getTime() - 60 * 24 * 60 * 60 * 1000) {
-      return new Date(rok + 1, m - 1, d);
-    }
-  }
-  return data;
-}
 
 export default function MojeZapisyPage() {
   const [activeTab, setActiveTab] = useState<'zapisy' | 'ranking'>('zapisy');
@@ -123,45 +100,8 @@ export default function MojeZapisyPage() {
 
   // Bezpieczne parsowanie daty z uwzględnieniem roku utworzenia wpisu
   const parseDateFromClassKey = useCallback((classKey: string, createdAt?: string) => {
-    const datePart = rozbijKluczZajec(classKey).datePart;
-    
-    let fallbackYear = new Date().getFullYear();
-    if (createdAt) {
-      const cd = new Date(createdAt);
-      if (!isNaN(cd.getFullYear())) {
-        fallbackYear = cd.getFullYear();
-      }
-    }
-
-    if (!datePart) return createdAt ? new Date(createdAt) : new Date();
-
-    if (datePart.includes('/')) {
-      const segments = datePart.split('/');
-      if (segments.length === 2) {
-        const [d, m] = segments;
-        return dataBezRoku(parseInt(d, 10), parseInt(m, 10), fallbackYear, createdAt);
-      } else if (segments.length === 3) {
-        const [d, m, y] = segments;
-        const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-        return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    } else if (datePart.includes('-')) {
-      const segments = datePart.split('-');
-      if (segments.length === 3) {
-        if (segments[0].length === 4) {
-          const [y, m, d] = segments;
-          return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-        } else {
-          const [d, m, y] = segments;
-          const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-          return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-        }
-      } else if (segments.length === 2) {
-        const [d, m] = segments;
-        return dataBezRoku(parseInt(d, 10), parseInt(m, 10), fallbackYear, createdAt);
-      }
-    }
-    return createdAt ? new Date(createdAt) : new Date();
+    // rok jak w bazie: najbliżej dnia zapisu (zapis z grudnia na „02/01” to styczeń następnego roku)
+    return dataZajecZKlucza(classKey, createdAt) || (createdAt ? new Date(createdAt) : new Date());
   }, []);
 
   const loadData = useCallback(async () => {

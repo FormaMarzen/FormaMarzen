@@ -11,6 +11,7 @@ import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
+import { dataZajecZKlucza } from '@/lib/dataZajec';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -153,40 +154,10 @@ const getCalendarExpiryDate = (startDateStr: string, limitCzasowyStr?: string): 
 };
 
 // KULOODPORNY PARSER DAT Z CLASS_KEY
-const parseDateFromClassKey = (classKey: string): Date => {
-  if (!classKey) return new Date();
-  const lastUnderscore = classKey.lastIndexOf('_');
-  const datePart = lastUnderscore !== -1 ? classKey.substring(lastUnderscore + 1) : '';
-  const currentYear = new Date().getFullYear();
+const parseDateFromClassKey = (classKey: string, utworzono?: string | null): Date => {
+  // rok jak w bazie: najbliżej dnia zapisu (bez niego – dzisiejszego), np. zapis z grudnia na „02/01” to styczeń następnego roku
+  return dataZajecZKlucza(classKey, utworzono) || new Date();
 
-  if (!datePart) return new Date();
-
-  if (datePart.includes('/')) {
-    const segments = datePart.split('/');
-    if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    } else if (segments.length === 3) {
-      const [d, m, y] = segments;
-      const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-      return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  } else if (datePart.includes('-')) {
-    const segments = datePart.split('-');
-    if (segments.length === 3) {
-      if (segments[0].length === 4) {
-        const [y, m, d] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      } else {
-        const [d, m, y] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    } else if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  }
-  return new Date();
 };
 
 // POMOCNIK WYLICZANIA DNI ZAWIESZENIA W BIEŻĄCYM KWARTALE
@@ -991,7 +962,7 @@ export default function KlienciPage() {
 
     if (userSignups && userSignups.length > 0) {
       for (const signup of userSignups) {
-        const dateObj = parseDateFromClassKey(signup.class_key);
+        const dateObj = parseDateFromClassKey(signup.class_key, signup.created_at);
         if (dateObj >= todayBeginning) {
           await supabase
             .from('zapisy_zajec')
@@ -1041,7 +1012,7 @@ export default function KlienciPage() {
 
     if (userSignups && userSignups.length > 0) {
       for (const signup of userSignups) {
-        const classDate = parseDateFromClassKey(signup.class_key);
+        const classDate = parseDateFromClassKey(signup.class_key, signup.created_at);
         const classDateStr = classDate.toISOString().split('T')[0];
 
         const isAfterStart = classDateStr >= zawieszonyOd;
@@ -1319,7 +1290,7 @@ export default function KlienciPage() {
       if (zapisyData && zapisyData.length > 0) {
         zapisyData.forEach((s: any) => {
           if (!s.klient_id) return;
-          const classDate = parseDateFromClassKey(s.class_key);
+          const classDate = parseDateFromClassKey(s.class_key, s.created_at);
           const classDateIso = `${classDate.getFullYear()}-${String(classDate.getMonth() + 1).padStart(2, '0')}-${String(classDate.getDate()).padStart(2, '0')}`;
           
           if (classDate >= todayBeginning) {
@@ -2958,7 +2929,7 @@ export default function KlienciPage() {
 
         if (userSignups && userSignups.length > 0) {
           for (const signup of userSignups) {
-            const classDate = parseDateFromClassKey(signup.class_key);
+            const classDate = parseDateFromClassKey(signup.class_key, signup.created_at);
             if (classDate && classDate.getTime() > now.getTime()) {
               await supabase
                 .from('zapisy_zajec')
@@ -4274,7 +4245,7 @@ export default function KlienciPage() {
                           const classDetails = findClassDetailsInGrafik(z.class_key, zapisaneZajecia, jednorazoweZajecia, nadpisaneZajeciaDni);
                           if (classDetails?.isDeleted || classDetails?.isCancelled) return;
 
-                          const dateObj = parseDateFromClassKey(z.class_key);
+                          const dateObj = parseDateFromClassKey(z.class_key, z.created_at);
                           const [sh = '00', sm = '00'] = (classDetails?.start || '00:00').split(':');
                           const fullStartDateTime = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate(), parseInt(sh, 10), parseInt(sm, 10), 0);
 
@@ -4437,7 +4408,7 @@ export default function KlienciPage() {
                         .filter((z: any) => String(z.klient_id) === String(profileClient.id))
                         .forEach((z: any) => {
                           const classDetails = findClassDetailsInGrafik(z.class_key, zapisaneZajecia, jednorazoweZajecia, nadpisaneZajeciaDni);
-                          const dateObj = parseDateFromClassKey(z.class_key);
+                          const dateObj = parseDateFromClassKey(z.class_key, z.created_at);
                           const [sh = '00', sm = '00'] = (classDetails?.start || '00:00').split(':');
                           const fullStartDateTime = new Date(dateObj.getFullYear(), dateObj.getMonth(), dateObj.getDate(), parseInt(sh, 10), parseInt(sm, 10), 0);
 

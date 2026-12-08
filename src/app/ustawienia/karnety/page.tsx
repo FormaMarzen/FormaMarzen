@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawieszenie';
+import { dataZajecZKlucza } from '@/lib/dataZajec';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -326,12 +327,11 @@ export default function KarnetyPage() {
 
     if (userSignups && userSignups.length > 0) {
       for (const signup of userSignups) {
-        const parts = (signup.class_key || '').split('_');
-        const dateStr = parts[1];
-        if (dateStr) {
-          const [d, m] = dateStr.split('/').map(Number);
-          const classDate = new Date(now.getFullYear(), m - 1, d, 23, 59, 59);
-          const classDateForCheck = new Date(now.getFullYear(), m - 1, d);
+        // data zajęć jak w bazie (także „j_…” i przełom roku – najbliżej dnia zapisu)
+        const dataZajec = dataZajecZKlucza(signup.class_key, signup.created_at);
+        if (dataZajec) {
+          const classDate = new Date(dataZajec.getFullYear(), dataZajec.getMonth(), dataZajec.getDate(), 23, 59, 59);
+          const classDateForCheck = dataZajec;
           const classDateStr = `${classDateForCheck.getFullYear()}-${String(classDateForCheck.getMonth() + 1).padStart(2, '0')}-${String(classDateForCheck.getDate()).padStart(2, '0')}`;
           
           const isAfterStart = classDateStr >= zawieszonyOd;

@@ -2547,6 +2547,22 @@ async function flowMojeZapisyJednorazowe(browser, shotsDir) {
     record('klubowicz', 'czynność', 'Moje zapisy: zapis z 28.12 na 02/01 to styczeń przyszłego roku (aktywne zapisy)',
       tekst.includes(`2 stycznia ${rok + 1}`),
       { note: `szukano „2 stycznia ${rok + 1}”` });
+
+    // strona główna, grafik przewinięty o rok: zapis w „Aktywnych zapisach” tylko raz (z właściwym rokiem),
+    // a zajęcia jednorazowe nie pokazują się w grafiku rok później w ten sam dzień
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.getByText(tytul).first().waitFor({ timeout: 30000 }).catch(() => {});
+    await page.locator('input.opacity-0[type="date"]').first().fill(`${Number(t.y) + 1}-${t.m}-${t.d}`);
+    await page.waitForTimeout(5000);
+    const rozwin = page.getByText(/Pokaż (minione )?zajęcia \(/);
+    for (let i = await rozwin.count(); i > 0; i--) await rozwin.nth(i - 1).click().catch(() => {});
+    await page.waitForTimeout(500);
+    const ileRazy = await page.getByText(tytul).count();
+    const rokWiersza = await page.getByText(`${t.d}.${t.m}.${String(Number(t.y) + 1).slice(2)}`).count();
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_grafik_za_rok.png'), fullPage: true }).catch(() => {});
+    record('klubowicz', 'czynność', 'strona główna: grafik przewinięty o rok – zapis w „Aktywnych zapisach” raz, zajęcia jednorazowe nie powtarzają się za rok',
+      ileRazy === 1 && rokWiersza === 0, { note: `„${tytul}” na stronie: ${ileRazy}, wiersz z rokiem ${Number(t.y) + 1}: ${rokWiersza}` });
   } catch (e) {
     record('klubowicz', 'czynność', 'Moje zapisy: zajęcia jednorazowe', false, { note: e.message.split('\n')[0].slice(0, 160) });
   } finally {

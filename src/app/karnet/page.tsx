@@ -9,6 +9,7 @@ import { zawiesKarnetPrzezBaze, odwiesKarnetPrzezBaze } from '@/lib/karnetZawies
 import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
 import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
 import { czyMedicover, medicoverPrzedluzenie } from '@/lib/medicover';
+import { dataZajecZKlucza } from '@/lib/dataZajec';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -90,39 +91,10 @@ const isPassCurrentlySuspended = (k: any, checkDateStr?: string): boolean => {
 };
 
 // UNIWERSALNY, ODPORNY PARSER DATY Z CLASS_KEY
-const parseDateFromClassKey = (classKey: string): Date => {
-  const parts = classKey ? String(classKey).split('_') : [];
-  const datePart = parts[1] || '';
-  const currentYear = new Date().getFullYear();
+const parseDateFromClassKey = (classKey: string, utworzono?: string | null): Date => {
+  // rok jak w bazie: najbliżej dnia zapisu (bez niego – dzisiejszego), np. zapis z grudnia na „02/01” to styczeń następnego roku
+  return dataZajecZKlucza(classKey, utworzono) || new Date();
 
-  if (!datePart) return new Date();
-
-  if (datePart.includes('/')) {
-    const segments = datePart.split('/');
-    if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    } else if (segments.length === 3) {
-      const [d, m, y] = segments;
-      const fullYear = y.length === 2 ? 2000 + parseInt(y, 10) : parseInt(y, 10);
-      return new Date(fullYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  } else if (datePart.includes('-')) {
-    const segments = datePart.split('-');
-    if (segments.length === 3) {
-      if (segments[0].length === 4) {
-        const [y, m, d] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      } else {
-        const [d, m, y] = segments;
-        return new Date(parseInt(y, 10), parseInt(m, 10) - 1, parseInt(d, 10));
-      }
-    } else if (segments.length === 2) {
-      const [d, m] = segments;
-      return new Date(currentYear, parseInt(m, 10) - 1, parseInt(d, 10));
-    }
-  }
-  return new Date();
 };
 
 // KULOODPORNY KALKULATOR PRZEDŁUŻANIA KARNETU Z PRAWDZIWEGO KALENDARZA
@@ -1079,7 +1051,7 @@ export default function KarnetyPage() {
           if (allSignups && allSignups.length > 0) {
             allSignups.forEach((s: any) => {
               if (s.klient_id && s.class_key) {
-                const classDate = parseDateFromClassKey(s.class_key);
+                const classDate = parseDateFromClassKey(s.class_key, s.created_at);
                 const classDateIso = `${classDate.getFullYear()}-${String(classDate.getMonth() + 1).padStart(2, '0')}-${String(classDate.getDate()).padStart(2, '0')}`;
                 
                 if (classDate >= todayBeginning) {
@@ -2610,7 +2582,7 @@ export default function KarnetyPage() {
     if (userSignups && userSignups.length > 0) {
       for (const signup of userSignups) {
         if (signup.class_key) {
-          const classDate = parseDateFromClassKey(signup.class_key);
+          const classDate = parseDateFromClassKey(signup.class_key, signup.created_at);
           const classDateStr = `${classDate.getFullYear()}-${String(classDate.getMonth() + 1).padStart(2, '0')}-${String(classDate.getDate()).padStart(2, '0')}`;
           
           const isAfterStart = classDateStr >= zawieszonyOd;
