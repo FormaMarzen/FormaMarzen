@@ -501,7 +501,8 @@ administrator – wskazanego klubowicza. `umowa_przedluz(karnet, typ, rodzaj, kl
 i tylko w oknie (ostatni miesiąc umowy i czas bonusu za zawieszenie); za innego klubowicza tylko administrator
 (może też poza oknem, klubowicz ma wtedy 3 dni na podpis); trener – odmowa. Cena: „Przedłuż umowę” – z karnetu
 (ta sama), „Nowa umowa” – z cennika (`karnety`), cena 0 zł – odmowa. Tylko umowy 12 miesięcy po racie 12 / 12
-(np. 10 / 10 – odmowa). Plan liczy baza: dni zawieszeń od 20.09.2026 → bonus, prorata do końca miesiąca, nowa umowa
+(np. 10 / 10 – odmowa). Klubowicz z niewłączonym bonusem za zawieszenie najpierw go aktywuje („AKTYWUJ BONUS”),
+dopiero potem przedłuża – inaczej odmowa (administrator przygotowujący za klubowicza – bez tego warunku). Plan liczy baza: dni zawieszeń od 20.09.2026 → bonus, prorata do końca miesiąca, nowa umowa
 od 1. dnia. Po podpisie (`umowa_podpisz`, tylko sam klubowicz) baza zapisuje przedłużenie w karnecie i od razu włącza
 bonus. Kolejne płatności (prorata, rata 1 / 12) – kwota i data tylko z bazy: portfel / Autopay przez
 `karnet_przedluz_rdzen` (zaniżona cena – odmowa), u administratora `umowa_oplac_krok_admin` (gotówka / przelew;
