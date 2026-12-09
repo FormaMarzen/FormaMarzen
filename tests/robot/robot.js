@@ -3948,6 +3948,179 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
   }
 }
 
+// Wypowiedzenie umowy 12M (migracja 20261221090000): klubowicz – 3 miesiące od 1. dnia następnego miesiąca;
+// administrator – trzy tryby i cofnięcie; w okresie wypowiedzenia nie można zawiesić karnetu.
+async function flowWypowiedzenieUmowy(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",rabat,discount,system_discount_offset,"systemDiscountOffset","hasLostContinuity",has_lost_continuity,"cyklCiaglosci","Wygasa","Cena"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const karnet = async (id) => ((await stan()).karnetyKlubowicza || []).find(x => String(x.id) === String(id)) || null;
+  const blad = r => (r && r.message) || '';
+  const start = new Date().toISOString();
+  const wypowiedz = (tok, karnetId, tryb, extra = {}) => rest('rpc/umowa_wypowiedz', 'post',
+    { p_karnet_id: String(karnetId), p_tryb: tryb, p_potwierdzam: true, p_powod: null, p_klient_id: null, p_urzadzenie: 'robot', ...extra }, tok);
+  const wpisy = async () => await rest(`umowy_wypowiedzenia?select=id,tryb,koniec,rata_przed,rata_po,zlozyl,urzadzenie,powod,anulowano_at&klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}&order=id.asc`, 'get', undefined, tokA) || [];
+  const czat = async (fraza) => await rest(`czat_wiadomosci?select=id,tresc&odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${encodeURIComponent(start)}&tresc=ilike.*${encodeURIComponent(fraza)}*`, 'get', undefined, tokA) || [];
+
+  const iso = d => d.toISOString().slice(0, 10);
+  const dzis = dzisWarszawa();
+  const [rr, mm] = dzis.split('-').map(Number);
+  const eom = iso(new Date(Date.UTC(rr, mm, 0)));
+  const koniec3 = iso(new Date(Date.UTC(rr, mm + 3, 0)));
+  const koniec1 = iso(new Date(Date.UTC(rr, mm + 1, 0)));
+  const ddmm = s => s.split('-').reverse().join('.');
+  const ID = 1790000000801;
+  const umowa = { id: ID, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '5 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: eom, pozostaloWejsc: null, contractSuspensionDaysLeft: 23, totalSuspendedDaysUsed: 7, bonusClaimed: false,
+    historiaZawieszen: [{ od: dzisWarszawa(-45), do: dzisWarszawa(-39), dni: 7, status: 'zakończone' }] };
+  const pelna = { id: 1790000000802, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: eom, pozostaloWejsc: null };
+  // tani karnet obok – przy rozwiązaniu natychmiast robot nie wypisuje klubowicza z zajęć (inny ważny karnet), a ciągłość i tak przepada
+  const tani = { id: 1790000000803, nazwa: 'Karnet 4 wejścia', cena: '100.00 PLN', typKarnetu: 'wejscia', waznyDo: koniec1, pozostaloWejsc: 4 };
+  const ctx = () => browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa, pelna] }, tokA);
+
+    // 1. zabezpieczenia w bazie
+    const rTryb = await wypowiedz(tokK, ID, 'wazne_powody');
+    const rObcy = await wypowiedz(tokK, ID, 'zwykle', { p_klient_id: kid });
+    const rTr = await wypowiedz(tokT, ID, 'zwykle', { p_klient_id: kid });
+    const rBez = await wypowiedz(tokK, ID, 'zwykle', { p_potwierdzam: false });
+    const rPelna = await wypowiedz(tokK, pelna.id, 'zwykle');
+    const rCofK = await rest('rpc/umowa_wypowiedzenie_cofnij', 'post', { p_id: 1 }, tokK);
+    const kuK = await rest('rpc/umowy_koniec_usun', 'post', { p_wykonaj: false }, tokK);
+    const k1 = await karnet(ID);
+    record('klubowicz', 'zabezpieczenie', 'wypowiedzenie umowy: klubowicz tylko 3 miesiące i tylko swoją, trener nie składa, bez potwierdzenia odmowa, umowa kończąca się sama – „nie trzeba”',
+      !!blad(rTryb) && /administrator/.test(blad(rObcy)) && /administrator/.test(blad(rTr)) && !!blad(rBez) && /nie trzeba/i.test(blad(rPelna))
+        && !!blad(rCofK) && !!blad(kuK) && k1 && k1.rata === '5 / 12' && !k1.wypowiedzenie,
+      { note: `tryb: ${blad(rTryb).slice(0, 40)} | cudzy: ${blad(rObcy).slice(0, 30)} | trener: ${blad(rTr).slice(0, 30)} | bez zgody: ${blad(rBez).slice(0, 30)} | 12/12: ${blad(rPelna).slice(0, 40)} | cofnij: ${blad(rCofK).slice(0, 25)}` });
+
+    // 2. klubowicz: zakładka Karnet → „Wypowiedz umowę” → plan → zgoda → „Składam wypowiedzenie”
+    let okK = false, noteK = '';
+    const cK = await ctx();
+    try {
+      const pk = await cK.newPage();
+      pk.on('dialog', d => d.accept().catch(() => {}));
+      await login(pk, 'klubowicz');
+      await pk.goto(BASE_URL + '/karnet');
+      const sek = pk.locator('[data-testid="wypowiedzenie-umowy"]');
+      await sek.waitFor({ timeout: 40000 });
+      const kart = sek.locator(`[data-testid="wypowiedzenie-karnet"][data-karnet="${ID}"]`);
+      await kart.locator('[data-testid="wypowiedzenie-otworz"]').click({ timeout: 15000 });
+      const plan = await kart.locator('[data-testid="wypowiedzenie-plan"]').innerText({ timeout: 15000 });
+      const zloz = kart.locator('[data-testid="wypowiedzenie-zloz"]');
+      const zablokowany = await zloz.isDisabled();
+      await kart.locator('[data-testid="wypowiedzenie-okno"]').scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_plan.png') }).catch(() => {});
+      await kart.locator('[data-testid="wypowiedzenie-zgoda"]').check();
+      await zloz.click();
+      await sek.locator('[data-testid="wypowiedzenie-ok"]').waitFor({ timeout: 20000 }).catch(() => {});
+      await pk.waitForLoadState('load').catch(() => {});
+      const info = pk.locator(`[data-testid="wypowiedzenie-karnet"][data-karnet="${ID}"] [data-testid="wypowiedzenie-info-koniec"]`);
+      const koniecUI = await info.innerText({ timeout: 40000 });
+      await info.scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_zlozone.png') }).catch(() => {});
+      const k = await karnet(ID) || {};
+      const [w] = await wpisy();
+      const msg = await czat('Potwierdzamy przyjęcie wypowiedzenia');
+      okK = zablokowany && plan.includes(ddmm(koniec3)) && /3 ×/.test(plan) && /5 \/ 8/.test(plan) && /7 dni/.test(plan)
+        && koniecUI.includes(ddmm(koniec3)) && k.rata === '5 / 8' && k.bonusClaimed === true && k.wypowiedzenie?.koniec === koniec3
+        && !!w && w.tryb === 'zwykle' && w.zlozyl === 'klubowicz' && w.koniec === koniec3 && w.rata_przed === '5 / 12' && w.rata_po === '5 / 8'
+        && !!w.urzadzenie && msg.length === 1;
+      noteK = `plan: „${plan.replace(/\s+/g, ' ').slice(0, 110)}” | karnet ${k.rata}, koniec ${k.wypowiedzenie?.koniec} | wpis ${w && w.zlozyl} ${w && w.rata_po}, urządzenie ${w && !!w.urzadzenie} | czat ${msg.length}`;
+    } catch (e) {
+      for (const pg of cK.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_blad.png') }).catch(() => {});
+      noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
+    }
+    await cK.close();
+    record('klubowicz', 'czynność', `wypowiedzenie umowy: „Wypowiedz umowę” → plan (koniec ${ddmm(koniec3)}, 3 raty, ostatnia 5 / 8) → zgoda → złożone, potwierdzenie na czacie`, okK, { note: noteK });
+
+    // 3. w okresie wypowiedzenia: zawieszenie i drugie wypowiedzenie – odmowa
+    const rZaw = await rest('rpc/karnet_zawies', 'post', { p_karnet_id: String(ID), p_od: dzisWarszawa(1), p_do: dzisWarszawa(7) }, tokK);
+    const rDrugie = await wypowiedz(tokK, ID, 'zwykle');
+    const zawTekst = JSON.stringify(rZaw || '');
+    record('klubowicz', 'zabezpieczenie', 'wypowiedzenie umowy: w okresie wypowiedzenia nie można zawiesić karnetu ani złożyć drugiego wypowiedzenia',
+      /wypowiedzian/.test(zawTekst) && !!blad(rDrugie),
+      { note: `zawieszenie: ${zawTekst.slice(0, 90)} | drugie: ${blad(rDrugie).slice(0, 50)}` });
+
+    // 4. administrator: profil klienta → „Cofnij wypowiedzenie” → rata wraca, historia „cofnięte”;
+    //    5. tryb „ważne powody” – bez powodu przycisk zablokowany, z powodem koniec po 1 miesiącu
+    let okA = false, noteA = '', okW = false, noteW = '';
+    const cA = await ctx();
+    try {
+      const pa = await cA.newPage();
+      pa.on('dialog', d => d.accept().catch(() => {}));
+      await login(pa, 'admin');
+      await pa.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+      const sek = pa.locator('[data-testid="wypowiedzenie-umowy"]').first();
+      await sek.waitFor({ timeout: 40000 });
+      const kart = sek.locator(`[data-testid="wypowiedzenie-karnet"][data-karnet="${ID}"]`);
+      await kart.locator('[data-testid="wypowiedzenie-cofnij"]').click({ timeout: 15000 });
+      await kart.locator('[data-testid="wypowiedzenie-otworz"]').waitFor({ timeout: 20000 });
+      const hist = await sek.locator('[data-testid="wypowiedzenie-historia"]').innerText({ timeout: 15000 });
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      await pa.screenshot({ path: path.join(shotsDir, 'admin_wypowiedzenie_cofniete.png') }).catch(() => {});
+      const k = await karnet(ID) || {};
+      const [w] = await wpisy();
+      const msg = await czat('anulował wypowiedzenie');
+      okA = k.rata === '5 / 12' && k.bonusClaimed === false && !k.wypowiedzenie && !!w?.anulowano_at && /cofnięte/.test(hist) && msg.length >= 1;
+      noteA = `karnet ${k.rata}, bonusClaimed ${k.bonusClaimed}, wypowiedzenie ${!!k.wypowiedzenie} | historia: „${hist.replace(/\s+/g, ' ').slice(-60)}” | czat ${msg.length}`;
+
+      try {
+        await kart.locator('[data-testid="wypowiedzenie-otworz"]').click();
+        await kart.locator('[data-testid="wypowiedzenie-tryb"]').selectOption('wazne_powody');
+        const plan = await kart.locator('[data-testid="wypowiedzenie-plan"]').innerText({ timeout: 15000 });
+        await kart.locator('[data-testid="wypowiedzenie-zgoda"]').check();
+        const zloz = kart.locator('[data-testid="wypowiedzenie-zloz"]');
+        const bezPowodu = await zloz.isDisabled();
+        await kart.locator('[data-testid="wypowiedzenie-powod"]').fill('Robot – przeprowadzka');
+        const zPowodem = await zloz.isEnabled();
+        await pa.screenshot({ path: path.join(shotsDir, 'admin_wypowiedzenie_wazne_powody.png') }).catch(() => {});
+        await zloz.click();
+        await kart.locator('[data-testid="wypowiedzenie-info-koniec"]').waitFor({ timeout: 20000 });
+        const kw = await karnet(ID) || {};
+        const w2 = (await wpisy()).pop();
+        okW = bezPowodu && zPowodem && plan.includes(ddmm(koniec1)) && kw.rata === '5 / 6' && kw.wypowiedzenie?.tryb === 'wazne_powody'
+          && w2?.zlozyl === 'administrator' && w2?.powod === 'Robot – przeprowadzka' && w2?.koniec === koniec1;
+        noteW = `bez powodu zablokowany ${bezPowodu}, z powodem ${zPowodem} | karnet ${kw.rata}, koniec ${kw.wypowiedzenie?.koniec} | wpis ${w2?.zlozyl}`;
+        if (w2?.id) await rest('rpc/umowa_wypowiedzenie_cofnij', 'post', { p_id: w2.id }, tokA);
+      } catch (e) { noteW += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    } catch (e) {
+      for (const pg of cA.pages()) await pg.screenshot({ path: path.join(shotsDir, 'admin_wypowiedzenie_blad.png') }).catch(() => {});
+      noteA += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
+    }
+    await cA.close();
+    record('admin', 'czynność', 'wypowiedzenie umowy: profil klienta – „Cofnij wypowiedzenie” przywraca raty (5 / 12) i bonus, historia „cofnięte”, wiadomość na czacie', okA, { note: noteA });
+    record('admin', 'czynność', `wypowiedzenie umowy: „ważne powody” – wymagany powód, koniec ${ddmm(koniec1)}, ostatnia rata 5 / 6`, okW, { note: noteW });
+
+    // 6. administrator: rozwiązanie ze skutkiem natychmiastowym – karnet znika, ciągłość przepada, cofnąć się nie da
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [{ ...umowa }, tani], hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    const rNbez = await wypowiedz(tokA, ID, 'natychmiast', { p_klient_id: kid });
+    const rN = await wypowiedz(tokA, ID, 'natychmiast', { p_klient_id: kid, p_powod: 'Robot – rażące naruszenie regulaminu' });
+    const poN = await stan();
+    const zostal = (poN.karnetyKlubowicza || []).some(x => String(x.id) === String(ID));
+    const msgN = await czat('ze skutkiem natychmiastowym');
+    const rCofN = rN?.id ? await rest('rpc/umowa_wypowiedzenie_cofnij', 'post', { p_id: rN.id }, tokA) : null;
+    const [tU] = await rest(`transakcje?select=opis&klient_id=eq.${kid}&typ_operacji=eq.umowa_zakonczona&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    record('admin', 'czynność', 'wypowiedzenie umowy: natychmiast (z powodem) – karnet usunięty od razu, utrata ciągłości, wiadomość na czacie, bez cofania',
+      /powód/i.test(blad(rNbez)) && rN?.ok === true && !zostal && poN.hasLostContinuity === true && msgN.length === 1 && !!blad(rCofN) && /wypowiedzenie/.test(tU?.opis || ''),
+      { note: `bez powodu: ${blad(rNbez).slice(0, 40)} | ok ${rN?.ok} ${blad(rN).slice(0, 40)}, karnet został ${zostal}, utrata ${poN.hasLostContinuity}, czat ${msgN.length}, cofnij: ${blad(rCofN).slice(0, 30)}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'wypowiedzenie umowy', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    const od = encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString());
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=in.(umowa_wypowiedzenie,umowa_zakonczona,utrata_ciaglosci,bonus_wygasl)&created_at=gte.${od}`, 'delete', undefined, tokA);
+    await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${od}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+    }
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -5876,7 +6049,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5911,6 +6084,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
     if (process.env.ONLY_UMOWY) await flowUmowy(b, shotsDir);
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
+    if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6086,6 +6260,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowDaneDoUmowy(browser, shotsDir);
   await flowUmowy(browser, shotsDir);
   await flowPrzedluzenieUmowy(browser, shotsDir);
+  await flowWypowiedzenieUmowy(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
