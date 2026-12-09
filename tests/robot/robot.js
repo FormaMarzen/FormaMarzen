@@ -3633,6 +3633,290 @@ async function flowUmowy(browser, shotsDir) {
   }
 }
 
+// Umowy krok 3 (19.12): przedłużenie umowy 12M online – „Przedłuż umowę” / „Nowa umowa”, podpis, bonus za zawieszenie,
+// prorata do końca miesiąca, rata 1 / 12 nowej umowy, ciągłość w „Mój bonus”, administrator przygotowuje za klubowicza.
+async function flowPrzedluzenieUmowy(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  // lista klientów u administratora sama przelicza rabat ciągłości – kopia obejmuje też te pola
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",rabat,discount,system_discount_offset,"hasLostContinuity",has_lost_continuity,"cyklCiaglosci","Wygasa","Cena",urodziny_rabat_rok,"Urodziny",umowa_oplacona_do,"blokadaDo","powodBlokady"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const blad = r => (r && r.message) || '';
+  const ustaw = async (kwota) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota, Portfel: `${kwota.toFixed(2)} PLN` }, tokA);
+  };
+  const start = new Date().toISOString();
+  const postarz = async () => {
+    const tr = await rest(`transakcje?select=id&klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    for (const t of tr) await rest(`transakcje?id=eq.${t.id}`, 'patch', { created_at: new Date(Date.now() - 60000).toISOString() }, tokA);
+  };
+  const anulujCzekajace = async () => {
+    const czek = await rest(`umowy?select=id&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
+    for (const u of (Array.isArray(czek) ? czek : [])) await rest('rpc/umowa_anuluj', 'post', { p_umowa_id: u.id }, tokA);
+  };
+  const stanRpc = (tok, klient = null) => rest('rpc/umowa_przedluzenie_stan', 'post', { p_klient_id: klient }, tok);
+  const przedluz = (tok, karnet, typ, rodzaj = null, klient = null) =>
+    rest('rpc/umowa_przedluz', 'post', { p_karnet_id: String(karnet), p_typ: typ, p_rodzaj: rodzaj, p_klient_id: klient }, tok);
+
+  // daty liczone od dziś: umowa kończy się z końcem tego miesiąca, 12 dni zawieszenia → bonus, potem prorata, nowa umowa od 1.
+  const iso = d => d.toISOString().slice(0, 10);
+  const dzis = dzisWarszawa();
+  const [rr, mm] = dzis.split('-').map(Number);
+  const eom = iso(new Date(Date.UTC(rr, mm, 0)));
+  const pokryte = iso(new Date(Date.UTC(rr, mm, 12)));
+  const pr = new Date(Date.UTC(rr, mm, 12));
+  const prorataOd = iso(new Date(Date.UTC(rr, mm, 13)));
+  const prorataDo = iso(new Date(Date.UTC(pr.getUTCFullYear(), pr.getUTCMonth() + 1, 0)));
+  const dniMies = Number(prorataDo.slice(8));
+  const prorataDni = dniMies - 12;
+  const prorataKwota = Math.round(275 * prorataDni / dniMies * 100) / 100;
+  const startNowej = iso(new Date(Date.UTC(pr.getUTCFullYear(), pr.getUTCMonth() + 1, 1)));
+  const eomStartu = iso(new Date(Date.UTC(pr.getUTCFullYear(), pr.getUTCMonth() + 2, 0)));
+  const koniecNowej = iso(new Date(Date.UTC(pr.getUTCFullYear() + 1, pr.getUTCMonth() + 1, 0)));
+  const ddmm = s => s.split('-').reverse().join('.');
+
+  const umowa = { id: 1790000000701, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: eom, pozostaloWejsc: null, contractSuspensionDaysLeft: 18, totalSuspendedDaysUsed: 12,
+    historiaZawieszen: [{ od: dzisWarszawa(-45), do: dzisWarszawa(-34), dni: 12, status: 'zakończone' }] };
+  const dziesiec = { id: 1790000000702, nazwa: 'OPEN - umowa 10 miesięcy', cena: '289.00 PLN', cykl: 1, rata: '10 / 10', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: eom, pozostaloWejsc: null };
+  const dzisKoniec = { id: 1790000000703, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: dzis, pozostaloWejsc: null };
+  const UR = mm === 9 ? '1990-03-05' : '1990-09-05';
+  const P1 = robotPesel(UR, 2000 + (Date.now() % 7000));
+  const D1 = robotDowod('PRZ', String(10000 + (Date.now() % 89999)));
+  let poPodpisie = null;
+  const ctx = () => browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await anulujCzekajace();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR, rabat: 0, urodziny_rabat_rok: null, blokadaDo: null, powodBlokady: null, karnetyKlubowicza: [dzisKoniec] }, tokA);
+    const dane = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Przedłużona 12, 72-600 Świnoujście' }, tokA);
+    if (blad(dane)) throw new Error('dane do umowy: ' + blad(dane));
+    await ustaw(1000);
+
+    // 1. strona główna: 14 dni przed końcem umowy – pasek „Twoja umowa kończy się …” → zakładka Karnet
+    let okB = false, noteB = '';
+    const cB = await ctx();
+    try {
+      const pb = await cB.newPage();
+      await login(pb, 'klubowicz');
+      await pb.goto(BASE_URL + '/');
+      const baner = pb.locator('[data-testid="przedluzenie-baner"]');
+      await baner.waitFor({ timeout: 30000 });
+      const tekst = await baner.innerText();
+      await pb.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_baner.png') }).catch(() => {});
+      await baner.locator('[data-testid="przedluzenie-baner-otworz"]').click();
+      await pb.locator('[data-testid="przedluzenie-umowy"]').waitFor({ timeout: 30000 });
+      okB = tekst.includes(ddmm(dzis)) && /\/karnet/.test(pb.url());
+      noteB = `pasek: „${tekst.replace(/\s+/g, ' ').slice(0, 70)}”, adres ${pb.url().replace(BASE_URL, '')}`;
+    } catch (e) { noteB += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await cB.close();
+    record('klubowicz', 'czynność', 'przedłużenie umowy: strona główna – pasek „Twoja umowa kończy się …” prowadzi do zakładki Karnet', okB, { note: noteB });
+
+    // 2. zasady w bazie: plan (bonus, prorata, start), umowa 10/10 nie online, cudzy klubowicz, trener
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa, dziesiec] }, tokA);
+    const s = await stanRpc(tokK);
+    const sA = (s?.karnety || []).find(k => String(k.karnet_id) === String(umowa.id))?.plan || {};
+    const s10 = (s?.karnety || []).find(k => String(k.karnet_id) === String(dziesiec.id))?.plan || {};
+    const cenaOgolno = Number(s?.cennik?.ogolnorozwojowe?.cena || 0);
+    record('klubowicz', 'czynność', 'przedłużenie umowy: plan z bazy – bonus 12 dni, prorata do końca miesiąca, nowa umowa od 1., cena z karnetu',
+      sA.mozna === true && Number(sA.cena) === 275 && sA.bonus_dni === 12 && sA.bonus_od === iso(new Date(Date.UTC(rr, mm, 1))) && sA.bonus_do === pokryte
+        && sA.prorata_od === prorataOd && sA.prorata_do === prorataDo && Number(sA.prorata_kwota) === prorataKwota && sA.start === startNowej && cenaOgolno > 0,
+      { note: `bonus ${sA.bonus_od}–${sA.bonus_do}, prorata ${sA.prorata_od}–${sA.prorata_do} ${sA.prorata_kwota} zł (oczek. ${prorataKwota}), start ${sA.start}, cennik ogólnorozwojowe ${cenaOgolno}` });
+    const r10 = await przedluz(tokK, dziesiec.id, 'przedluzenie');
+    const rObcy = anna ? await przedluz(tokK, umowa.id, 'przedluzenie', null, anna.id) : null;
+    const sObcy = anna ? await stanRpc(tokK, anna.id) : null;
+    const rTr = await przedluz(tokT, umowa.id, 'przedluzenie', null, kid);
+    const sTr = await stanRpc(tokT, kid);
+    const trWidzi = JSON.stringify(sTr || '').includes(String(umowa.id));
+    const obcyToSwoje = !sObcy || (sObcy.karnety || []).some(k => String(k.karnet_id) === String(umowa.id));
+    record('klubowicz', 'zabezpieczenie', 'przedłużenie umowy: umowa 10 miesięcy nie online; za innego klubowicza tylko administrator; trener nie widzi i nie przygotuje',
+      s10.mozna === false && /nie przedłuża się online/.test(s10.powod || '') && /nie przedłuża się online/.test(blad(r10))
+        && (!anna || /administrator/.test(blad(rObcy))) && obcyToSwoje && /administrator/.test(blad(rTr)) && !trWidzi,
+      { note: `10/10: ${blad(r10).slice(0, 40)} | cudzy: ${blad(rObcy).slice(0, 40)} | trener: ${blad(rTr).slice(0, 40)}, widzi ${trWidzi}` });
+
+    // 3. administrator: profil klienta → „Przygotuj przedłużenie” (3 dni na podpis), podpisać nie może
+    let okA = false, noteA = '', idAdmina = null;
+    const cA = await ctx();
+    try {
+      const pa = await cA.newPage();
+      pa.on('dialog', d => d.accept().catch(() => {}));
+      await login(pa, 'admin');
+      await pa.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+      const sek = pa.locator('[data-testid="przedluzenie-umowy"]').first();
+      await sek.waitFor({ timeout: 40000 });
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      const kart = sek.locator(`[data-testid="przedluzenie-karnet"][data-karnet="${umowa.id}"]`);
+      const napis = await kart.locator('[data-testid="przedluzenie-przedluz"]').innerText({ timeout: 15000 });
+      await kart.locator('[data-testid="przedluzenie-przedluz"]').click();
+      await kart.locator('[data-testid="przedluzenie-czeka"]').waitFor({ timeout: 15000 });
+      await pa.screenshot({ path: path.join(shotsDir, 'admin_przedluzenie_przygotuj.png') }).catch(() => {});
+      const [u] = await rest(`umowy?select=id,typ,rodzaj,cena_miesieczna,data_od,data_do,podpisz_do,szczegoly&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
+      idAdmina = u && u.id;
+      const godz = u ? (Date.parse(u.podpisz_do) - Date.now()) / 3600000 : 0;
+      okA = /Przygotuj przedłużenie/i.test(napis) && !!u && u.typ === 'przedluzenie' && u.rodzaj === 'open' && Number(u.cena_miesieczna) === 275
+        && u.data_od === startNowej && u.data_do === koniecNowej && godz > 71 && godz < 73 && u.szczegoly?.przygotowal === 'administrator';
+      noteA = u ? `umowa ${u.id}: ${u.typ}, ${u.cena_miesieczna} zł, ${u.data_od}–${u.data_do}, podpis za ${godz.toFixed(1)} h` : 'brak umowy w bazie';
+    } catch (e) { noteA += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await cA.close();
+    record('admin', 'czynność', 'przedłużenie umowy: profil klienta – „Przygotuj przedłużenie” (ta sama cena, od 1. dnia po bonusie i proracie, 3 dni na podpis)', okA, { note: noteA });
+    const podpisAdm = idAdmina ? await rest('rpc/umowa_podpisz', 'post', { p_umowa_id: idAdmina, p_zgoda_umowa: true, p_zgoda_start: true, p_oswiadczenie: true }, tokA) : null;
+
+    // 4. „Nowa umowa” (ogólnorozwojowe, cena z cennika) zastępuje poprzedni wybór; zostawiona – anulowana przez klub
+    const rN = await przedluz(tokK, umowa.id, 'nowa', 'ogolnorozwojowe');
+    const [stara] = idAdmina ? await rest(`umowy?select=status,anulowal&id=eq.${idAdmina}`, 'get', undefined, tokA) || [] : [];
+    record('klubowicz', 'czynność', 'przedłużenie umowy: „Nowa umowa” – cena z cennika, inny rodzaj, poprzedni wybór anulowany; administrator nie podpisze za klubowicza',
+      !!idAdmina && /sam klubowicz/.test(blad(podpisAdm)) && rN && rN.typ === 'nowa' && rN.rodzaj === 'ogolnorozwojowe' && Number(rN.cena_miesieczna) === cenaOgolno
+        && stara && stara.status === 'anulowana' && stara.anulowal === 'zmiana wyboru',
+      { note: `podpis admina: ${blad(podpisAdm).slice(0, 30)} | nowa: ${rN && rN.rodzaj} ${rN && rN.cena_miesieczna} zł ${blad(rN).slice(0, 40)} | poprzednia: ${stara && stara.status}/${stara && stara.anulowal}` });
+    await anulujCzekajace();
+
+    // 5. klubowicz: zakładka Karnet → „Przedłuż umowę – 275 zł / mies.” → treść, zgody, podpis → bonus włączony, do zapłaty prorata
+    let okK = false, noteK = '';
+    const cK = await ctx();
+    try {
+      const pk = await cK.newPage();
+      pk.on('dialog', d => d.accept().catch(() => {}));
+      await login(pk, 'klubowicz');
+      await pk.goto(BASE_URL + '/karnet');
+      const sek = pk.locator('[data-testid="przedluzenie-umowy"]');
+      await sek.waitFor({ timeout: 40000 });
+      const kart = sek.locator(`[data-testid="przedluzenie-karnet"][data-karnet="${umowa.id}"]`);
+      const tabela = await kart.locator('[data-testid="przedluzenie-plan"]').innerText({ timeout: 15000 });
+      const ma10 = await sek.locator(`[data-testid="przedluzenie-karnet"][data-karnet="${dziesiec.id}"]`).count();
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_plan.png') }).catch(() => {});
+      await kart.locator('[data-testid="przedluzenie-przedluz"]').click();
+      const okno = pk.locator('[data-testid="umowa-podpis"]');
+      await okno.waitFor({ timeout: 15000 });
+      await pk.waitForFunction(() => (document.querySelector('[data-testid="umowa-podpis-tresc"]')?.textContent || '').includes('UMOWA O ŚWIADCZENIE'), null, { timeout: 20000 });
+      const tresc = await okno.locator('[data-testid="umowa-podpis-tresc"]').innerText();
+      await okno.locator('[data-testid="umowa-zgoda-umowa"]').check();
+      await okno.locator('[data-testid="umowa-zgoda-start"]').check();
+      await okno.locator('[data-testid="umowa-zgoda-dane"]').check();
+      await okno.locator('[data-testid="umowa-podpisz"]').click();
+      await okno.locator('[data-testid="umowa-podpis-gotowe"]').waitFor({ timeout: 20000 });
+      await okno.locator('[data-testid="umowa-podpis-zamknij"]').click();
+      await pk.waitForLoadState('load').catch(() => {});
+      const podp = pk.locator('[data-testid="przedluzenie-podpisane"]');
+      await podp.waitFor({ timeout: 40000 });
+      const doZaplaty = await pk.locator('[data-testid="przedluzenie-do-zaplaty"]').innerText({ timeout: 10000 });
+      const przycisk = await pk.locator('[data-testid="karnet-oplac-przedluzenie"]').first().innerText({ timeout: 20000 });
+      await podp.scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_podpisane.png') }).catch(() => {});
+      const po = await stan();
+      const k = (po.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
+      if (k.przedluzenie) poPodpisie = k;
+      const [u] = await rest(`umowy?select=id,status,typ,cena_miesieczna,data_od&klient_id=eq.${kid}&typ=eq.przedluzenie&status=eq.podpisana&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
+      const [tb] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.bonus_zawieszenia_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+      okK = tabela.includes(ddmm(startNowej)) && /Bonus za zawieszenie \(12 dni\)/.test(tabela) && ma10 === 0 && tresc.includes('275,00 PLN')
+        && !!u && u.data_od === startNowej && k.rata === 'Bonus / 12' && k.waznyDo === pokryte && k.bonusClaimed === true
+        && k.przedluzenie?.umowa_id === u.id && Number(k.przedluzenie?.prorata_kwota) === prorataKwota && !!tb && Number(tb.kwota) === 0
+        && /Prorata/i.test(doZaplaty) && /OPŁAĆ PRORATĘ/.test(przycisk) && przycisk.includes(prorataKwota.toFixed(2));
+      noteK = `umowa ${u && u.id} od ${u && u.data_od}, karnet ${k.rata} do ${k.waznyDo}, przycisk „${przycisk}”, 10/10 na liście: ${ma10}`;
+    } catch (e) {
+      for (const pg of cK.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_blad.png') }).catch(() => {});
+      noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
+    }
+    await cK.close();
+    record('klubowicz', 'czynność', 'przedłużenie umowy: „Przedłuż umowę” → podpis → bonus za zawieszenie od razu (Bonus / 12), do zapłaty prorata', okK, { note: noteK });
+
+    // 6. klubowicz: „OPŁAĆ PRORATĘ” z portfela → rata „Prorata” do końca miesiąca
+    let okP = false, noteP = '';
+    await postarz();
+    const cP = await ctx();
+    try {
+      const pp = await cP.newPage();
+      pp.on('dialog', d => d.accept().catch(() => {}));
+      await login(pp, 'klubowicz');
+      await pp.goto(BASE_URL + '/karnet');
+      await waitForApp(pp);
+      await pp.locator('[data-testid="karnet-oplac-przedluzenie"]').first().click({ timeout: 30000 });
+      const opis = await pp.locator('[data-testid="oplata-przedluzenia-opis"]').innerText({ timeout: 10000 });
+      const forma = pp.locator('form').filter({ has: pp.getByRole('button', { name: /OPŁAĆ ZE ŚRODKÓW PORTFELA|PŁACĘ PRZEZ AUTOPAY/ }) }).first();
+      await forma.locator('input[type="checkbox"]').first().check({ timeout: 10000 });
+      await forma.getByRole('button', { name: /OPŁAĆ ZE ŚRODKÓW PORTFELA/ }).click({ timeout: 10000 });
+      await pp.getByText(/Pomyślnie opłacono/).first().waitFor({ timeout: 20000 }).catch(() => {});
+      await pp.waitForTimeout(2000);
+      await pp.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_prorata.png') }).catch(() => {});
+      const po = await stan();
+      const k = (po.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
+      const [t] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+      okP = /Prorata/i.test(opis) && opis.includes(ddmm(prorataDo)) && k.rata === 'Prorata' && k.waznyDo === prorataDo && k.przedluzenie?.prorata_oplacona === true
+        && Number(po.portfel) === Math.round((1000 - prorataKwota) * 100) / 100 && !!t && Number(t.kwota) === -prorataKwota && po.umowa_oplacona_do === prorataDo;
+      noteP = `okno: „${opis.replace(/\s+/g, ' ').slice(0, 60)}”, rata ${k.rata} do ${k.waznyDo}, portfel ${po.portfel}, historia ${t && t.kwota}`;
+    } catch (e) { noteP += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await cP.close();
+    record('klubowicz', 'czynność', 'przedłużenie umowy: „OPŁAĆ PRORATĘ” z portfela – kwota z bazy, ważność do końca miesiąca', okP, { note: noteP });
+
+    // 7. rata 1 / 12 nowej umowy (portfel przez bazę): nowa umowa, nowa pula zawieszeń, ciągłość 12 → „Mój bonus” liczy dalej
+    await postarz();
+    const zaTanio = await rest('rpc/karnet_przedluz_portfelem', 'post', { p_karnet_id: String(umowa.id), p_cena: 200, p_karnet: {}, p_profil: {}, p_kod_id: null }, tokK);
+    const adminOdKlub = await rest('rpc/umowa_oplac_krok_admin', 'post', { p_klient_id: kid, p_karnet_id: String(umowa.id), p_metoda: 'gotowka' }, tokK);
+    const r1 = await rest('rpc/karnet_przedluz_portfelem', 'post', { p_karnet_id: String(umowa.id), p_cena: 275, p_karnet: {}, p_profil: {}, p_kod_id: null }, tokK);
+    const po7 = await stan();
+    const k7 = (po7.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
+    record('klubowicz', 'czynność', 'przedłużenie umowy: rata 1 / 12 nowej umowy – od 1. dnia, pula 30 dni zawieszenia, staż 12 → „Mój bonus” liczy dalej',
+      zaTanio?.powod === 'nieprawidłowa cena' && adminOdKlub?.powod === 'brak uprawnień' && r1?.ok === true && k7.rata === '1 / 12' && k7.waznyDo === eomStartu && k7.cena === '275.00 PLN'
+        && !k7.przedluzenie && k7.stazPoprzedni === 12 && k7.dataRozpoczecia === startNowej && Number(k7.contractSuspensionDaysLeft) === 30
+        && Array.isArray(k7.historiaZawieszen) && k7.historiaZawieszen.length === 0 && k7.bonusClaimed === false && po7.umowa_oplacona_do === eomStartu,
+      { note: `za tanio: ${zaTanio?.powod} | opłata „admina” przez klubowicza: ${adminOdKlub?.powod} | ${k7.rata} do ${k7.waznyDo}, staż ${k7.stazPoprzedni}, start ${k7.dataRozpoczecia}, pula ${k7.contractSuspensionDaysLeft}` });
+
+    // 8. administrator: „Opłać ratę” przy umowie z podpisanym przedłużeniem – prorata gotówką (kwota z bazy)
+    let okG = false, noteG = '';
+    if (poPodpisie) {
+      await postarz();
+      await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [poPodpisie] }, tokA);
+      await ustaw(50);
+      const cG = await ctx();
+      try {
+        const pg = await cG.newPage();
+        pg.on('dialog', d => d.accept().catch(() => {}));
+        await login(pg, 'admin');
+        await pg.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+        await waitForApp(pg);
+        await pg.getByRole('button', { name: /Opłać ratę/ }).last().click({ timeout: 30000 });
+        const okno = pg.locator('[data-testid=okno-oplac-rate]');
+        await okno.waitFor({ timeout: 10000 });
+        const kwota = (await okno.locator('[data-testid=kwota-raty]').innerText().catch(() => '')).trim();
+        const opis = await okno.locator('[data-testid=oplac-rate-przedluzenie]').innerText({ timeout: 10000 }).catch(() => '');
+        await okno.screenshot({ path: path.join(shotsDir, 'admin_przedluzenie_prorata.png') }).catch(() => {});
+        await okno.getByRole('button', { name: /Gotówka/ }).click({ timeout: 10000 });
+        await okno.waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+        await pg.waitForTimeout(1500);
+        const po = await stan();
+        const k = (po.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
+        const [t] = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&kwota=gt.0&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+        okG = kwota === `${prorataKwota.toFixed(2)} PLN` && /Prorata/i.test(opis) && k.rata === 'Prorata' && k.waznyDo === prorataDo
+          && k.przedluzenie?.prorata_oplacona === true && Number(po.portfel) === 50 && Number(t?.kwota) === prorataKwota && /Gotówka/.test(t?.opis || '');
+        noteG = `kwota w oknie ${kwota}, opis „${opis.replace(/\s+/g, ' ').slice(0, 50)}”, rata ${k.rata} do ${k.waznyDo}, portfel ${po.portfel}, historia ${t?.kwota} ${(t?.opis || '-').slice(0, 40)}`;
+      } catch (e) {
+        for (const pp of cG.pages()) await pp.screenshot({ path: path.join(shotsDir, 'admin_przedluzenie_prorata_blad.png') }).catch(() => {});
+        noteG += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
+      }
+      await cG.close();
+    } else noteG = 'brak karnetu po podpisie (krok 5)';
+    record('admin', 'czynność', 'przedłużenie umowy: „Opłać ratę” u administratora – prorata gotówką, kwota z bazy, portfel bez zmian', okG, { note: noteG });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'przedłużenie umowy', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await anulujCzekajace();
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=in.(zakup_karnetu,oplata_raty_12m,bonus_zawieszenia_12m)&created_at=gte.${encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString())}`, 'delete', undefined, tokA);
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+      await ustaw(Number(portfel) || 0).catch(() => {});
+      if (Number(portfel_bonus) > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: Number(portfel_bonus), p_rodzaj: 'bonus', p_opis: 'robot' }, tokA).catch(() => {});
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -5561,7 +5845,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5595,6 +5879,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
     if (process.env.ONLY_UMOWY) await flowUmowy(b, shotsDir);
+    if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -5769,6 +6054,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowGrafikPoBledzie(browser, shotsDir);
   await flowDaneDoUmowy(browser, shotsDir);
   await flowUmowy(browser, shotsDir);
+  await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();

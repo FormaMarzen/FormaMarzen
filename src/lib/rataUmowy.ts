@@ -4,6 +4,7 @@
 // miesiąca (gdy umowa już wygasła – koniec bieżącego, jak przy opłacie przez klubowicza), zdjęcie blokady
 // za brak wpłaty, wpis w historii przedłużeń karnetu i w historii operacji.
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { krokPrzedluzenia } from './przedluzenieUmowy';
 
 export type MetodaWplaty = 'gotowka' | 'przelew';
 export type KlientRaty = { id: number; firstName?: string; lastName?: string };
@@ -32,6 +33,14 @@ export function waznoscPoRacie(waznyDo?: unknown, dzis: string = dzisLokalnie())
 }
 
 export function rataUmowy(karnet: KarnetUmowy | null | undefined, cenaCennik?: number | null, dzis: string = dzisLokalnie()) {
+  // podpisane przedłużenie umowy (krok 3): prorata albo rata 1 / 12 nowej umowy – kwota z umowy, nie z cennika
+  const krok = krokPrzedluzenia(karnet);
+  if (krok) {
+    return {
+      obecna: 0, max: 12, nastepna: krok.rata, oplaconaCalosc: false, cena: krok.cena, cenaCennik: null,
+      promocyjna: false, nowaWaznosc: krok.waznyDo, opisPrzedluzenia: krok.opis,
+    };
+  }
   const rataTekst = String(karnet?.rata ?? '');
   const m = rataTekst.match(/(\d+)\s*\/\s*(\d+)/);
   const obecna = m ? Number(m[1]) : 0;
@@ -48,6 +57,7 @@ export function rataUmowy(karnet: KarnetUmowy | null | undefined, cenaCennik?: n
     cenaCennik: cennik,
     promocyjna: cennik !== null && cena > 0 && cena < cennik - 0.005,
     nowaWaznosc: waznoscPoRacie(karnet?.waznyDo, dzis),
+    opisPrzedluzenia: null as string | null,
   };
 }
 
@@ -81,6 +91,16 @@ export async function oplacRateUmowyAdmin(
   const karnety = lista as KarnetUmowy[];
   const stary = karnety.find(k => k && String(k.id) === String(dane.karnetId));
   if (!stary) return { ok: false, powod: 'nie ma takiego karnetu' };
+
+  // karnet z podpisanym przedłużeniem: prorata / rata 1 / 12 nowej umowy zapisuje baza
+  if (krokPrzedluzenia(stary)) {
+    const { data, error: bladRpc } = await supabase.rpc('umowa_oplac_krok_admin', {
+      p_klient_id: Number(dane.klientId), p_karnet_id: String(stary.id), p_metoda: dane.metoda,
+    });
+    if (bladRpc) return { ok: false, powod: bladRpc.message };
+    const w = (data || {}) as WynikRaty;
+    return { ...w, ok: !!w.ok };
+  }
 
   const dzis = dzisLokalnie();
   const r = rataUmowy(stary, dane.cenaCennik, dzis);

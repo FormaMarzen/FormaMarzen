@@ -33,6 +33,7 @@ export type Umowa = {
   podpis_urzadzenie: string | null;
   anulowano_at: string | null;
   anulowal: string | null;
+  szczegoly?: Record<string, unknown> | null;
 };
 
 export type KorektaUmowy = {
