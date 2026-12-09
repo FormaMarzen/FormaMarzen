@@ -27,6 +27,11 @@ export type PlanWypowiedzenia = {
   cena?: number;
   kwota_do_zaplaty?: number;
   bonus_dni_przepada?: number | null;
+  /** podpisane przedłużenie: prorata to 1. miesiąc okresu, reszta to raty nowej umowy */
+  przedluzenie?: boolean;
+  prorata_do_zaplaty?: number;
+  nowa_od?: string | null;
+  nowa_raty?: number | null;
 };
 
 /** Wypowiedzenie zapisane w karnecie (pole „wypowiedzenie”). */
@@ -36,6 +41,9 @@ export type WypowiedzenieKarnetu = {
   zlozono: string;
   koniec: string;
   rata_przed?: string | null;
+  /** wypowiedzenie przy podpisanym przedłużeniu – nowa umowa skrócona do „nowa_raty” rat */
+  nowa_od?: string | null;
+  nowa_raty?: number | null;
 };
 
 export type KarnetWypowiedzenia = {

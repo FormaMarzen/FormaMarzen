@@ -49,8 +49,16 @@ function PlanTabela({ p }: { p: PlanWypowiedzenia }) {
       {!natychmiast && p.okres_od && <Wiersz etykieta="Okres wypowiedzenia od" wartosc={dataKrotko(p.okres_od)} />}
       <Wiersz etykieta={natychmiast ? 'Karnet zostanie usunięty' : 'Umowa kończy się'} wartosc={natychmiast ? 'od razu' : dataKrotko(p.koniec)}
         testid="wypowiedzenie-koniec" />
+      {!natychmiast && p.przedluzenie && (
+        <>
+          {(p.prorata_do_zaplaty || 0) > 0 && (
+            <Wiersz etykieta="Prorata do zapłaty" testid="wypowiedzenie-prorata" wartosc={cenaPL(p.prorata_do_zaplaty)} />
+          )}
+          <Wiersz etykieta="Nowa umowa od" wartosc={dataKrotko(p.nowa_od)} />
+        </>
+      )}
       {!natychmiast && (
-        <Wiersz etykieta="Raty do zapłaty" testid="wypowiedzenie-raty"
+        <Wiersz etykieta={p.przedluzenie ? 'Raty nowej umowy' : 'Raty do zapłaty'} testid="wypowiedzenie-raty"
           wartosc={(p.raty_do_zaplaty || 0) > 0
             ? `${p.raty_do_zaplaty} × ${cenaPL(p.cena)} = ${cenaPL(p.kwota_do_zaplaty)} (ostatnia: ${p.rata_po})`
             : `brak (rata ${p.rata_po})`} />
@@ -100,11 +108,15 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
 
   const zloz = async (k: KarnetWypowiedzenia) => {
     if (zapis) return;
-    if (wybranyTryb === 'natychmiast' && !confirm('Rozwiązać umowę ze skutkiem natychmiastowym? Karnet zniknie z profilu od razu i tego nie da się cofnąć.')) return;
+    const t: TrybWypowiedzenia = admin ? wybranyTryb : 'zwykle';
+    const plan = k.plany?.[t];
+    if (t === 'natychmiast'
+      ? !confirm('Rozwiązać umowę ze skutkiem natychmiastowym? Karnet zniknie z profilu od razu i tego nie da się cofnąć.')
+      : !confirm(`Czy na pewno chcesz wypowiedzieć umowę „${k.nazwa}”? Umowa zakończy się ${dataKrotko(plan?.koniec)}.`)) return;
     setZapis(true);
     setBlad('');
     try {
-      const w = await zlozWypowiedzenie(supabase, { karnetId: k.karnet_id, tryb: admin ? wybranyTryb : 'zwykle', powod, klientId: admin ? id : null });
+      const w = await zlozWypowiedzenie(supabase, { karnetId: k.karnet_id, tryb: t, powod, klientId: admin ? id : null });
       setOtwarty(null);
       setInfo(w.tryb === 'natychmiast'
         ? 'Umowa rozwiązana – karnet został usunięty z profilu.'
@@ -155,7 +167,9 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
                 <div className="text-amber-950">
                   Umowa wypowiedziana <strong>{dataKrotko(k.wypowiedzenie.zlozono)}</strong> ({NAZWA_TRYBU[k.wypowiedzenie.tryb]}) –
                   kończy się <strong data-testid="wypowiedzenie-info-koniec">{dataKrotko(k.wypowiedzenie.koniec)}</strong>.
-                  Raty płacisz jak dotąd do ostatniej ({k.rata}). W okresie wypowiedzenia nie można zawiesić karnetu, a bonus
+                  {k.wypowiedzenie.nowa_raty
+                    ? <>Nowa umowa od {dataKrotko(k.wypowiedzenie.nowa_od)} ma {k.wypowiedzenie.nowa_raty} {k.wypowiedzenie.nowa_raty === 1 ? 'ratę' : k.wypowiedzenie.nowa_raty < 5 ? 'raty' : 'rat'} (ostatnia: {k.wypowiedzenie.nowa_raty} / {k.wypowiedzenie.nowa_raty}), płatne jak dotąd do 3. dnia miesiąca.</>
+                    : <>Raty płacisz jak dotąd do ostatniej ({k.rata}).</>} W okresie wypowiedzenia nie można zawiesić karnetu, a bonus
                   za zawieszenie przepada.
                 </div>
                 {admin && k.wypowiedzenie.tryb !== 'natychmiast' && (

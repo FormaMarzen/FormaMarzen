@@ -37,7 +37,7 @@ export function rataUmowy(karnet: KarnetUmowy | null | undefined, cenaCennik?: n
   const krok = krokPrzedluzenia(karnet);
   if (krok) {
     return {
-      obecna: 0, max: 12, nastepna: krok.rata, oplaconaCalosc: false, cena: krok.cena, cenaCennik: null,
+      obecna: 0, max: parseInt(krok.rata.split('/')[1] || '12', 10) || 12, nastepna: krok.rata, oplaconaCalosc: false, cena: krok.cena, cenaCennik: null,
       promocyjna: false, nowaWaznosc: krok.waznyDo, opisPrzedluzenia: krok.opis,
     };
   }
