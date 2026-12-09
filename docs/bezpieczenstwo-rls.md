@@ -457,3 +457,14 @@ Cofnięcie: `supabase/rollback/20261215090000_obecnosci_przypomnienia.sql` + wyc
 6. Po kilku prawdziwych płatnościach: `AUTOPAY_ITN_ENFORCE = true`.
 
 **Środowisko testowe:** projekt Supabase `FormaMarzen - TEST`; uruchomienie: `tests/robot/start.sh --build`, robot: `node tests/robot/robot.js` (zmienne TEST_URL, TEST_ANON, PASS_* – hasła kont testowych można ustawić ponownie przez SQL w projekcie TEST).
+
+**08.12.2026 – dni świąteczne w grafiku (migracja `20261216090000_swieta_w_grafiku`):** lista świąt liczona w bazie
+(`swieta_ustawowe(rok)`: święta ustawowo wolne z Wielkanocą, Zielonymi Świątkami i Bożym Ciałem liczonymi od daty
+Wielkanocy, do tego Wigilia i 31 grudnia „Sylwester”). Tabela `dni_swiateczne` (tylko serwer) trzyma wyjątki
+administratora: święto usunięte z grafiku (`obowiazuje = false`) albo własny dzień (`wlasne = true`).
+`swieto_w_dniu(data)` i `wydarzenie_w_dniu(data)` traktują obowiązujące święto jak dzień wydarzenia klubu, więc
+automaty nic nie robią, a strażnik zapisów odmawia zapisu („W dniu … jest dzień świąteczny …”). Grafik (także publiczny)
+czyta `swieta_w_zakresie(od, do)` (gość i zalogowani). Administrator: `swieto_ustaw(data, obowiazuje)` (usuń /
+przywróć) i `swieto_dodaj(data, nazwa)`. Przywrócenie i dodanie od razu wypisują zapisanych i rezerwowych
+(`dzien_swiateczny_odwolaj_zajecia`: zwrot wejścia, wpis w `transakcje`, `booking_logs` HOLIDAY_CLASSES_CANCELLED),
+a aplikacja wysyła im powiadomienia. Cofnięcie: `supabase/rollback/20261216090000_swieta_w_grafiku.sql`.

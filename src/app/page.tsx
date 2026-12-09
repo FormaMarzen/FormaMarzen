@@ -538,6 +538,8 @@ export default function DashboardPage() {
   const [jednorazoweZajecia, setJednorazoweZajecia] = useState<any[]>([]);
   const [nadpisaneZajeciaDni, setNadpisaneZajeciaDni] = useState<{ [key: string]: any }>({});
   const [wydarzeniaKilkudniowe, setWydarzeniaKilkudniowe] = useState<any[]>([]);
+  // Dni świąteczne (ustawowe + Wigilia + 31.12 + własne administratora) – z serwera, funkcja swieta_w_zakresie
+  const [dniSwiateczne, setDniSwiateczne] = useState<{ data: string; nazwa: string; obowiazuje: boolean; wlasne: boolean }[]>([]);
   const [zapisyNaZajecia, setZapisyNaZajecia] = useState<{ [key: string]: any[] }>({});
   const [rodzajeZajec, setRodzajeZajec] = useState<any[]>([]);
   const [wszystkieTransakcje, setWszystkieTransakcje] = useState<any[]>([]);
@@ -625,7 +627,7 @@ export default function DashboardPage() {
 
   // MODAL WYDARZEŃ
   const [isMultiDayModalOpen, setIsMultiDayModalOpen] = useState(false);
-  const [eventModeType, setEventModeType] = useState<'jednodniowe' | 'kilkudniowe'>('kilkudniowe');
+  const [eventModeType, setEventModeType] = useState<'jednodniowe' | 'kilkudniowe' | 'swieto'>('kilkudniowe');
   const [multiDayTitle, setMultiDayTitle] = useState('OBÓZ W WAŁCZU');
   const [multiDayFrom, setMultiDayFrom] = useState(todayStr);
   const [multiDayTo, setMultiDayTo] = useState(todayStr);
@@ -1810,7 +1812,8 @@ export default function DashboardPage() {
         limityKlubowiczowData,
         countdownRes,
         manualRestoreLogsRes,
-        odwolaniaPowodyRes
+        odwolaniaPowodyRes,
+        swietaRes
       ] = await Promise.all([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
         supabase.auth.getSession(),
@@ -1835,7 +1838,14 @@ export default function DashboardPage() {
         supabase.from('odliczanie_wydarzen').select('*').gte('data_wydarzenia', todayIsoInit).order('data_wydarzenia', { ascending: true }).order('created_at', { ascending: true }),
         supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500),
         // powód odwołania na kafelku: zajęcia odwołane z powodu małej liczby osób (zapisanych / minimum)
-        supabase.rpc('grafik_odwolania_powody')
+        supabase.rpc('grafik_odwolania_powody'),
+        // dni świąteczne: od miesiąca przed wybranym tygodniem do ponad roku naprzód
+        (() => {
+          const od = getMonday(selectedWeekDate); od.setDate(od.getDate() - 35);
+          const doD = new Date(od); doD.setDate(doD.getDate() + 450);
+          const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          return supabase.rpc('swieta_w_zakresie', { p_od: iso(od), p_do: iso(doD) });
+        })()
       ]);
 
       const manuallyRestoredKeysSet = new Set<string>();
@@ -2487,6 +2497,10 @@ export default function DashboardPage() {
         setWydarzeniaKilkudniowe([]);
       }
 
+      setDniSwiateczne(Array.isArray(swietaRes?.data)
+        ? (swietaRes.data as any[]).map(s => ({ data: String(s.data), nazwa: String(s.nazwa || ''), obowiazuje: !!s.obowiazuje, wlasne: !!s.wlasne }))
+        : []);
+
     } catch (err) {
       console.error("Błąd podczas ładowania danych Dashboardu:", err);
     } finally {
@@ -2549,7 +2563,21 @@ export default function DashboardPage() {
   const handleSaveMultiDayEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!multiDayTitle.trim()) {
-      showToast("Podaj nazwę wydarzenia!", 'warning');
+      showToast(eventModeType === 'swieto' ? "Podaj nazwę dnia świątecznego!" : "Podaj nazwę wydarzenia!", 'warning');
+      return;
+    }
+    if (eventModeType === 'swieto') {
+      const nazwa = multiDayTitle.trim().replace(/\s+/g, ' ');
+      const { data: wynik, error } = await supabase.rpc('swieto_dodaj', { p_data: multiDayFrom, p_nazwa: nazwa });
+      if (error || wynik?.ok === false) {
+        showToast("Nie udało się dodać dnia świątecznego: " + (error?.message || wynik?.blad || ''), 'error');
+        return;
+      }
+      const wypisanych = await powiadomOdwolanychSwieto(wynik, nazwa);
+      setIsMultiDayModalOpen(false);
+      setMultiDayTitle('OBÓZ W WAŁCZU');
+      loadData();
+      showToast(`Dodano dzień świąteczny „${nazwa}”.${wypisanych > 0 ? ` Wypisano ${wypisanych} ${odmianaZapisow(wypisanych)} z zajęć.` : ''}`);
       return;
     }
 
@@ -2600,6 +2628,49 @@ export default function DashboardPage() {
     setMultiDayTitle('OBÓZ W WAŁCZU');
     loadData();
     showToast(`Pomyślnie dodano wydarzenie "${multiDayTitle.toUpperCase()}"!${wypisanych > 0 ? ` Wypisano ${wypisanych} ${wypisanych === 1 ? 'zapis' : ([2, 3, 4].includes(wypisanych % 10) && ![12, 13, 14].includes(wypisanych % 100)) ? 'zapisy' : 'zapisów'} z zajęć w dniach wydarzenia.` : ''}`);
+  };
+
+  const odmianaZapisow = (n: number) =>
+    n === 1 ? 'zapis' : ([2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100)) ? 'zapisy' : 'zapisów';
+
+  // Po odwołaniu zajęć w dniu świątecznym (serwer wypisał osoby i zwrócił wejścia) – powiadomienia push
+  const powiadomOdwolanychSwieto = async (wynik: any, nazwa: string): Promise<number> => {
+    const lista: { klient_id: number; tytul: string; data: string; start: string }[] = Array.isArray(wynik?.lista) ? wynik.lista : [];
+    const grupy = new Map<string, { tytul: string; data: string; start: string; ids: number[] }>();
+    for (const w of lista) {
+      const klucz = `${w.tytul}|${w.data}|${w.start}`;
+      if (!grupy.has(klucz)) grupy.set(klucz, { tytul: w.tytul, data: w.data, start: w.start, ids: [] });
+      grupy.get(klucz)!.ids.push(Number(w.klient_id));
+    }
+    for (const g of grupy.values()) {
+      await sendPushNotification(g.ids, {
+        title: `Odwołano zajęcia: ${g.tytul}`,
+        body: `Zajęcia "${g.tytul}" w dniu ${g.data}${g.start ? ` o godz. ${g.start}` : ''} zostały odwołane – to dzień świąteczny (${nazwa}). Wejście wróciło na karnet.`,
+        url: '/'
+      });
+    }
+    return lista.length;
+  };
+
+  // Administrator: usunięcie święta (zajęcia wracają do grafiku) albo przywrócenie (zajęcia znowu odwołane)
+  const handleUstawSwieto = async (swieto: { data: string; nazwa: string; wlasne: boolean }, obowiazuje: boolean) => {
+    const dataPl = swieto.data.split('-').reverse().join('.');
+    const pytanie = obowiazuje
+      ? `Przywrócić dzień świąteczny „${swieto.nazwa}” (${dataPl})? Wszystkie zajęcia tego dnia zostaną odwołane, zapisane osoby wypisane, a wejścia wrócą na karnety.`
+      : swieto.wlasne
+        ? `Usunąć dodany przez Ciebie dzień świąteczny „${swieto.nazwa}” (${dataPl})? Zajęcia wrócą do grafiku (bez zapisanych osób).`
+        : `Usunąć święto „${swieto.nazwa}” (${dataPl}) z grafiku? Zajęcia wrócą do grafiku (bez zapisanych osób), a przy dacie zostanie mała informacja, że to dzień świąteczny. Święto możesz potem przywrócić.`;
+    if (!confirm(pytanie)) return;
+    const { data: wynik, error } = await supabase.rpc('swieto_ustaw', { p_data: swieto.data, p_obowiazuje: obowiazuje });
+    if (error || wynik?.ok === false) {
+      showToast("Nie udało się zmienić dnia świątecznego: " + (error?.message || wynik?.blad || ''), 'error');
+      return;
+    }
+    const wypisanych = obowiazuje ? await powiadomOdwolanychSwieto(wynik, swieto.nazwa) : 0;
+    loadData();
+    showToast(obowiazuje
+      ? `Przywrócono święto „${swieto.nazwa}”.${wypisanych > 0 ? ` Wypisano ${wypisanych} ${odmianaZapisow(wypisanych)} z zajęć.` : ''}`
+      : `Usunięto święto „${swieto.nazwa}” – zajęcia wróciły do grafiku.`);
   };
 
   const handleDeleteMultiDayEvent = async (id: number) => {
@@ -6438,7 +6509,10 @@ export default function DashboardPage() {
                 col.fullDate.getMonth() === today.getMonth() &&
                 col.fullDate.getFullYear() === today.getFullYear();
               const aktywneWydarzeniaDnia = wydarzeniaKilkudniowe.filter((w: any) => col.isoDate >= w.dateFrom && col.isoDate <= w.dateTo);
-              const czyObózAktywny = aktywneWydarzeniaDnia.length > 0;
+              const swietoDnia = dniSwiateczne.find(s => s.data === col.isoDate) || null;
+              const swietoAktywne = !!swietoDnia?.obowiazuje;
+              const czyObózAktywny = aktywneWydarzeniaDnia.length > 0 || swietoAktywne;
+              const liczbaKartDnia = aktywneWydarzeniaDnia.length + (swietoAktywne ? 1 : 0);
               
               const standardoweDnia = czyObózAktywny ? [] : zapisaneZajecia
                 .filter((item: any) => item.days && item.days[col.key])
@@ -6466,11 +6540,44 @@ export default function DashboardPage() {
               const zajeciaDnia = [...standardoweDnia, ...jednorazoweDnia].sort((a: any, b: any) => (a.start || "").localeCompare(b.start || ""));
               const isPastDay = col.isoDate < todayStr;
               const isOtherDay = !isToday;
-              const hasAnyItems = zajeciaDnia.length > 0 || aktywneWydarzeniaDnia.length > 0;
+              const hasAnyItems = zajeciaDnia.length > 0 || liczbaKartDnia > 0;
               const isExpanded = expandedDays[col.isoDate] || false;
 
               const renderEventsAndClasses = () => (
                 <>
+                  {swietoDnia && swietoAktywne && (
+                    <div data-testid="karta-swieta" className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-center space-y-1.5 shadow-sm">
+                      <div className="py-1 px-2 bg-amber-200 text-amber-950 font-black rounded-lg text-[11px] uppercase tracking-wider border border-amber-300">
+                        🎉 {swietoDnia.nazwa}
+                      </div>
+                      <div className="text-[10px] text-amber-900 font-bold">
+                        Odwołano zajęcia – dzień świąteczny
+                      </div>
+                      {appRole === 'admin' && (
+                        <div className="flex justify-end text-[9px] font-bold px-1 pt-1 border-t border-amber-200">
+                          <button
+                            onClick={() => handleUstawSwieto(swietoDnia, false)}
+                            className="text-amber-800 hover:text-amber-950 cursor-pointer underline"
+                            title="Usuń święto – zajęcia wrócą do grafiku"
+                          >
+                            Usuń święto
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {swietoDnia && !swietoAktywne && appRole === 'admin' && (
+                    <div className="flex items-center justify-between gap-2 bg-amber-50/60 border border-dashed border-amber-300 rounded-xl px-3 py-1.5 text-[10px] font-bold text-amber-900">
+                      <span>Święto usunięte – zajęcia odbywają się</span>
+                      <button
+                        onClick={() => handleUstawSwieto(swietoDnia, true)}
+                        className="text-amber-800 hover:text-amber-950 cursor-pointer underline shrink-0"
+                        title="Przywróć święto – zajęcia tego dnia zostaną odwołane"
+                      >
+                        Przywróć święto
+                      </button>
+                    </div>
+                  )}
                   {aktywneWydarzeniaDnia.map((wydarzenie: any) => (
                     <div key={wydarzenie.id} className="bg-rose-100 border border-rose-300 rounded-xl p-3 text-center space-y-1.5 shadow-sm relative group">
                       <div className="py-1 px-2 bg-rose-200 text-rose-950 font-black rounded-lg text-[11px] uppercase tracking-wider border border-rose-300">
@@ -6494,7 +6601,7 @@ export default function DashboardPage() {
                     </div>
                   ))}
                   <div className="space-y-2">
-                    {zajeciaDnia.length === 0 && aktywneWydarzeniaDnia.length === 0 ? (
+                    {zajeciaDnia.length === 0 && liczbaKartDnia === 0 ? (
                       <div className="py-6 text-center text-[11px] text-slate-400 font-medium">
                         Brak zajęć w tym dniu.
                       </div>
@@ -6771,6 +6878,7 @@ export default function DashboardPage() {
               return (
                 <div
                   key={idx}
+                  data-dzien={col.isoDate}
                   className={`space-y-2.5 p-3 rounded-2xl border-2 transition-all ${
                     isToday
                       ? 'bg-white border-rose-500 shadow-lg ring-2 ring-rose-300/60'
@@ -6791,6 +6899,17 @@ export default function DashboardPage() {
                       <span>📅</span>
                       <span>{col.date}</span>
                     </div>
+                    {swietoDnia && (
+                      <div
+                        data-testid="plakietka-swieta"
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wide ${
+                          swietoAktywne ? 'bg-amber-300 text-amber-950' : 'bg-white/20 text-white border border-white/30'
+                        }`}
+                        title={swietoAktywne ? 'Dzień świąteczny – zajęcia odwołane' : 'Dzień świąteczny – zajęcia odbywają się'}
+                      >
+                        🎉 {swietoDnia.nazwa}
+                      </div>
+                    )}
                   </div>
                   
                   {isOtherDay && hasAnyItems ? (
@@ -6800,8 +6919,8 @@ export default function DashboardPage() {
                         className="w-full bg-slate-100 hover:bg-slate-200/80 text-slate-700 font-black text-[11px] uppercase tracking-wider py-2 px-3 rounded-xl flex items-center justify-center transition-colors cursor-pointer border border-slate-300 shadow-xs"
                       >
                         {isPastDay
-                          ? (isExpanded ? 'Zwiń minione zajęcia ⌃' : `Pokaż minione zajęcia (${zajeciaDnia.length + aktywneWydarzeniaDnia.length}) ⌄`)
-                          : (isExpanded ? 'Zwiń zajęcia ⌃' : `Pokaż zajęcia (${zajeciaDnia.length + aktywneWydarzeniaDnia.length}) ⌄`)}
+                          ? (isExpanded ? 'Zwiń minione zajęcia ⌃' : `Pokaż minione zajęcia (${zajeciaDnia.length + liczbaKartDnia}) ⌄`)
+                          : (isExpanded ? 'Zwiń zajęcia ⌃' : `Pokaż zajęcia (${zajeciaDnia.length + liczbaKartDnia}) ⌄`)}
                       </button>
                       {isExpanded && (
                         <div className="space-y-2 mt-2 animate-in fade-in slide-in-from-top-2 duration-200">
@@ -8635,7 +8754,7 @@ export default function DashboardPage() {
           <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5 border border-sky-200">
             <div className="flex items-center justify-between border-b border-sky-100 pb-3">
               <h3 className="font-black text-sm text-sky-950 uppercase tracking-wider">
-                ⛺ Dodaj wydarzenie specjalne
+                {eventModeType === 'swieto' ? '🎉 Dodaj dzień świąteczny' : '⛺ Dodaj wydarzenie specjalne'}
               </h3>
               <button onClick={() => setIsMultiDayModalOpen(false)} className="text-slate-400 font-bold cursor-pointer">✕</button>
             </div>
@@ -8643,7 +8762,7 @@ export default function DashboardPage() {
             <form onSubmit={handleSaveMultiDayEvent} className="space-y-4 text-xs">
               <div className="space-y-1.5">
                 <label className="font-bold text-slate-700 block">Typ wydarzenia:</label>
-                <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+                <div className="grid grid-cols-3 gap-2 bg-slate-100 p-1 rounded-xl">
                   <button
                     type="button"
                     onClick={() => setEventModeType('jednodniowe')}
@@ -8666,24 +8785,36 @@ export default function DashboardPage() {
                   >
                     Kilkudniowe (Obóz)
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => { setEventModeType('swieto'); setMultiDayTitle(''); }}
+                    className={`py-2 text-center rounded-lg font-black uppercase text-[11px] transition-all cursor-pointer ${
+                      eventModeType === 'swieto'
+                        ? 'bg-white text-sky-950 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    🎉 Dzień świąteczny
+                  </button>
                 </div>
               </div>
 
               <div className="space-y-1">
-                <label className="font-bold text-slate-700 block">Nazwa wydarzenia *</label>
+                <label className="font-bold text-slate-700 block">{eventModeType === 'swieto' ? 'Nazwa dnia świątecznego *' : 'Nazwa wydarzenia *'}</label>
                 <input 
                   type="text"
                   required
-                  placeholder={eventModeType === 'jednodniowe' ? 'np. DZIEN OTWARTY / SWIETO KLUBU' : 'np. OBÓZ W WAŁCZU'}
+                  placeholder={eventModeType === 'swieto' ? 'np. Wielki Piątek' : eventModeType === 'jednodniowe' ? 'np. DZIEN OTWARTY / SWIETO KLUBU' : 'np. OBÓZ W WAŁCZU'}
+                  maxLength={eventModeType === 'swieto' ? 60 : undefined}
                   value={multiDayTitle}
                   onChange={(e) => setMultiDayTitle(e.target.value)}
                   className="w-full bg-sky-50/50 border border-sky-200 rounded-xl px-3.5 py-2.5 font-bold text-slate-800"
                 />
               </div>
 
-              {eventModeType === 'jednodniowe' ? (
+              {eventModeType !== 'kilkudniowe' ? (
                 <div className="space-y-1">
-                  <label className="font-bold text-slate-700 block">Data wydarzenia *</label>
+                  <label className="font-bold text-slate-700 block">{eventModeType === 'swieto' ? 'Data *' : 'Data wydarzenia *'}</label>
                   <input 
                     type="date"
                     required
@@ -8721,13 +8852,15 @@ export default function DashboardPage() {
               )}
 
               <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-amber-900 text-[11px] leading-relaxed">
-                ⚠️ W wybranym terminie wszystkie zajęcia z grafiku zostaną automatycznie oznaczone jako odwołane z powodu tego wydarzenia, a uczestnikom zostaną natychmiast zwrócone wejścia na karnety.
+                {eventModeType === 'swieto'
+                  ? '⚠️ Święta ustawowe, Wigilia i 31 grudnia są w grafiku automatycznie. Tu dodajesz brakujący dzień: wszystkie zajęcia tego dnia zostaną odwołane, zapisane osoby wypisane, a wejścia wrócą na karnety. Dzień możesz potem usunąć z grafiku.'
+                  : '⚠️ W wybranym terminie wszystkie zajęcia z grafiku zostaną automatycznie oznaczone jako odwołane z powodu tego wydarzenia, a uczestnikom zostaną natychmiast zwrócone wejścia na karnety.'}
               </div>
 
               <div className="pt-4 flex justify-end gap-2 border-t border-sky-100">
                 <button type="button" onClick={() => setIsMultiDayModalOpen(false)} className="bg-slate-100 text-slate-700 font-bold px-4 py-2.5 rounded-xl cursor-pointer">Anuluj</button>
                 <button type="submit" className="bg-amber-600 hover:bg-amber-700 text-white font-black px-6 py-2.5 rounded-xl cursor-pointer">
-                  {eventModeType === 'jednodniowe' ? 'Zapisz wydarzenie 1-dniowe' : 'Zapisz wydarzenie kilkudniowe'}
+                  {eventModeType === 'swieto' ? 'Zapisz dzień świąteczny' : eventModeType === 'jednodniowe' ? 'Zapisz wydarzenie 1-dniowe' : 'Zapisz wydarzenie kilkudniowe'}
                 </button>
               </div>
             </form>

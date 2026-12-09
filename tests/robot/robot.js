@@ -3060,6 +3060,154 @@ async function flowWydarzenieKlubu(browser, shotsDir) {
   }
 }
 
+// Dni świąteczne w grafiku (decyzja właściciela 08.12.2026): święta ustawowe + Wigilia + 31.12 automatycznie,
+// odwołanie wszystkich zajęć (wypis + zwrot wejścia), blokada zapisów, administrator: dodaj / usuń / przywróć.
+async function flowSwieta(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const ts = Date.now();
+
+  // 1. lista świąt (także dla niezalogowanych – grafik publiczny)
+  const lista = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: '2027-01-01', p_do: '2027-12-31' })) || [];
+  const jest = (d, n) => Array.isArray(lista) && lista.some(s => s.data === d && s.nazwa === n && s.obowiazuje);
+  const okLista = Array.isArray(lista) && lista.length === 15 && jest('2027-03-28', 'Wielkanoc') && jest('2027-03-29', 'Poniedziałek Wielkanocny')
+    && jest('2027-05-16', 'Zielone Świątki') && jest('2027-05-27', 'Boże Ciało') && jest('2027-12-24', 'Wigilia') && jest('2027-12-31', 'Sylwester')
+    && jest('2027-11-11', 'Święto Niepodległości');
+  record('gość', 'czynność', 'święta: lista na 2027 (15 dni: ustawowe z Wielkanocą i Bożym Ciałem, Wigilia, 31.12)', okLista,
+    { note: Array.isArray(lista) ? `${lista.length} dni` : JSON.stringify(lista).slice(0, 100) });
+
+  // 2. tylko administrator zmienia dni świąteczne
+  const zK1 = await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: false }, tokK);
+  const zK2 = await rest('rpc/swieto_dodaj', 'post', { p_data: '2027-11-12', p_nazwa: 'ROBOT' }, tokK);
+  const zG = await rest('rpc/swieto_dodaj', 'post', { p_data: '2027-11-12', p_nazwa: 'ROBOT' });
+  record('klubowicz', 'zabezpieczenie', 'święta: klubowicz i gość nie zmienią dni świątecznych',
+    !!zK1?.message && !!zK2?.message && !!zG?.message && !zK1?.ok && !zK2?.ok && !zG?.ok, { note: (zK1?.message || '').slice(0, 80) });
+
+  // dzień na własne święto: najbliższy dzień roboczy za ≥3 dni, który nie jest świętem
+  const iso = t => `${t.y}-${t.m}-${t.d}`;
+  let D = null;
+  const zakres = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: iso(warszawaTeraz(0)), p_do: iso(warszawaTeraz(20 * 1440)) })) || [];
+  for (let i = 3; i < 20 && !D; i++) {
+    const t = warszawaTeraz(i * 1440);
+    const dzien = new Date(`${iso(t)}T12:00:00Z`).getUTCDay();
+    if (dzien >= 1 && dzien <= 5 && !(Array.isArray(zakres) && zakres.some(s => s.data === iso(t)))) D = t;
+  }
+  if (!D) { record('admin', 'czynność', 'święta: przygotowanie', false, { note: 'brak wolnego dnia roboczego' }); return; }
+  const isoD = iso(D);
+  const nazwa = `ROBOT Święto ${ts}`;
+  const [anna] = await rest(`klienci?select=id,"karnetyKlubowicza"&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const [z] = await rest('zajecia_jednorazowe', 'post', { title: `ROBOT Święto zajęcia ${ts}`, start_time: '18:00', end_time: '19:00', trainer: 'Robot', limit_miejsc: 12, display_date: `${D.d}/${D.m}`, full_date_str: isoD }, tokA) || [];
+  if (!z || !anna) { record('admin', 'czynność', 'święta: przygotowanie', false, { note: 'brak zajęć lub Anny' }); return; }
+  const K = kluczeZajec(z.id, D);
+  const inK = `(${K.map(k => `"${k}"`).join(',')})`;
+  const karnetyAnny = anna.karnetyKlubowicza;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  // przejście do tygodnia z danym dniem i rozwinięcie tego dnia (dni inne niż dziś są zwinięte)
+  const tydzien = async (pg, data) => {
+    await pg.locator('input.opacity-0[type="date"]').first().fill(data);
+    await pg.locator(`[data-dzien="${data}"]`).first().waitFor({ timeout: 15000 }).catch(() => {});
+    await pg.waitForTimeout(1000);
+    const rozwin = pg.locator(`[data-dzien="${data}"]`).getByText(/Pokaż (minione )?zajęcia \(/);
+    if (await rozwin.count()) await rozwin.first().click().catch(() => {});
+    await pg.waitForTimeout(500);
+  };
+  try {
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: [{ id: ts, nazwa: 'ROBOT 8 wejść', typKarnetu: 'na ilość treningów', pozostaloWejsc: 3, poczatkoweWejsc: 8, waznyDo: '2099-12-31' }, ...(Array.isArray(karnetyAnny) ? karnetyAnny : [])] }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: anna.id, status: 'zapisany' }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'krzesełko', waitlist_cutoff_minutes: 30 }, tokA);
+    const przed = (await rest(`zapisy_zajec?select=id&class_key=in.${inK}`, 'get', undefined, tokA)) || [];
+
+    // 3. administrator dodaje dzień świąteczny w oknie „Wydarzenie klubu”
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.getByText('+ WYDARZENIE KLUBU').first().click();
+    await page.getByText('🎉 Dzień świąteczny').click();
+    await page.getByPlaceholder('np. Wielki Piątek').fill(nazwa);
+    await page.locator('form input[type="date"]').first().fill(isoD);
+    await page.locator('form button[type="submit"]').last().click();
+    const toast = page.getByText(/Dodano dzień świąteczny/).first();
+    await toast.waitFor({ timeout: 30000 }).catch(() => {});
+    const tToast = await toast.innerText().catch(() => '');
+    const po = (await rest(`zapisy_zajec?select=id&class_key=in.${inK}`, 'get', undefined, tokA)) || [];
+    const [s1] = ((await rest('rpc/swieta_w_zakresie', 'post', { p_od: isoD, p_do: isoD })) || []);
+    record('admin', 'czynność', 'święta: administrator dodaje dzień świąteczny – wszyscy wypisani (zapisani i rezerwowi)',
+      przed.length === 2 && po.length === 0 && s1?.nazwa === nazwa && s1?.obowiazuje && s1?.wlasne && /Wypisano 2 zapisy/.test(tToast),
+      { note: `przed ${przed.length}, po ${po.length}, „${tToast.slice(0, 100)}”` });
+
+    const [a2] = (await rest(`klienci?select="karnetyKlubowicza"&id=eq.${anna.id}`, 'get', undefined, tokA)) || [];
+    const rk = (a2?.karnetyKlubowicza || []).find(k => k.id === ts);
+    const [tA] = (await rest(`transakcje?select=opis&klient_id=eq.${anna.id}&class_key=eq.${encodeURIComponent(K[0])}&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'święta: zwrot 1 wejścia na karnet + wpis w historii (dzień świąteczny)',
+      rk?.pozostaloWejsc === 4 && /dnia świątecznego/.test(tA?.opis || ''), { note: `wejść ${rk?.pozostaloWejsc}; ${(tA?.opis || '').slice(0, 100)}` });
+
+    // 4. blokada zapisów w dniu świątecznym
+    const blK = await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'zapisany' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'święta: nikt nie zapisze się na zajęcia w dniu świątecznym',
+      /dzień świąteczny/.test(blK?.message || ''), { note: (blK?.message || JSON.stringify(blK)).slice(0, 100) });
+
+    // 5. klubowicz: plakietka z nazwą święta i karta „Odwołano zajęcia”, bez zajęć tego dnia
+    const pk = await ctxK.newPage();
+    await login(pk, 'klubowicz');
+    await pk.goto(BASE_URL + '/');
+    await waitForApp(pk);
+    await tydzien(pk, isoD);
+    // grafik doczytuje się chwilę po zmianie tygodnia – czekamy na plakietkę, potem rozwijamy dzień
+    await pk.getByTestId('plakietka-swieta').filter({ hasText: nazwa }).first().waitFor({ timeout: 30000 }).catch(() => {});
+    await tydzien(pk, isoD);
+    await pk.getByTestId('karta-swieta').filter({ hasText: nazwa }).first().waitFor({ timeout: 15000 }).catch(() => {});
+    const plakietkaK = await pk.getByTestId('plakietka-swieta').filter({ hasText: nazwa }).count();
+    const kartaK = await pk.getByTestId('karta-swieta').filter({ hasText: nazwa }).count();
+    const zajK = await pk.getByText(`ROBOT Święto zajęcia ${ts}`).count();
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_swieto.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'święta: w grafiku plakietka z nazwą święta i „Odwołano zajęcia – dzień świąteczny”, zajęć nie widać',
+      plakietkaK >= 1 && kartaK >= 1 && zajK === 0, { note: `plakietka ${plakietkaK}, karta ${kartaK}, zajęcia ${zajK}` });
+
+    // 6. administrator usuwa swoje święto przyciskiem – zajęcia wracają
+    await tydzien(page, isoD);
+    await page.getByTestId('karta-swieta').filter({ hasText: nazwa }).getByText('Usuń święto').click({ timeout: 15000 });
+    await page.getByText(/Usunięto święto/).first().waitFor({ timeout: 20000 }).catch(() => {});
+    await page.screenshot({ path: path.join(shotsDir, 'admin_swieto_usuniete.png') }).catch(() => {});
+    const poUsunieciu = ((await rest('rpc/swieta_w_zakresie', 'post', { p_od: isoD, p_do: isoD })) || []);
+    const okZapis = await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'zapisany' }, tokK);
+    record('admin', 'czynność', 'święta: „Usuń święto” – dzień znika, zapisy znowu działają',
+      Array.isArray(poUsunieciu) && poUsunieciu.length === 0 && Array.isArray(okZapis) && okZapis.length === 1,
+      { note: `${JSON.stringify(poUsunieciu).slice(0, 80)} | ${JSON.stringify(okZapis).slice(0, 80)}` });
+
+    // 7. święto ustawowe: usunięte – zajęcia odbywają się, mała informacja przy dacie; przywrócone – znowu odwołane
+    const u1 = await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: false }, tokA);
+    const [n1] = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: '2027-11-11', p_do: '2027-11-11' })) || [];
+    await tydzien(pk, '2027-11-11');
+    const dzienN = pk.locator('[data-dzien="2027-11-11"]');
+    await dzienN.getByTestId('plakietka-swieta').filter({ hasText: 'Święto Niepodległości' }).first().waitFor({ timeout: 30000 }).catch(() => {});
+    // poczekaj, aż grafik doczyta stan po usunięciu święta (karta znika)
+    for (let i = 0; i < 20 && await dzienN.getByTestId('karta-swieta').count(); i++) await pk.waitForTimeout(1000);
+    const plakietkaN = await dzienN.getByTestId('plakietka-swieta').filter({ hasText: 'Święto Niepodległości' }).count();
+    const kartaN = await dzienN.getByTestId('karta-swieta').count();
+    await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_swieto_usuniete.png') }).catch(() => {});
+    const u2 = await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: true }, tokA);
+    const [n2] = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: '2027-11-11', p_do: '2027-11-11' })) || [];
+    record('admin', 'czynność', 'święta: usunięte święto ustawowe – tylko mała informacja przy dacie; przywrócone – znowu obowiązuje',
+      u1?.ok && n1 && !n1.obowiazuje && plakietkaN >= 1 && kartaN === 0 && u2?.ok && n2?.obowiazuje,
+      { note: `po usunięciu ${n1?.obowiazuje}, plakietka ${plakietkaN}, karta ${kartaN}, po przywróceniu ${n2?.obowiazuje}` });
+    await page.close();
+    await pk.close();
+  } catch (e) {
+    record('admin', 'czynność', 'święta', false, { note: e.message.slice(0, 120) });
+  } finally {
+    await ctx.close();
+    await ctxK.close();
+    await rest('rpc/swieto_ustaw', 'post', { p_data: isoD, p_obowiazuje: false }, tokA);
+    await rest('rpc/swieto_ustaw', 'post', { p_data: '2027-11-11', p_obowiazuje: true }, tokA);
+    await rest(`zapisy_zajec?class_key=in.${inK}`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    await rest(`klienci?id=eq.${anna.id}`, 'patch', { karnetyKlubowicza: karnetyAnny }, tokA);
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -4988,7 +5136,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5018,6 +5166,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_REJESTRACJA_KARNET) await flowRejestracjaBezDlugu(b, shotsDir);
     if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
+    if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -5188,6 +5337,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowAutomatyUI(browser, shotsDir);
   await flowOdwolanieUI(browser, shotsDir);
   await flowWydarzenieKlubu(browser, shotsDir);
+  await flowSwieta(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
