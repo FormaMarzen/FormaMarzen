@@ -4160,7 +4160,8 @@ async function flowWypowiedzeniePrzedluzenie(browser, shotsDir) {
     await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa], umowa_oplacona_do: null, blokadaDo: null, powodBlokady: null }, tokA);
 
     // 1. klubowicz: „Wypowiedz umowę” → plan (prorata + nowa umowa od …, 2 raty) → zgoda → „Czy na pewno” → złożone
-    let ok1 = false, note1 = '';
+    //    (+ termin na cofnięcie: do końca miesiąca złożenia, tylko w obsłudze klubu – w oknie, pytaniu, po złożeniu i na czacie)
+    let ok1 = false, note1 = '', okT = false, noteT = '';
     const c1 = await ctx();
     try {
       const pk = await c1.newPage();
@@ -4191,6 +4192,12 @@ async function flowWypowiedzeniePrzedluzenie(browser, shotsDir) {
         && k.rata === '12 / 12' && k.bonusClaimed === true && k.przedluzenie?.raty === 2 && k.przedluzenie?.koniec_wypowiedzenia === koniec3
         && k.wypowiedzenie?.nowa_raty === 2 && k.wypowiedzenie?.koniec === koniec3
         && w?.rata_po === '2 / 2' && w?.koniec === koniec3 && msg.length === 1;
+      const okno = (await kart.locator('[data-testid="wypowiedzenie-info"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+      const termin = (await kart.locator('[data-testid="wypowiedzenie-termin-cofniecia"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+      const msgT = await czat('Zmiana decyzji? Wypowiedzenie możesz cofnąć do ' + ddmm(eom));
+      okT = dialogi.some(d => d.includes(`cofnąć tylko do ${ddmm(eom)}`) && /obsłudze klubu/.test(d))
+        && termin.includes(ddmm(eom)) && /tylko w obsłudze klubu/.test(termin) && /Zmiana decyzji/.test(okno) && msgT.length === 1;
+      noteT = `pytanie: „…${(dialogi[0] || '').slice(-90)}” | po złożeniu: „${termin.slice(0, 110)}” | czat ${msgT.length}`;
       note1 = `pytanie: „${(dialogi[0] || '').slice(0, 70)}” | plan: „${plan.slice(0, 140)}” | karnet ${k.rata}, raty nowej ${k.przedluzenie?.raty}, koniec ${k.wypowiedzenie?.koniec} | wpis ${w?.rata_po} | czat ${msg.length}`;
     } catch (e) {
       for (const pg of c1.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_przedluzenie_blad.png') }).catch(() => {});
@@ -4198,6 +4205,7 @@ async function flowWypowiedzeniePrzedluzenie(browser, shotsDir) {
     }
     await c1.close();
     record('klubowicz', 'czynność', `wypowiedzenie przy podpisanym przedłużeniu: pytanie „Czy na pewno”, koniec ${ddmm(koniec3)}, prorata + 2 raty nowej umowy (ostatnia 2 / 2)`, ok1, { note: note1 });
+    record('klubowicz', 'czynność', `wypowiedzenie: informacja „cofnąć można do ${ddmm(eom)} (koniec miesiąca złożenia) – tylko w obsłudze klubu” w pytaniu, po złożeniu i na czacie`, okT, { note: noteT });
 
     // 2. cofnięcie przed startem nowej umowy → znowu 12 rat; „ważne powody” kończące się przed startem – odmowa z podpowiedzią
     const [w1] = await wpisy();

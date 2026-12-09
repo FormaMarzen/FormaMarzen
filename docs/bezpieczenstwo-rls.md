@@ -589,3 +589,11 @@ i bonus za zawieszenie wraca), `umowa_przedluzenie_krok` (start nowej umowy jako
 wypowiedzenie pyta „Czy na pewno…”. Opisy w historii płatności przy starcie nowej umowy nadal mówią „rata 1 / 12”
 (funkcji płatności nie zmieniano). Robot: `ONLY_WYP_PRZEDLUZENIE` (4 sprawdzenia) i dotychczasowe przepływy umów bez
 zmian w wynikach. Cofnięcie: `supabase/rollback/20261226090000_umowy_wypowiedzenie_przedluzenie.sql`.
+
+**10.12.2026 – termin na cofnięcie wypowiedzenia (migracja `20261227090000_umowy_wypowiedzenie_termin_cofniecia`):**
+decyzja właściciela 09.12 – wypowiedzenie można cofnąć tylko do końca miesiąca, w którym zostało złożone, i tylko w
+obsłudze klubu. `umowa_wypowiedzenie_cofnij` po tym terminie odmawia (także administratorowi); `umowa_wypowiedz` dopisuje
+termin do wiadomości na czacie. W aplikacji termin widać w oknie wypowiedzenia, w pytaniu „Czy na pewno…”, po złożeniu,
+a u administratora przycisk „Cofnij wypowiedzenie” znika po terminie. Uprawnienia bez zmian. Sprawdzone na TEST: wpis z
+listopada – odmowa, z bieżącego miesiąca – przechodzi; robot (`ONLY_WYP_PRZEDLUZENIE`, `ONLY_WYPOWIEDZENIE`) bez błędów.
+Cofnięcie: `supabase/rollback/20261227090000_umowy_wypowiedzenie_termin_cofniecia.sql`.
