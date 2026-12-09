@@ -106,6 +106,12 @@ const getInstallmentsFromPass = (pass: any): number => {
   return 1;
 };
 
+// Staż z poprzednich umów przy przedłużeniu („Przedłuż umowę” – ciągłość: 13., 14. miesiąc…); zapisuje go baza
+const getStazPoprzedni = (pass: any): number => {
+  const n = parseInt(String(pass?.stazPoprzedni ?? '0'), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 // Obliczanie ile miesięcy umowy faktycznie rozpoczęło się w kalendarzu (blokada przyszłych rat)
 const getContractStartedMonths = (pass: any): number => {
   if (!pass) return 1;
@@ -117,6 +123,8 @@ const getContractStartedMonths = (pass: any): number => {
     const sDate = new Date(rawStart);
     if (!isNaN(sDate.getTime())) {
       const diffMs = now.getTime() - sDate.getTime();
+      // przedłużona umowa, która jeszcze się nie zaczęła (np. rata 1 / 12 opłacona z góry) – nowy miesiąc jeszcze się nie liczy
+      if (diffMs < 0 && getStazPoprzedni(pass) > 0) return 0;
       if (diffMs <= 0) return 1;
       const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
       const monthsElapsed = Math.floor(diffDays / 30) + 1;
@@ -798,7 +806,11 @@ export default function TwojBonusPage() {
       const installmentsCount = getInstallmentsFromPass(userPass);
       const startedMonths = getContractStartedMonths(userPass);
       
-      // Staż to raty opłacone, ale NIE WIĘCEJ niż miesiące faktycznie rozpoczęte
+      // Staż to raty opłacone, ale NIE WIĘCEJ niż miesiące faktycznie rozpoczęte (+ staż z poprzednich umów)
+      const stazPoprzedni = getStazPoprzedni(userPass);
+      if (stazPoprzedni > 0) {
+        return { value: stazPoprzedni + Math.max(0, Math.min(installmentsCount, startedMonths)), isReset: false, reason: '' };
+      }
       let finalMonths = Math.min(installmentsCount, startedMonths);
       if (finalMonths < 1) finalMonths = 1;
 
@@ -859,9 +871,9 @@ export default function TwojBonusPage() {
         startDate = new Date();
       }
 
-      // Próg 'thresh' odblokowuje się w dniu startu (thresh - 1) miesiąca
+      // Próg 'thresh' odblokowuje się w dniu startu (thresh - 1) miesiąca (staż z poprzednich umów już się liczy)
       const targetDate = new Date(startDate);
-      targetDate.setMonth(targetDate.getMonth() + (thresh - 1));
+      targetDate.setMonth(targetDate.getMonth() + (thresh - 1) - getStazPoprzedni(userPass));
       return formatDate(targetDate);
     }
 

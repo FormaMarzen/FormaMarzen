@@ -493,3 +493,19 @@ sprawdzenie danych z dowodem – administrator sprawdza je później (strona gł
 dowodu lub adresu w `dane_do_umowy` wyzwalacz dopisuje korektę (stare → nowe, kto) do każdej podpisanej umowy
 klubowicza; treść podpisanej umowy się nie zmienia, PDF pokazuje korekty pod umową. Usunięcie konta zostawia umowę
 (klient_id = null) jako dowód. Cofnięcie: `supabase/rollback/20261218090000_umowy_podpis.sql` (usuwa też podpisane umowy).
+
+**09.12.2026 – przedłużenie umowy 12M online (migracja `20261219090000_umowy_przedluzenie`):** bez nowych tabel;
+wybór zapisuje się jako zwykła umowa w `umowy` (typ `przedluzenie` albo `nowa`, w `szczegoly` – id karnetu i plan).
+`umowa_przedluzenie_stan(klient)` – klubowicz widzi tylko swoje karnety (podany cudzy klient jest pomijany),
+administrator – wskazanego klubowicza. `umowa_przedluz(karnet, typ, rodzaj, klient)` – klubowicz tylko swoją umowę
+i tylko w oknie (ostatni miesiąc umowy i czas bonusu za zawieszenie); za innego klubowicza tylko administrator
+(może też poza oknem, klubowicz ma wtedy 3 dni na podpis); trener – odmowa. Cena: „Przedłuż umowę” – z karnetu
+(ta sama), „Nowa umowa” – z cennika (`karnety`), cena 0 zł – odmowa. Tylko umowy 12 miesięcy po racie 12 / 12
+(np. 10 / 10 – odmowa). Klubowicz z niewłączonym bonusem za zawieszenie najpierw go aktywuje („AKTYWUJ BONUS”),
+dopiero potem przedłuża – inaczej odmowa (administrator przygotowujący za klubowicza – bez tego warunku). Plan liczy baza: dni zawieszeń od 20.09.2026 → bonus, prorata do końca miesiąca, nowa umowa
+od 1. dnia. Po podpisie (`umowa_podpisz`, tylko sam klubowicz) baza zapisuje przedłużenie w karnecie i od razu włącza
+bonus. Kolejne płatności (prorata, rata 1 / 12) – kwota i data tylko z bazy: portfel / Autopay przez
+`karnet_przedluz_rdzen` (zaniżona cena – odmowa), u administratora `umowa_oplac_krok_admin` (gotówka / przelew;
+inni – „brak uprawnień”). Rata 1 / 12 zaczyna nową umowę: nowa pula 30 dni zawieszenia, staż w „Mój bonus”
+(`stazPoprzedni`) +12 przy przedłużeniu, 0 przy nowej umowie. Cofnięcie: `supabase/rollback/20261219090000_umowy_przedluzenie.sql`
+(karnety z zapisanym przedłużeniem trzeba wtedy poprawić ręcznie).

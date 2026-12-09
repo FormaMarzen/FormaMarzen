@@ -11,6 +11,7 @@ import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import DaneDoUmowy from '@/components/DaneDoUmowy';
 import UmowyKlienta from '@/components/UmowyKlienta';
+import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
@@ -614,6 +615,7 @@ export default function KlienciPage() {
 
   const [isExtendPassModalOpen, setIsExtendPassModalOpen] = useState(false);
   // umowa 12M: zamiast „Przedłuż” – „Opłać ratę” (wpłata gotówką / przelewem, cena z karnetu klubowicza)
+  const [umowyWersja, setUmowyWersja] = useState(0);
   const [rataDoOplaty, setRataDoOplaty] = useState<{ klientId: number; imieNazwisko: string; karnet: KarnetUmowy } | null>(null);
   const otworzOplateRaty = (klient: KlientRaty, karnet: KarnetUmowy) =>
     setRataDoOplaty({ klientId: klient.id, imieNazwisko: `${klient.firstName || ''} ${klient.lastName || ''}`.trim(), karnet });
@@ -4163,10 +4165,19 @@ export default function KlienciPage() {
                 />
               </div>
 
+              {/* Przedłużenie umowy 12M za klubowicza (klubowicz ma 3 dni na podpis) – tylko gdy można */}
+              <PrzedluzenieUmowy
+                key={`przedluzenie-${profileClient.id}`}
+                supabase={supabase}
+                klientId={profileClient.id}
+                tryb="admin"
+                onZmiana={() => setUmowyWersja(v => v + 1)}
+              />
+
               {/* Umowy online (przygotowanie do podpisu, podpisane, PDF, korekty) */}
               <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm">
                 <UmowyKlienta
-                  key={`umowy-${profileClient.id}`}
+                  key={`umowy-${profileClient.id}-${umowyWersja}`}
                   supabase={supabase}
                   klientId={profileClient.id}
                   urodziny={profileClient.birthDate}

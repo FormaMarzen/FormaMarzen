@@ -65,8 +65,11 @@ export default function OplacRateUmowy({ supabase, klientId, imieNazwisko, karne
                 <span className="text-slate-900 font-black">Kwota raty:</span>
                 <span className="font-black text-emerald-700" data-testid="kwota-raty">{r.cena.toFixed(2)} PLN</span>
               </div>
+              {r.opisPrzedluzenia && (
+                <div className="text-[11px] font-bold text-violet-800" data-testid="oplac-rate-przedluzenie">{r.opisPrzedluzenia}</div>
+              )}
               <div className="text-[11px] text-slate-500">
-                {r.promocyjna
+                {r.opisPrzedluzenia ? 'Kwota z podpisanego przedłużenia umowy. ' : ''}{r.promocyjna
                   ? `Cena promocyjna z karnetu klubowicza (w cenniku ${r.cenaCennik?.toFixed(2)} PLN).`
                   : 'Cena z karnetu klubowicza.'}{' '}
                 Zmienisz ją w „Edytuj karnet”.

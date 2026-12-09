@@ -11,6 +11,8 @@ import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
 import { czyMedicover, medicoverPrzedluzenie } from '@/lib/medicover';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
 import UmowyKlienta from '@/components/UmowyKlienta';
+import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
+import { krokPrzedluzenia } from '@/lib/przedluzenieUmowy';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -226,6 +228,7 @@ const isQuantityPassCheck = (karnet: any): boolean => {
 const getContractRataInfo = (karnet: any) => {
   if (!karnet || !isContractPassCheck(karnet)) {
     return {
+      krokPrzedl: null,
       isContract: false,
       rataNum: 0,
       maxRata: 12,
@@ -267,11 +270,14 @@ const getContractRataInfo = (karnet: any) => {
         ? Number(karnet.totalSuspendedDaysUsed) 
         : 0);
 
+  // podpisane przedłużenie umowy (krok 3): kolejna płatność to prorata albo rata 1 / 12 nowej umowy
+  const krokPrzedl = krokPrzedluzenia(karnet);
   const isMaxPaid = rataNum >= maxRata && !isBonusActive;
-  const canActivateBonus = isMaxPaid && totalSuspUsed > 0 && !isBonusActive && !karnet.bonusClaimed;
-  const isFullyPaid = (isMaxPaid && !canActivateBonus) || isBonusActive;
+  const canActivateBonus = !krokPrzedl && isMaxPaid && totalSuspUsed > 0 && !isBonusActive && !karnet.bonusClaimed;
+  const isFullyPaid = !krokPrzedl && ((isMaxPaid && !canActivateBonus) || isBonusActive);
 
   return {
+    krokPrzedl,
     isContract: true,
     rataNum,
     maxRata,
@@ -1727,7 +1733,12 @@ export default function KarnetyPage() {
       if (isContract) {
         const contractInfo = getContractRataInfo(passToExtend);
 
-        if (contractInfo.canActivateBonus) {
+        if (contractInfo.krokPrzedl) {
+          // przedłużenie podpisane: prorata albo rata 1 / 12 nowej umowy (kwotę i datę sprawdza baza)
+          nextRataStr = contractInfo.krokPrzedl.rata;
+          nowaDataWygasnieciaStr = contractInfo.krokPrzedl.waznyDo;
+          basePriceNum = contractInfo.krokPrzedl.cena;
+        } else if (contractInfo.canActivateBonus) {
           isBonus13thPeriod = true;
           bonusDaysAmount = contractInfo.totalSuspUsed;
           nextRataStr = `Bonus / ${contractInfo.maxRata || 12}`;
@@ -3293,6 +3304,11 @@ export default function KarnetyPage() {
           </div>
         )}
 
+        {/* PRZEDŁUŻENIE UMOWY 12M (OSTATNI MIESIĄC UMOWY I BONUS ZA ZAWIESZENIE) – POKAZUJE SIĘ TYLKO, GDY MOŻNA */}
+        <PrzedluzenieUmowy supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny}
+          tryb="klubowicz" onZmiana={() => window.location.reload()}
+          wersjaKarnetow={rawKarnetyList.map((k: any) => `${k?.id}:${k?.rata}:${k?.waznyDo}`).join('|')} />
+
         {/* MOJE UMOWY (ZAWARTE W APLIKACJI): PODPIS, PDF, KOREKTY – POKAZUJE SIĘ TYLKO, GDY SĄ */}
         <UmowyKlienta supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny} tryb="klubowicz" />
 
@@ -3547,7 +3563,17 @@ export default function KarnetyPage() {
                       )}
 
                       {isContract ? (
-                        contractInfo.canActivateBonus ? (
+                        contractInfo.krokPrzedl ? (
+                          <button
+                            data-testid="karnet-oplac-przedluzenie"
+                            onClick={() => { resetDiscountState(); setPassToExtend(karnet); setIsExtendModalOpen(true); }}
+                            className="bg-violet-600 hover:bg-violet-700 border border-violet-700 text-white font-black text-xs px-4 py-2 rounded-xl transition-colors shadow-sm cursor-pointer flex items-center gap-1.5"
+                          >
+                            <span className="text-sm">💳</span> {contractInfo.krokPrzedl.etap === 'prorata'
+                              ? `OPŁAĆ PRORATĘ (${contractInfo.krokPrzedl.cena.toFixed(2)} PLN)`
+                              : `OPŁAĆ RATĘ 1 / 12 NOWEJ UMOWY (${contractInfo.krokPrzedl.cena.toFixed(2)} PLN)`}
+                          </button>
+                        ) : contractInfo.canActivateBonus ? (
                           <button 
                             onClick={() => { resetDiscountState(); setPassToExtend(karnet); setIsExtendModalOpen(true); }}
                             className="bg-purple-600 hover:bg-purple-700 border border-purple-700 text-white font-black text-xs px-4 py-2 rounded-xl transition-colors shadow-sm cursor-pointer flex items-center gap-1.5"
@@ -3989,9 +4015,13 @@ export default function KarnetyPage() {
           }
 
           const isBonus13Period = contractInfo.canActivateBonus;
+          const krokPrzedl = contractInfo.krokPrzedl;
 
           if (isBonus13Period) {
             basePrice = 0;
+          }
+          if (krokPrzedl) {
+            basePrice = krokPrzedl.cena;
           }
 
           const effectiveDiscount = getEffectiveDiscount(currentUser, isContract, basePrice, passToExtend.nazwa);
@@ -3999,7 +4029,7 @@ export default function KarnetyPage() {
           
           const maxRataVal = contractInfo.maxRata || 12;
           const nextRataNum = Math.min(maxRataVal, contractInfo.rataNum + 1);
-          const nextRataStr = `${nextRataNum} / ${maxRataVal}`;
+          const nextRataStr = krokPrzedl ? krokPrzedl.rata : `${nextRataNum} / ${maxRataVal}`;
 
           const currentWalletNum = Math.max(0, parseFloat((currentUser.Portfel || currentUser.portfel || currentUser.wallet || '0').replace(/[^0-9.-]/g, "")) || 0);
           const walletDeduction = (!isBonus13Period && useWalletFunds && finalPrice > 0) ? Math.min(currentWalletNum, finalPrice) : 0;
@@ -4012,6 +4042,8 @@ export default function KarnetyPage() {
                   <h3 className="font-black text-sm text-sky-950 uppercase tracking-wider">
                     {isBonus13Period 
                       ? '🎁 AKTYWACJA OKRESU BONUSOWEGO Z ZAWIESZENIA'
+                      : krokPrzedl
+                        ? (krokPrzedl.etap === 'prorata' ? '💳 OPŁAĆ PRORATĘ PRZED NOWĄ UMOWĄ' : '💳 OPŁAĆ RATĘ 1 / 12 NOWEJ UMOWY')
                       : isContract 
                         ? '💳 OPŁAĆ KOLEJNĄ RATĘ UMOWY 12M' 
                         : '🕒 Przedłuż karnet'}
@@ -4026,6 +4058,11 @@ export default function KarnetyPage() {
                         <p className="text-[11px] text-slate-600 leading-relaxed">
                           W trakcie trwania umowy wykorzystano łącznie <strong>{contractInfo.totalSuspUsed} dni zawieszenia</strong>. Okres ten zostaje doliczony jako bezpłatne przedłużenie Twojego karnetu.
                         </p>
+                      </div>
+                    ) : krokPrzedl ? (
+                      <div data-testid="oplata-przedluzenia-opis">
+                        <span><strong>{krokPrzedl.opis}</strong> – opłacone do {krokPrzedl.waznyDo.split('-').reverse().join('.')}:</span>
+                        <strong className="block text-sm mt-1">{passToExtend.przedluzenie?.nazwa || passToExtend.nazwa}</strong>
                       </div>
                     ) : isContract ? (
                       <div>
