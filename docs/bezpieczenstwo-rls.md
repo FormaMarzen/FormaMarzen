@@ -577,3 +577,15 @@ aplikacji, woła ją tylko `umowa_podglad` i `umowa_podpisz` (zmienione tylko w 
 (albo jego brak) i początek 12 miesięcy. Uprawnienia funkcji podglądu i podpisu bez zmian. Robot: przepływy umów
 (dane, podpis, przedłużenie, wypowiedzenie, zakup) bez zmian w wynikach. Cofnięcie:
 `supabase/rollback/20261225090000_umowy_wzory_v2.sql`.
+
+**10.12.2026 – wypowiedzenie umowy z podpisanym przedłużeniem (migracja `20261226090000_umowy_wypowiedzenie_przedluzenie`):**
+decyzja właściciela 09.12 – okres wypowiedzenia liczony jak zwykle (3 miesiące od 1. dnia następnego miesiąca), prorata
+to 1. miesiąc okresu, reszta to raty nowej umowy (np. złożone 09.12, prorata w styczniu, nowa umowa od 01.02 → koniec
+31.03, nowa umowa ma 2 raty: 1 / 2 i 2 / 2). Zmienione funkcje: `umowa_wypowiedzenie_plan` (nowy przypadek; „ważne
+powody” kończące się przed startem nowej umowy – odmowa z podpowiedzią), `umowa_wypowiedz` (rata obecnego karnetu bez
+zmian, w przedłużeniu pole `raty`), `umowa_wypowiedzenie_cofnij` (przed startem – znowu 12 rat; po starcie – „n / 12”
+i bonus za zawieszenie wraca), `umowa_przedluzenie_krok` (start nowej umowy jako „1 / raty”, wypowiedziana – bez bonusu),
+`umowy_raty_przypomnij` (w treści rata z bazy). Uprawnienia bez zmian. W aplikacji: przed złożeniem każde
+wypowiedzenie pyta „Czy na pewno…”. Opisy w historii płatności przy starcie nowej umowy nadal mówią „rata 1 / 12”
+(funkcji płatności nie zmieniano). Robot: `ONLY_WYP_PRZEDLUZENIE` (4 sprawdzenia) i dotychczasowe przepływy umów bez
+zmian w wynikach. Cofnięcie: `supabase/rollback/20261226090000_umowy_wypowiedzenie_przedluzenie.sql`.

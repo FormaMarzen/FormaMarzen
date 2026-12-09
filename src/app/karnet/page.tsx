@@ -3643,7 +3643,7 @@ export default function KarnetyPage() {
                           >
                             <span className="text-sm">💳</span> {contractInfo.krokPrzedl.etap === 'prorata'
                               ? `OPŁAĆ PRORATĘ (${contractInfo.krokPrzedl.cena.toFixed(2)} PLN)`
-                              : `OPŁAĆ RATĘ 1 / 12 NOWEJ UMOWY (${contractInfo.krokPrzedl.cena.toFixed(2)} PLN)`}
+                              : `OPŁAĆ RATĘ ${contractInfo.krokPrzedl.rata} NOWEJ UMOWY (${contractInfo.krokPrzedl.cena.toFixed(2)} PLN)`}
                           </button>
                         ) : contractInfo.canActivateBonus ? (
                           <button 
@@ -4119,7 +4119,7 @@ export default function KarnetyPage() {
                     {isBonus13Period 
                       ? '🎁 AKTYWACJA OKRESU BONUSOWEGO Z ZAWIESZENIA'
                       : krokPrzedl
-                        ? (krokPrzedl.etap === 'prorata' ? '💳 OPŁAĆ PRORATĘ PRZED NOWĄ UMOWĄ' : '💳 OPŁAĆ RATĘ 1 / 12 NOWEJ UMOWY')
+                        ? (krokPrzedl.etap === 'prorata' ? '💳 OPŁAĆ PRORATĘ PRZED NOWĄ UMOWĄ' : `💳 OPŁAĆ RATĘ ${krokPrzedl.rata} NOWEJ UMOWY`)
                       : isContract 
                         ? '💳 OPŁAĆ KOLEJNĄ RATĘ UMOWY 12M' 
                         : '🕒 Przedłuż karnet'}

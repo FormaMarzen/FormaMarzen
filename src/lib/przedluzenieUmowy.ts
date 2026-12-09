@@ -45,6 +45,9 @@ export type PodpisanePrzedluzenie = {
   prorata_kwota: number | string;
   prorata_oplacona: boolean;
   podpisano: string;
+  /** nowa umowa wypowiedziana przed startem – liczba rat (domyślnie 12) */
+  raty?: number | null;
+  koniec_wypowiedzenia?: string | null;
 };
 
 export type KarnetPrzedluzenia = {
@@ -104,7 +107,8 @@ export function przedluzenieKarnetu(karnet: unknown): PodpisanePrzedluzenie | nu
 
 /**
  * Następna płatność karnetu z podpisanym przedłużeniem – tak samo jak w bazie (umowa_przedluzenie_krok):
- * najpierw prorata (jeśli jest i nie jest opłacona), potem rata 1 / 12 nowej umowy.
+ * najpierw prorata (jeśli jest i nie jest opłacona), potem rata 1 / 12 nowej umowy
+ * (1 / N, gdy nowa umowa została wypowiedziana przed startem i ma N rat).
  */
 export function krokPrzedluzenia(karnet: unknown): { etap: 'prorata' | 'start'; rata: string; waznyDo: string; cena: number; opis: string } | null {
   const p = przedluzenieKarnetu(karnet);
@@ -118,9 +122,10 @@ export function krokPrzedluzenia(karnet: unknown): { etap: 'prorata' | 'start'; 
   }
   const start = String(p.start || '');
   if (!/^\d{4}-\d{2}-\d{2}/.test(start)) return null;
+  const raty = Math.trunc(liczba(p.raty)) > 0 ? Math.trunc(liczba(p.raty)) : 12;
   return {
-    etap: 'start', rata: '1 / 12', waznyDo: koniecMiesiaca(start.slice(0, 10)), cena: liczba(p.cena),
-    opis: `Rata 1 / 12 nowej umowy (od ${dataKrotko(start)})`,
+    etap: 'start', rata: `1 / ${raty}`, waznyDo: koniecMiesiaca(start.slice(0, 10)), cena: liczba(p.cena),
+    opis: `Rata 1 / ${raty} nowej umowy (od ${dataKrotko(start)})`,
   };
 }
 

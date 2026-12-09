@@ -4121,6 +4121,125 @@ async function flowWypowiedzenieUmowy(browser, shotsDir) {
   }
 }
 
+// Wypowiedzenie umowy z podpisanym przedłużeniem (migracja 20261226090000): okres liczony jak zwykle (3 miesiące od
+// 1. dnia następnego miesiąca), prorata to 1. miesiąc okresu, reszta to raty nowej umowy (tu: 2 raty, „1 / 2” po starcie);
+// przed złożeniem pytanie „Czy na pewno”; cofnięcie przed startem i po starcie nowej umowy.
+async function flowWypowiedzeniePrzedluzenie(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza","hasLostContinuity",has_lost_continuity,"cyklCiaglosci","Wygasa","Cena",umowa_oplacona_do,"blokadaDo","powodBlokady"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const ID = 1790000000811;
+  const karnet = async () => ((await stan()).karnetyKlubowicza || []).find(x => String(x.id) === String(ID)) || null;
+  const blad = r => (r && r.message) || '';
+  const start = new Date().toISOString();
+  const wypowiedz = (tok, tryb, extra = {}) => rest('rpc/umowa_wypowiedz', 'post',
+    { p_karnet_id: String(ID), p_tryb: tryb, p_potwierdzam: true, p_powod: null, p_klient_id: null, p_urzadzenie: 'robot', ...extra }, tok);
+  const cofnij = id => rest('rpc/umowa_wypowiedzenie_cofnij', 'post', { p_id: id }, tokA);
+  const wpisy = async () => await rest(`umowy_wypowiedzenia?select=id,tryb,koniec,rata_przed,rata_po,anulowano_at&klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}&order=id.asc`, 'get', undefined, tokA) || [];
+  const czat = async (fraza) => await rest(`czat_wiadomosci?select=id,tresc&odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${encodeURIComponent(start)}&tresc=ilike.*${encodeURIComponent(fraza)}*`, 'get', undefined, tokA) || [];
+
+  const iso = d => d.toISOString().slice(0, 10);
+  const [rr, mm] = dzisWarszawa().split('-').map(Number);
+  const eom = iso(new Date(Date.UTC(rr, mm, 0)));
+  const prorataOd = iso(new Date(Date.UTC(rr, mm, 1))), prorataDo = iso(new Date(Date.UTC(rr, mm + 1, 0)));
+  const nowaOd = iso(new Date(Date.UTC(rr, mm + 1, 1))), nowaKoniec = iso(new Date(Date.UTC(rr + 1, mm + 1, 0)));
+  const koniec3 = iso(new Date(Date.UTC(rr, mm + 3, 0)));
+  const koniecStartu = iso(new Date(Date.UTC(rr, mm + 2, 0)));
+  const ddmm = s => s.split('-').reverse().join('.');
+  const przedl = { typ: 'przedluzenie', cena: 275, nazwa: 'OPEN - umowa 12 miesięcy', start: nowaOd, koniec: nowaKoniec, rodzaj: 'open',
+    ciaglosc: true, umowa_id: null, bonus_dni: 0, podpisano: dzisWarszawa(), prorata_od: prorataOd, prorata_do: prorataDo,
+    prorata_kwota: 100, prorata_oplacona: false };
+  const umowa = { id: ID, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: eom, pozostaloWejsc: null, bonusClaimed: false, contractSuspensionDaysLeft: 30, totalSuspendedDaysUsed: 0,
+    stazPoprzedni: 0, przedluzenie: przedl };
+  const ctx = () => browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa], umowa_oplacona_do: null, blokadaDo: null, powodBlokady: null }, tokA);
+
+    // 1. klubowicz: „Wypowiedz umowę” → plan (prorata + nowa umowa od …, 2 raty) → zgoda → „Czy na pewno” → złożone
+    let ok1 = false, note1 = '';
+    const c1 = await ctx();
+    try {
+      const pk = await c1.newPage();
+      const dialogi = [];
+      pk.on('dialog', d => { dialogi.push(d.message()); d.accept().catch(() => {}); });
+      await login(pk, 'klubowicz');
+      await pk.goto(BASE_URL + '/karnet');
+      const sek = pk.locator('[data-testid="wypowiedzenie-umowy"]');
+      await sek.waitFor({ timeout: 40000 });
+      const kart = sek.locator(`[data-testid="wypowiedzenie-karnet"][data-karnet="${ID}"]`);
+      await kart.locator('[data-testid="wypowiedzenie-otworz"]').click({ timeout: 15000 });
+      const plan = (await kart.locator('[data-testid="wypowiedzenie-plan"]').innerText({ timeout: 15000 })).replace(/\s+/g, ' ');
+      await kart.locator('[data-testid="wypowiedzenie-okno"]').scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_przedluzenie_plan.png') }).catch(() => {});
+      await kart.locator('[data-testid="wypowiedzenie-zgoda"]').check();
+      await kart.locator('[data-testid="wypowiedzenie-zloz"]').click();
+      await sek.locator('[data-testid="wypowiedzenie-ok"]').waitFor({ timeout: 20000 }).catch(() => {});
+      const info = pk.locator(`[data-testid="wypowiedzenie-karnet"][data-karnet="${ID}"] [data-testid="wypowiedzenie-info"]`);
+      const infoTekst = (await info.innerText({ timeout: 40000 })).replace(/\s+/g, ' ');
+      await info.scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_przedluzenie_zlozone.png') }).catch(() => {});
+      const k = await karnet() || {};
+      const [w] = await wpisy();
+      const msg = await czat('Najpierw prorata');
+      ok1 = dialogi.some(d => /Czy na pewno/.test(d) && d.includes(ddmm(koniec3)))
+        && plan.includes(ddmm(koniec3)) && plan.includes(ddmm(nowaOd)) && /Prorata do zapłaty/.test(plan) && /2 ×/.test(plan) && /2 \/ 2/.test(plan)
+        && infoTekst.includes(ddmm(koniec3)) && /2 raty/.test(infoTekst)
+        && k.rata === '12 / 12' && k.bonusClaimed === true && k.przedluzenie?.raty === 2 && k.przedluzenie?.koniec_wypowiedzenia === koniec3
+        && k.wypowiedzenie?.nowa_raty === 2 && k.wypowiedzenie?.koniec === koniec3
+        && w?.rata_po === '2 / 2' && w?.koniec === koniec3 && msg.length === 1;
+      note1 = `pytanie: „${(dialogi[0] || '').slice(0, 70)}” | plan: „${plan.slice(0, 140)}” | karnet ${k.rata}, raty nowej ${k.przedluzenie?.raty}, koniec ${k.wypowiedzenie?.koniec} | wpis ${w?.rata_po} | czat ${msg.length}`;
+    } catch (e) {
+      for (const pg of c1.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_wypowiedzenie_przedluzenie_blad.png') }).catch(() => {});
+      note1 += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
+    }
+    await c1.close();
+    record('klubowicz', 'czynność', `wypowiedzenie przy podpisanym przedłużeniu: pytanie „Czy na pewno”, koniec ${ddmm(koniec3)}, prorata + 2 raty nowej umowy (ostatnia 2 / 2)`, ok1, { note: note1 });
+
+    // 2. cofnięcie przed startem nowej umowy → znowu 12 rat; „ważne powody” kończące się przed startem – odmowa z podpowiedzią
+    const [w1] = await wpisy();
+    const rC1 = w1?.id ? await cofnij(w1.id) : null;
+    const kC = await karnet() || {};
+    const rWaz = await wypowiedz(tokA, 'wazne_powody', { p_klient_id: kid, p_powod: 'Robot – przeprowadzka' });
+    record('admin', 'czynność', 'wypowiedzenie przy przedłużeniu: cofnięcie przed startem przywraca 12 rat; „ważne powody” przed startem nowej umowy – odmowa',
+      rC1?.ok === true && !kC.wypowiedzenie && kC.przedluzenie && kC.przedluzenie.raty === undefined && kC.bonusClaimed === false && kC.rata === '12 / 12'
+        && /natychmiast/.test(blad(rWaz)),
+      { note: `cofnij ${rC1?.ok} ${blad(rC1).slice(0, 40)} | karnet ${kC.rata}, raty ${kC.przedluzenie?.raty}, bonusClaimed ${kC.bonusClaimed} | ważne powody: ${blad(rWaz).slice(0, 70)}` });
+
+    // 3. prorata opłacona → złożone ponownie → „Opłać ratę” u admina startuje nową umowę jako 1 / 2 (bez bonusu za zawieszenie)
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [{ ...kC, przedluzenie: { ...kC.przedluzenie, prorata_oplacona: true }, rata: 'Prorata', waznyDo: prorataDo }] }, tokA);
+    const rW2 = await wypowiedz(tokK, 'zwykle');
+    const msg2 = (await czat('Nowa umowa od')).filter(m => (m.tresc || '').includes('. Nowa umowa od'));
+    const rOpl = await rest('rpc/umowa_oplac_krok_admin', 'post', { p_klient_id: kid, p_karnet_id: String(ID), p_metoda: 'gotowka' }, tokA);
+    const kS = await karnet() || {};
+    record('admin', 'czynność', 'wypowiedzenie przy przedłużeniu: po proracie start nowej umowy jako rata 1 / 2, wypowiedzenie zostaje, bonus za zawieszenie nie przysługuje',
+      rW2?.ok === true && rW2?.raty_do_zaplaty === 2 && Number(rW2?.prorata_do_zaplaty) === 0 && msg2.length === 1
+        && rOpl?.ok === true && rOpl?.etap === 'start' && kS.rata === '1 / 2' && kS.waznyDo === koniecStartu && !kS.przedluzenie
+        && kS.wypowiedzenie?.koniec === koniec3 && kS.bonusClaimed === true && /Rata 1 \/ 2/.test(kS.statusTekst || ''),
+      { note: `złożone ${rW2?.ok} ${blad(rW2).slice(0, 40)}, raty ${rW2?.raty_do_zaplaty}, czat ${msg2.length} | opłata ${rOpl?.ok} ${rOpl?.etap} ${rOpl?.powod || ''} | karnet ${kS.rata} do ${kS.waznyDo}, przedł. ${!!kS.przedluzenie}, wyp. ${kS.wypowiedzenie?.koniec}, bonusClaimed ${kS.bonusClaimed}, „${kS.statusTekst}”` });
+
+    // 4. cofnięcie po starcie nowej umowy → 1 / 12, bonus za zawieszenie wraca
+    const rC2 = rW2?.id ? await cofnij(rW2.id) : null;
+    const kP = await karnet() || {};
+    record('admin', 'czynność', 'wypowiedzenie przy przedłużeniu: cofnięcie po starcie nowej umowy – rata 1 / 12, bonus za zawieszenie wraca',
+      rC2?.ok === true && kP.rata === '1 / 12' && kP.bonusClaimed === false && !kP.wypowiedzenie,
+      { note: `cofnij ${rC2?.ok} ${blad(rC2).slice(0, 40)} | karnet ${kP.rata}, bonusClaimed ${kP.bonusClaimed}, wyp. ${!!kP.wypowiedzenie}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'wypowiedzenie przy podpisanym przedłużeniu', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    const od = encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString());
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=in.(umowa_wypowiedzenie,oplata_raty_12m)&created_at=gte.${od}`, 'delete', undefined, tokA);
+    await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${od}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+    }
+  }
+}
+
 // „Mój bonus” w trakcie proraty przed przedłużoną umową (09.12.2026): prorata nie dolicza miesiąca do stażu,
 // ale nie przerywa ciągłości – staż jak po pełnej umowie (12); rata „Prorata” nie może dawać 1 miesiąca.
 async function flowBonusProrata(browser, shotsDir) {
@@ -6272,7 +6391,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6309,6 +6428,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
     if (process.env.ONLY_BONUS_PRORATA) await flowBonusProrata(b, shotsDir);
+    if (process.env.ONLY_WYP_PRZEDLUZENIE) await flowWypowiedzeniePrzedluzenie(b, shotsDir);
     if (process.env.ONLY_ZAKUP_UMOWY) await flowZakupUmowy(b, shotsDir);
     if (process.env.ONLY_KONIEC_KARNETU) await flowKoniecKarnetu();
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
@@ -6488,6 +6608,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowWypowiedzenieUmowy(browser, shotsDir);
   await flowBonusProrata(browser, shotsDir);
+  await flowWypowiedzeniePrzedluzenie(browser, shotsDir);
   await flowZakupUmowy(browser, shotsDir);
   await flowKoniecKarnetu();
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
