@@ -569,3 +569,11 @@ teraz)` – tylko serwer (co godzinę, minuta 29; działa tylko 1. i 3. dnia mie
 proratą przy przedłużeniu); pomija umowy w całości opłacone i w bonusie; każde przypomnienie raz w miesiącu. Czat wpisuje
 baza, push wysyła `/api/karnety-koniec` (typ `RATA_UMOWY`). Robot sprawdza odmowy dla gościa, klubowicza, trenera
 i administratora. Cofnięcie: `supabase/rollback/20261224090000_umowy_raty_przypomnienia.sql`.
+
+**10.12.2026 – wzory umów, wersja 2 (migracja `20261225090000_umowy_wzory_v2`):** nowe wzory OPEN i Ogólnorozwojowe
+(tekst od właściciela); wersje 1 nieaktywne, umowy czekające na podpis przechodzą na wersję 2, podpisane zostają bez
+zmian (własna treść i skrót). Nowa funkcja `umowa_wypelnij_umowa(tresc, dane, umowa, kiedy)` – bez praw dla ról
+aplikacji, woła ją tylko `umowa_podglad` i `umowa_podpisz` (zmienione tylko w tym jednym wywołaniu): zdanie o proracie
+(albo jego brak) i początek 12 miesięcy. Uprawnienia funkcji podglądu i podpisu bez zmian. Robot: przepływy umów
+(dane, podpis, przedłużenie, wypowiedzenie, zakup) bez zmian w wynikach. Cofnięcie:
+`supabase/rollback/20261225090000_umowy_wzory_v2.sql`.
