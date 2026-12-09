@@ -4267,6 +4267,34 @@ async function flowZakupUmowy(browser, shotsDir) {
   }
 }
 
+// Powiadomienia o końcu karnetu (10.12): wysyła tylko serwer (co godzinę 9:00–21:59), dziennik czyta administrator,
+// push tylko z kluczem harmonogramu. Treści i warunki sprawdzone w bazie TEST (próby cofnięte).
+async function flowKoniecKarnetu() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const zablokowane = r => !Array.isArray(r) && r && typeof r === 'object' && !('wykonano' in r) && (r.code === '42501' || /permission denied/i.test(r.message || ''));
+  const wyniki = [];
+  for (const [rola, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['trener', tokT], ['administrator', tokA]]) {
+    const r = await rest('rpc/karnety_powiadomienia_wyslij', 'post', { p_wykonaj: false }, tok);
+    wyniki.push(`${rola}: ${zablokowane(r) ? 'odmowa' : JSON.stringify(r).slice(0, 40)}`);
+  }
+  record('klubowicz', 'zabezpieczenie', 'koniec karnetu: wysyłkę powiadomień uruchamia tylko serwer (gość, klubowicz, trener i administrator z aplikacji – odmowa)',
+    wyniki.every(w => /odmowa$/.test(w)), { note: wyniki.join(' | ') });
+
+  const dzK = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokK);
+  const dzT = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokT);
+  const dzA = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokA);
+  const wpis = await rest('karnety_powiadomienia', 'post', { klient_id: 1, rodzaj: 'koniec', klucz: 'robot', tresc: 'robot' }, tokA);
+  const pusty = r => Array.isArray(r) && r.length === 0;
+  record('trener', 'zabezpieczenie', 'koniec karnetu: dziennik powiadomień czyta tylko administrator, nikt nie dopisze wpisu z aplikacji',
+    pusty(dzK) && pusty(dzT) && Array.isArray(dzA) && !(Array.isArray(wpis) && wpis.length),
+    { note: `klubowicz ${Array.isArray(dzK) ? dzK.length : 'odmowa'}, trener ${Array.isArray(dzT) ? dzT.length : 'odmowa'}, admin ${Array.isArray(dzA) ? 'czyta' : JSON.stringify(dzA).slice(0, 40)}, zapis: ${Array.isArray(wpis) && wpis.length ? 'PRZYJĘTY' : 'odmowa'}` });
+
+  const bezKlucza = await (await lokalnie()).post(`${BASE_URL}/api/karnety-koniec`, { data: { wpisy: [1] } });
+  const zlyKlucz = await (await lokalnie()).post(`${BASE_URL}/api/karnety-koniec`, { headers: { 'x-automaty-token': 'zly-klucz' }, data: { wpisy: [1] } });
+  record('gość', 'zabezpieczenie', 'koniec karnetu: powiadomienie push tylko z kluczem harmonogramu', bezKlucza.status() === 401 && zlyKlucz.status() === 401,
+    { note: `${bezKlucza.status()} / ${zlyKlucz.status()}` });
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -6195,7 +6223,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6232,6 +6260,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
     if (process.env.ONLY_ZAKUP_UMOWY) await flowZakupUmowy(b, shotsDir);
+    if (process.env.ONLY_KONIEC_KARNETU) await flowKoniecKarnetu();
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6409,6 +6438,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowWypowiedzenieUmowy(browser, shotsDir);
   await flowZakupUmowy(browser, shotsDir);
+  await flowKoniecKarnetu();
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
