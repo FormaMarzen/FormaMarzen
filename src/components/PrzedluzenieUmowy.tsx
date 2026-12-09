@@ -13,7 +13,9 @@ import { NAZWA_RODZAJU, cenaPL, dataICzasPL, komunikatBledu, type RodzajUmowy, t
 import {
   dataKrotko,
   krokPrzedluzenia,
+  pierwszaPlatnoscCzeka,
   przygotujPrzedluzenie,
+  terminPierwszejPlatnosci,
   wczytajStanPrzedluzenia,
   type KarnetPrzedluzenia,
   type StanPrzedluzenia,
@@ -73,12 +75,26 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
   const [wersja, setWersja] = useState(0);
   const [podpisano, setPodpisano] = useState(false);
   const [najpierwBonus, setNajpierwBonus] = useState(false);
+  // czas podpisu umów przedłużenia (id umowy → podpisano_at) – termin pierwszej płatności to 3 dni od podpisu
+  const [podpisanoAt, setPodpisanoAt] = useState<Record<string, string>>({});
 
   useEffect(() => {
     let anulowano = false;
     if (!id) return;
     wczytajStanPrzedluzenia(supabase, admin ? id : null)
-      .then(s => { if (!anulowano) setStan(s); })
+      .then(async s => {
+        if (anulowano) return;
+        setStan(s);
+        const ids = s.karnety.map(k => k.przedluzenie?.umowa_id).filter((x): x is number => !!x);
+        if (!ids.length) return;
+        const { data } = await supabase.from('umowy').select('id, podpisano_at').in('id', ids);
+        if (anulowano) return;
+        const mapa: Record<string, string> = {};
+        for (const u of (data || []) as { id: number; podpisano_at: string | null }[]) {
+          if (u.podpisano_at) mapa[String(u.id)] = u.podpisano_at;
+        }
+        setPodpisanoAt(mapa);
+      })
       .catch(e => { if (!anulowano) setBlad(komunikatBledu(e, 'Nie udało się wczytać przedłużenia umowy.')); });
     return () => { anulowano = true; };
   }, [supabase, id, admin, wersja, wersjaKarnetow]);
@@ -145,6 +161,14 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
                   <div className="text-emerald-900" data-testid="przedluzenie-do-zaplaty">
                     Do zapłaty: <strong>{krok.opis} – {cenaPL(krok.cena)}</strong>.{' '}
                     {admin ? 'Wpłatę przyjmiesz przyciskiem „Opłać ratę” przy karnecie.' : 'Zapłacisz przyciskiem przy karnecie (portfel albo online).'}
+                  </div>
+                )}
+                {krok && pierwszaPlatnoscCzeka(k.przedluzenie) && (
+                  <div className="text-rose-800 font-bold" data-testid="przedluzenie-termin-zaplaty">
+                    ⏳ {terminPierwszejPlatnosci(podpisanoAt[String(k.przedluzenie.umowa_id)])
+                      ? `Zapłać do ${dataICzasPL(terminPierwszejPlatnosci(podpisanoAt[String(k.przedluzenie.umowa_id)]))}`
+                      : 'Zapłać w ciągu 3 dni od podpisania'}
+                    {' '}– bez tej płatności {k.przedluzenie.typ === 'nowa' ? 'nowa umowa wygaśnie' : 'przedłużenie wygaśnie'}.
                   </div>
                 )}
               </div>

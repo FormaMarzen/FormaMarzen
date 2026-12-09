@@ -23,6 +23,7 @@ import {
 } from '@/lib/umowy';
 import { pdfUmowy, zapiszPlik } from '@/lib/umowaPdf';
 import { umowaZZakupu, zaplacDo } from '@/lib/zakupUmowy';
+import { pierwszaPlatnoscUmowy, terminPierwszejPlatnosci, umowaPrzedluzenia } from '@/lib/przedluzenieUmowy';
 import { powiadomAdministratorow } from '@/lib/powiadomAdministratorow';
 
 type Props = {
@@ -154,6 +155,19 @@ export default function UmowaPodpis({ supabase, umowa, urodziny, onZamknij, onPo
                     Krok 2 z 2: zapłać za pierwszy miesiąc{zaplacDo(u) ? ` do ${dataICzasPL(zaplacDo(u))}` : ''}. Karnet pojawi się po zapłacie.
                   </p>
                   <button type="button" data-testid="umowa-podpis-do-zaplaty" onClick={onZamknij}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
+                    Przejdź do zapłaty
+                  </button>
+                </div>
+              )}
+              {umowa.status !== 'podpisana' && umowaPrzedluzenia(u) && (
+                <div data-testid="umowa-podpis-przedluzenie-zaplata" className="border-t border-emerald-200 pt-2 space-y-2">
+                  <p className="text-xs font-bold text-emerald-950">
+                    Teraz zapłać pierwszą płatność ({pierwszaPlatnoscUmowy(u).opis} – {cenaPL(pierwszaPlatnoscUmowy(u).cena)})
+                    {terminPierwszejPlatnosci(u.podpisano_at) ? ` do ${dataICzasPL(terminPierwszejPlatnosci(u.podpisano_at))}` : ' w ciągu 3 dni'}.
+                    Bez tej płatności przedłużenie wygaśnie. Przycisk zapłaty jest przy karnecie w zakładce Karnet.
+                  </p>
+                  <button type="button" data-testid="umowa-podpis-przedluzenie-do-zaplaty" onClick={onZamknij}
                     className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
                     Przejdź do zapłaty
                   </button>

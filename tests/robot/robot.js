@@ -3832,26 +3832,36 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
       await okno.locator('[data-testid="umowa-zgoda-dane"]').check();
       await okno.locator('[data-testid="umowa-podpisz"]').click();
       await okno.locator('[data-testid="umowa-podpis-gotowe"]').waitFor({ timeout: 20000 });
+      // 3 dni na pierwszą płatność (migracja 20261228090000): informacja w oknie po podpisie
+      const zaplataOkno = await okno.locator('[data-testid="umowa-podpis-przedluzenie-zaplata"]').innerText({ timeout: 10000 }).catch(() => '');
       await okno.locator('[data-testid="umowa-podpis-zamknij"]').click();
       await pk.waitForLoadState('load').catch(() => {});
       const podp = pk.locator('[data-testid="przedluzenie-podpisane"]');
       await podp.waitFor({ timeout: 40000 });
       const doZaplaty = await pk.locator('[data-testid="przedluzenie-do-zaplaty"]').innerText({ timeout: 10000 });
+      await pk.locator('[data-testid="przedluzenie-termin-zaplaty"]', { hasText: 'Zapłać do' }).waitFor({ timeout: 15000 }).catch(() => {});
+      const terminTekst = await pk.locator('[data-testid="przedluzenie-termin-zaplaty"]').innerText({ timeout: 5000 }).catch(() => '');
       const przycisk = await pk.locator('[data-testid="karnet-oplac-przedluzenie"]').first().innerText({ timeout: 20000 });
       await podp.scrollIntoViewIfNeeded().catch(() => {});
       await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_podpisane.png') }).catch(() => {});
       const po = await stan();
       const k = (po.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
       if (k.przedluzenie) poPodpisie = k;
-      const [u] = await rest(`umowy?select=id,status,typ,cena_miesieczna,data_od&klient_id=eq.${kid}&typ=eq.przedluzenie&status=eq.podpisana&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
+      const [u] = await rest(`umowy?select=id,status,typ,cena_miesieczna,data_od,podpisano_at&klient_id=eq.${kid}&typ=eq.przedluzenie&status=eq.podpisana&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
+      const terminData = u && u.podpisano_at ? new Date(Date.parse(u.podpisano_at) + 3 * 86400000)
+        .toLocaleDateString('pl-PL', { timeZone: 'Europe/Warsaw', day: '2-digit', month: '2-digit', year: 'numeric' }) : '?';
+      const okTermin = zaplataOkno.includes('prorata') && zaplataOkno.includes(String(prorataKwota.toFixed(2)).replace('.', ','))
+        && zaplataOkno.includes(terminData) && /wygaśnie/.test(zaplataOkno)
+        && terminTekst.includes('Zapłać do') && terminTekst.includes(terminData) && /przedłużenie wygaśnie/.test(terminTekst);
       const [tb] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.bonus_zawieszenia_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
       okK = tabela.includes(ddmm(startNowej)) && /Bonus za zawieszenie \(12 dni\)/.test(tabela) && /najpierw aktywuj/.test(tabela) && ma10 === 0
         && /Najpierw aktywuj bonus/i.test(tekstKom) && bezPodpisu && tabelaPo.includes(ddmm(pokryte)) && tabelaPo.includes(ddmm(startNowej))
         && tabelaPo.includes(String(prorataKwota).replace('.', ',')) && tresc.includes('275,00 PLN')
         && !!u && u.data_od === startNowej && k.rata === 'Bonus / 12' && k.waznyDo === pokryte && k.bonusClaimed === true
         && k.przedluzenie?.umowa_id === u.id && Number(k.przedluzenie?.prorata_kwota) === prorataKwota && !!tb && Number(tb.kwota) === 0
-        && /Prorata/i.test(doZaplaty) && /OPŁAĆ PRORATĘ/.test(przycisk) && przycisk.includes(prorataKwota.toFixed(2));
-      noteK = `umowa ${u && u.id} od ${u && u.data_od}, karnet ${k.rata} do ${k.waznyDo}, przycisk „${przycisk}”, 10/10 na liście: ${ma10}`;
+        && /Prorata/i.test(doZaplaty) && /OPŁAĆ PRORATĘ/.test(przycisk) && przycisk.includes(prorataKwota.toFixed(2)) && okTermin;
+      noteK = `umowa ${u && u.id} od ${u && u.data_od}, karnet ${k.rata} do ${k.waznyDo}, przycisk „${przycisk}”, 10/10 na liście: ${ma10}, `
+        + `termin zapłaty ${terminData}: ${okTermin ? 'OK' : `BRAK („${zaplataOkno}” / „${terminTekst}”)`}`;
     } catch (e) {
       for (const pg of cK.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_blad.png') }).catch(() => {});
       noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
@@ -3907,6 +3917,14 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
     record('klubowicz', 'zabezpieczenie', 'zakończenie umowy bez przedłużenia: usuwanie karnetów uruchamia tylko serwer (klubowicz, trener i admin z aplikacji – odmowa)',
       !!blad(kuK) && !!blad(kuA) && !!blad(kuT) && !kuK?.lista && !kuA?.lista && !kuT?.lista,
       { note: `klubowicz: ${blad(kuK).slice(0, 50) || 'BRAK ODMOWY'} | trener: ${blad(kuT).slice(0, 30) || 'BRAK ODMOWY'} | admin: ${blad(kuA).slice(0, 30) || 'BRAK ODMOWY'}` });
+
+    // wygaszanie nieopłaconych przedłużeń (3 dni na pierwszą płatność) uruchamia tylko harmonogram serwera
+    const pwK = await rest('rpc/umowy_przedluzenie_wygas', 'post', { p_wykonaj: false }, tokK);
+    const pwA = await rest('rpc/umowy_przedluzenie_wygas', 'post', { p_wykonaj: false }, tokA);
+    const pwT = await rest('rpc/umowy_przedluzenie_wygas', 'post', { p_wykonaj: false }, tokT);
+    record('klubowicz', 'zabezpieczenie', 'przedłużenie bez zapłaty w 3 dni: wygaszanie uruchamia tylko serwer (klubowicz, trener i admin z aplikacji – odmowa)',
+      !!blad(pwK) && !!blad(pwA) && !!blad(pwT) && !pwK?.lista && !pwA?.lista && !pwT?.lista,
+      { note: `klubowicz: ${blad(pwK).slice(0, 50) || 'BRAK ODMOWY'} | trener: ${blad(pwT).slice(0, 30) || 'BRAK ODMOWY'} | admin: ${blad(pwA).slice(0, 30) || 'BRAK ODMOWY'}` });
 
     // 8. administrator: „Opłać ratę” przy umowie z podpisanym przedłużeniem – prorata gotówką (kwota z bazy)
     let okG = false, noteG = '';
