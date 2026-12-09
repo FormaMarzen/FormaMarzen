@@ -468,3 +468,13 @@ czyta `swieta_w_zakresie(od, do)` (gość i zalogowani). Administrator: `swieto_
 przywróć) i `swieto_dodaj(data, nazwa)`. Przywrócenie i dodanie od razu wypisują zapisanych i rezerwowych
 (`dzien_swiateczny_odwolaj_zajecia`: zwrot wejścia, wpis w `transakcje`, `booking_logs` HOLIDAY_CLASSES_CANCELLED),
 a aplikacja wysyła im powiadomienia. Cofnięcie: `supabase/rollback/20261216090000_swieta_w_grafiku.sql`.
+
+**09.12.2026 – dane do umowy (migracja `20261217090000_dane_do_umowy`):** tabela `dane_do_umowy` (PESEL, numer dowodu
+osobistego, adres; jeden wiersz na klubowicza). Odczyt: sam klubowicz (`moje_id_klienta()`) i administrator – trener
+i gość nie. Bez bezpośredniego zapisu do tabeli; zapis tylko przez `dane_do_umowy_zapisz(klient_id, pesel, nr_dowodu, adres)`
+(klubowicz – swoje, administrator – każdego), która sprawdza: cyfrę kontrolną i datę w PESEL-u, zgodność PESEL-u z datą
+urodzenia w profilu (`klienci."Urodziny"`, gdy wpisana), cyfrę kontrolną numeru dowodu (3 litery + 6 cyfr), adres
+(5–200 znaków) i to, że ten sam PESEL nie jest przypisany do innego konta. Administrator potwierdza dane z dowodem
+w klubie (`dane_do_umowy_potwierdz` – zapisuje kto i kiedy); każda zmiana PESEL-u, dowodu lub adresu kasuje
+potwierdzenie. `dane_do_umowy_usun` – tylko administrator (np. na prośbę klubowicza). Usunięcie konta klubowicza
+usuwa jego dane do umowy. Cofnięcie: `supabase/rollback/20261217090000_dane_do_umowy.sql`.

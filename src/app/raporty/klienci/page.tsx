@@ -9,6 +9,7 @@ import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } fr
 import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } from '@/lib/dostepyDodatkowe';
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
+import DaneDoUmowy from '@/components/DaneDoUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
@@ -4149,6 +4150,17 @@ export default function KlienciPage() {
                 edycja={true}
                 onZapisz={zapiszDostepyDodatkowe}
               />
+
+              {/* Dane do umowy (PESEL, dowód, adres) – tylko administrator i sam klubowicz */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+                <DaneDoUmowy
+                  key={`dane-umowy-${profileClient.id}`}
+                  supabase={supabase}
+                  klientId={profileClient.id}
+                  urodziny={profileClient.birthDate}
+                  tryb="admin"
+                />
+              </div>
 
               {/* Sekcja Portfel */}
               <div className="space-y-3">
