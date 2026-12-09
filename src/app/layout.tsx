@@ -11,6 +11,7 @@ import { isAdminEmail, exactEmailPattern } from "@/lib/admin";
 import { ZAKLADKA_WYNIKI, ZAKLADKA_WYZWANIA } from "@/lib/funkcjeKlubu";
 import ClubChat from "../components/ClubChat";
 import StraznikWersji from "../components/StraznikWersji";
+import DaneDoUmowy from "../components/DaneDoUmowy";
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -291,6 +292,8 @@ export default function RootLayout({
   const [profileEmail, setProfileEmail] = useState('');
   const [profilePhone, setProfilePhone] = useState('-');
   const [profileBirth, setProfileBirth] = useState('');
+  // „Dane do umowy” w profilu: tylko klubowicz z karnetem na umowę (albo z już wpisanymi danymi)
+  const [profileMaUmowe, setProfileMaUmowe] = useState(false);
   const [profileGender, setProfileGender] = useState('');
   const [profileHeight, setProfileHeight] = useState('');
   const [profileAvatar, setProfileAvatar] = useState<string | null>(null);
@@ -804,6 +807,19 @@ export default function RootLayout({
           const k = klientData as any;
           setCurrentClientId(k.id);
           if (k.Urodziny) setProfileBirth(k.Urodziny);
+          {
+            let karnetyProfilu: any[] = [];
+            try {
+              const surowe = k.karnetyKlubowicza ?? k.karnetyklubowicza;
+              karnetyProfilu = typeof surowe === 'string' ? JSON.parse(surowe) : (surowe || []);
+            } catch (e) { karnetyProfilu = []; }
+            const maUmowe = Array.isArray(karnetyProfilu) && karnetyProfilu.some((kk: any) => kk?.isContract12M === true || String(kk?.nazwa || '').toLowerCase().includes('umowa'));
+            if (maUmowe) setProfileMaUmowe(true);
+            else {
+              supabase.from('dane_do_umowy').select('klient_id').eq('klient_id', k.id).maybeSingle()
+                .then(({ data }) => { if (data) setProfileMaUmowe(true); });
+            }
+          }
           if (k.gender) setProfileGender(k.gender);
           if (k.wzrost !== undefined && k.wzrost !== null) setProfileHeight(k.wzrost.toString());
           if (k['Numer tel.'] && k['Numer tel.'] !== '-') setProfilePhone(k['Numer tel.']);
@@ -1969,6 +1985,12 @@ export default function RootLayout({
                       />
                     </div>
                   </div>
+
+                  {profileMaUmowe && currentClientId && (
+                    <div className="pt-4 border-t border-sky-100">
+                      <DaneDoUmowy supabase={supabase} klientId={currentClientId} urodziny={profileBirth} tryb="klubowicz" />
+                    </div>
+                  )}
 
                   <div className="pt-4 flex items-center justify-end gap-2 border-t border-sky-100">
                     <button 

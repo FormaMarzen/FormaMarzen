@@ -3284,6 +3284,148 @@ async function flowGrafikPoBledzie(browser, shotsDir) {
   }
 }
 
+// Dane do umowy (09.12): PESEL, dowód, adres – sprawdzanie numerów, dostęp (swoje / administrator), potwierdzenie z dowodem.
+function robotPesel(iso, seria) {
+  const [r, m, d] = iso.split('-').map(Number);
+  const mm = r >= 2000 ? m + 20 : m;
+  const baza = `${String(r % 100).padStart(2, '0')}${String(mm).padStart(2, '0')}${String(d).padStart(2, '0')}${String(seria).padStart(4, '0')}`;
+  const wagi = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3];
+  const suma = wagi.reduce((s, w, i) => s + Number(baza[i]) * w, 0);
+  return baza + ((10 - (suma % 10)) % 10);
+}
+function robotDowod(litery, cyfry5) {
+  const wart = z => z.charCodeAt(0) - 55;
+  const s = wart(litery[0]) * 7 + wart(litery[1]) * 3 + wart(litery[2]) * 1 + [7, 3, 1, 7, 3].reduce((a, w, i) => a + Number(cyfry5[i]) * w, 0);
+  return `${litery}${s % 10}${cyfry5}`;
+}
+async function flowDaneDoUmowy(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tokK = await tokenFor('klubowicz');
+  const tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const [kl] = await rest(`klienci?select=id,"Urodziny"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stareUrodziny = kl ? kl.Urodziny : null;
+  const UR = '1990-09-05';
+  const seria = 1000 + (Date.now() % 8000);
+  const P1 = robotPesel(UR, seria);
+  const P2 = robotPesel(UR, seria + 1);
+  const D1 = robotDowod('ROB', String(10000 + (Date.now() % 89999)));
+  const D2 = robotDowod('RBT', String(10000 + ((Date.now() + 7) % 89999)));
+  const zapisz = (tok, id, pesel, dowod, adres = 'ul. Testowa 1, 72-600 Świnoujście') =>
+    rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: id, p_pesel: pesel, p_nr_dowodu: dowod, p_adres: adres }, tok);
+  const blad = r => (r && r.message) || '';
+  const sprzataj = async () => {
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    if (anna) await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: anna.id }, tokA);
+  };
+  try {
+    await sprzataj();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR }, tokA);
+
+    // 1. sprawdzanie numerów
+    const zlyPesel = await zapisz(tokK, kid, P1.slice(0, 10) + ((Number(P1[10]) + 1) % 10), D1);
+    const innaData = await zapisz(tokK, kid, robotPesel('1991-09-05', seria), D1);
+    const zlyDowod = await zapisz(tokK, kid, P1, D1.slice(0, 3) + ((Number(D1[3]) + 1) % 10) + D1.slice(4));
+    const krotkiAdres = await zapisz(tokK, kid, P1, D1, 'abc');
+    record('klubowicz', 'zabezpieczenie', 'dane do umowy: zły PESEL, PESEL niezgodny z datą urodzenia, zły dowód i za krótki adres – odrzucone',
+      /PESEL/.test(blad(zlyPesel)) && /nie zgadza się z datą urodzenia/.test(blad(innaData)) && /dowodu/.test(blad(zlyDowod)) && /adres/.test(blad(krotkiAdres)),
+      { note: [zlyPesel, innaData, zlyDowod, krotkiAdres].map(r => blad(r).slice(0, 40) || 'PRZYJĘTE').join(' | ') });
+
+    // 2. poprawne dane (spacje i małe litery są poprawiane)
+    const ok = await zapisz(tokK, kid, ` ${P1.slice(0, 5)} ${P1.slice(5)} `, D1.toLowerCase());
+    record('klubowicz', 'czynność', 'dane do umowy: zapis poprawnych danych (bez potwierdzenia z dowodem)',
+      !!(ok && ok.pesel === P1 && ok.nr_dowodu === D1 && ok.sprawdzone_at === null), { note: blad(ok) || '' });
+
+    // 3. kto widzi
+    const swoje = await rest(`dane_do_umowy?select=pesel&klient_id=eq.${kid}`, 'get', undefined, tokK);
+    const admin = await rest(`dane_do_umowy?select=pesel&klient_id=eq.${kid}`, 'get', undefined, tokA);
+    const trener = await rest(`dane_do_umowy?select=pesel`, 'get', undefined, tokT);
+    const gosc = await rest(`dane_do_umowy?select=pesel`, 'get', undefined, TEST_ANON);
+    record('trener', 'zabezpieczenie', 'dane do umowy: widzi je tylko klubowicz (swoje) i administrator – trener i gość nie',
+      Array.isArray(swoje) && swoje.length === 1 && Array.isArray(admin) && admin.length === 1 && Array.isArray(trener) && trener.length === 0 && !(Array.isArray(gosc) && gosc.length),
+      { note: `swoje ${swoje && swoje.length}, admin ${admin && admin.length}, trener ${trener && trener.length}, gość ${Array.isArray(gosc) ? gosc.length : 'odmowa'}` });
+
+    // 4. zapis cudzych danych i bezpośrednio do tabeli
+    const trenerZapis = await zapisz(tokT, kid, P1, D2);
+    const cudze = anna ? await zapisz(tokK, anna.id, P2, D2) : { message: 'brak Anny' };
+    const wprost = await rest('dane_do_umowy', 'post', { klient_id: kid, pesel: P2, nr_dowodu: D2, adres: 'ul. Obejście 2, Kraków' }, tokK);
+    const zmianaWprost = await rest(`dane_do_umowy?klient_id=eq.${kid}`, 'patch', { sprawdzone_at: new Date().toISOString() }, tokK);
+    const [poProbach] = await rest(`dane_do_umowy?select=pesel,nr_dowodu,sprawdzone_at&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'zabezpieczenie', 'dane do umowy: nikt nie zmieni cudzych danych ani nie obejdzie sprawdzania (bezpośredni zapis do tabeli)',
+      /tylko swoje/.test(blad(trenerZapis)) && /tylko swoje/.test(blad(cudze)) && !(Array.isArray(wprost) && wprost.length) && !!poProbach && poProbach.nr_dowodu === D1 && poProbach.sprawdzone_at === null,
+      { note: `trener: ${blad(trenerZapis).slice(0, 30)}, cudze: ${blad(cudze).slice(0, 30)}, wprost: ${Array.isArray(wprost) ? 'PRZYJĘTE' : 'odmowa'}, patch ${zmianaWprost}` });
+
+    // 5. jeden PESEL = jedno konto
+    const duplikat = anna ? await zapisz(tokA, anna.id, P1, D2) : { message: 'brak Anny' };
+    record('admin', 'zabezpieczenie', 'dane do umowy: ten sam PESEL nie zapisze się na drugim koncie', /innego konta/.test(blad(duplikat)), { note: blad(duplikat).slice(0, 60) });
+
+    // 6. potwierdzenie z dowodem: tylko administrator; zmiana danych je kasuje, ten sam zapis – nie
+    const klPotw = await rest('rpc/dane_do_umowy_potwierdz', 'post', { p_klient_id: kid, p_potwierdzone: true }, tokK);
+    const adPotw = await rest('rpc/dane_do_umowy_potwierdz', 'post', { p_klient_id: kid, p_potwierdzone: true }, tokA);
+    const tenSam = await zapisz(tokK, kid, P1, D1);
+    const zmiana = await zapisz(tokK, kid, P1, D2);
+    record('admin', 'czynność', 'dane do umowy: potwierdza tylko administrator; ponowny zapis tych samych danych je zostawia, zmiana dowodu kasuje',
+      /administrator/.test(blad(klPotw)) && !!(adPotw && adPotw.sprawdzone_at) && !!(tenSam && tenSam.sprawdzone_at) && !!(zmiana && zmiana.nr_dowodu === D2 && zmiana.sprawdzone_at === null),
+      { note: `klubowicz: ${blad(klPotw).slice(0, 30)}, admin ${!!(adPotw && adPotw.sprawdzone_at)}, ten sam ${!!(tenSam && tenSam.sprawdzone_at)}, po zmianie ${zmiana && zmiana.sprawdzone_at}` });
+
+    // 7. ekran klubowicza: „Mój profil” → Dane do umowy (zmiana dowodu, literówka w PESEL-u)
+    let okK = false, noteK = '';
+    const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pk = await ctxK.newPage();
+      await login(pk, 'klubowicz');
+      await pk.locator('button:has-text("KT")').first().click({ timeout: 10000 }).catch(() => {});
+      await pk.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 });
+      const sek = pk.locator('[data-testid="dane-umowy"]');
+      await sek.waitFor({ timeout: 15000 });
+      const stan1 = await sek.locator('[data-testid="dane-umowy-status"]').getAttribute('data-stan', { timeout: 10000 }).catch(() => '');
+      await sek.locator('[data-testid="dane-umowy-edytuj"]').click();
+      await sek.locator('[data-testid="dane-umowy-pesel"]').fill(P1.slice(0, 10) + ((Number(P1[10]) + 3) % 10));
+      await sek.locator('[data-testid="dane-umowy-dowod"]').fill(D1);
+      await sek.locator('[data-testid="dane-umowy-zapisz"]').click();
+      const bladUI = await sek.locator('[data-testid="dane-umowy-blad"]').innerText({ timeout: 5000 }).catch(() => '');
+      await sek.locator('[data-testid="dane-umowy-pesel"]').fill(P1);
+      await sek.locator('[data-testid="dane-umowy-zapisz"]').click();
+      await sek.locator('[data-testid="dane-umowy-dowod-wartosc"]').waitFor({ timeout: 10000 });
+      const dowodUI = await sek.locator('[data-testid="dane-umowy-dowod-wartosc"]').innerText();
+      const [wBazie] = await rest(`dane_do_umowy?select=nr_dowodu,sprawdzone_at&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_dane_do_umowy.png') }).catch(() => {});
+      okK = stan1 === 'niesprawdzone' && /PESEL/.test(bladUI) && dowodUI === D1 && !!wBazie && wBazie.nr_dowodu === D1;
+      noteK = `stan ${stan1}, błąd „${bladUI.slice(0, 40)}”, dowód na ekranie ${dowodUI}, w bazie ${wBazie && wBazie.nr_dowodu}`;
+    } catch (e) { noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxK.close();
+    record('klubowicz', 'czynność', 'dane do umowy: „Mój profil” – wpisanie i zmiana danych, podpowiedź przy literówce w PESEL-u', okK, { note: noteK });
+
+    // 8. ekran administratora: profil klienta → „Dane sprawdzone z dowodem”
+    let okA = false, noteA = '';
+    const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pa = await ctxA.newPage();
+      pa.on('dialog', d => d.accept().catch(() => {}));
+      await login(pa, 'admin');
+      await pa.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+      const sek = pa.locator('[data-testid="dane-umowy"]').first();
+      await sek.waitFor({ timeout: 40000 });
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      const zgodnosc = await sek.locator('[data-testid="dane-umowy-zgodnosc"]').innerText({ timeout: 10000 }).catch(() => '');
+      await sek.locator('[data-testid="dane-umowy-potwierdz"]').click({ timeout: 10000 });
+      await sek.locator('[data-testid="dane-umowy-status"][data-stan="sprawdzone"]').waitFor({ timeout: 10000 });
+      const [wBazie] = await rest(`dane_do_umowy?select=sprawdzone_at,sprawdzone_przez&klient_id=eq.${kid}`, 'get', undefined, tokA) || [];
+      await pa.screenshot({ path: path.join(shotsDir, 'admin_dane_do_umowy.png') }).catch(() => {});
+      okA = /zgodny z datą urodzenia/.test(zgodnosc) && !!(wBazie && wBazie.sprawdzone_at && wBazie.sprawdzone_przez === ACCOUNTS.admin.email);
+      noteA = `zgodność „${zgodnosc.slice(0, 50)}”, potwierdzone ${!!(wBazie && wBazie.sprawdzone_at)}`;
+    } catch (e) { noteA += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxA.close();
+    record('admin', 'czynność', 'dane do umowy: profil klienta – zgodność PESEL z datą urodzenia i „Dane sprawdzone z dowodem”', okA, { note: noteA });
+  } catch (e) {
+    record('admin', 'czynność', 'dane do umowy', false, { note: e.message.split('\n')[0].slice(0, 140) });
+  } finally {
+    await sprzataj();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: stareUrodziny }, tokA);
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -5212,7 +5354,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5244,6 +5386,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
+    if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -5416,6 +5559,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzenieKlubu(browser, shotsDir);
   await flowSwieta(browser, shotsDir);
   await flowGrafikPoBledzie(browser, shotsDir);
+  await flowDaneDoUmowy(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
