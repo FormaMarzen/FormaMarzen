@@ -597,3 +597,18 @@ termin do wiadomości na czacie. W aplikacji termin widać w oknie wypowiedzenia
 a u administratora przycisk „Cofnij wypowiedzenie” znika po terminie. Uprawnienia bez zmian. Sprawdzone na TEST: wpis z
 listopada – odmowa, z bieżącego miesiąca – przechodzi; robot (`ONLY_WYP_PRZEDLUZENIE`, `ONLY_WYPOWIEDZENIE`) bez błędów.
 Cofnięcie: `supabase/rollback/20261227090000_umowy_wypowiedzenie_termin_cofniecia.sql`.
+
+**10.12.2026 – przedłużenie umowy: 3 dni na pierwszą płatność (migracja `20261228090000_umowy_przedluzenie_3_dni`):**
+decyzja właściciela 09.12 („Pierwszą płatność”) – po podpisaniu przedłużenia (albo nowej umowy przy przedłużeniu)
+klubowicz ma 3 dni od podpisu na pierwszą płatność: jest prorata → prorata, nie ma proraty → rata 1 / 12 z góry. Bez
+niej przedłużenie przepada, jak przy zakupie umowy. Nowa funkcja `umowy_przedluzenie_wygas(p_wykonaj, p_teraz)`
+(tylko serwer – odebrana `public`, `anon`, `authenticated`; harmonogram `umowy-przedluzenie-wygas` co godzinę, minuta 23,
+tylko gdy jest pg_cron): usuwa z karnetu pole `przedluzenie` (włączony już bonus za zawieszenie zostaje), umowa
+przedłużenia → „anulowana” („brak zapłaty w 3 dni”), wiadomość na czacie od „Forma Marzeń (System)”. Pomija przedłużenia
+z wypowiedzeniem (wypowiedzenie samo ustala koniec umowy i raty). W aplikacji: termin („Zapłać do …”) w oknie po podpisie
+i w ramce „Przedłużenie podpisane” (zakładka Karnet i profil u administratora). Sprawdzone na TEST: 6 przypadków
+(wygasa: prorata po 73 h, bez proraty po 4 dniach; zostaje: prorata opłacona, z wypowiedzeniem, po 71 h; karnety zapisane
+jako tekst), robot `ONLY_PRZEDLUZENIE` (12 sprawdzeń, w tym termin i odmowa wywołania z aplikacji) oraz
+`ONLY_WYP_PRZEDLUZENIE`, `ONLY_UMOWY`, `ONLY_ZAKUP_UMOWY`, `ONLY_BONUS_PRORATA` bez błędów. Na produkcji w chwili
+wdrożenia jedyne podpisane przedłużenie ma opłaconą proratę – nikogo nie dotyczy od razu.
+Cofnięcie: `supabase/rollback/20261228090000_umowy_przedluzenie_3_dni.sql`.

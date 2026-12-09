@@ -129,6 +129,37 @@ export function krokPrzedluzenia(karnet: unknown): { etap: 'prorata' | 'start'; 
   };
 }
 
+/** Dni na pierwszą płatność po podpisaniu przedłużenia (baza: umowy_przedluzenie_wygas, migracja 20261228090000). */
+export const DNI_NA_PIERWSZA_PLATNOSC = 3;
+
+/**
+ * Czy podpisane przedłużenie czeka jeszcze na pierwszą płatność (prorata albo – bez proraty – rata 1 / 12),
+ * czyli czy grozi mu wygaśnięcie po 3 dniach. Przedłużenia z wypowiedzeniem nie wygasają.
+ */
+export function pierwszaPlatnoscCzeka(p: PodpisanePrzedluzenie | null | undefined): boolean {
+  if (!p || p.koniec_wypowiedzenia) return false;
+  return !(liczba(p.prorata_kwota) > 0 && p.prorata_oplacona);
+}
+
+/** Termin pierwszej płatności: 3 dni od podpisu umowy przedłużenia. */
+export function terminPierwszejPlatnosci(podpisanoAt?: string | null): string | null {
+  const t = Date.parse(String(podpisanoAt || ''));
+  return Number.isFinite(t) ? new Date(t + DNI_NA_PIERWSZA_PLATNOSC * 86400000).toISOString() : null;
+}
+
+/** Umowa przedłużenia (albo nowa umowa przy przedłużeniu) – ma wskazany karnet i nie jest zakupem w zakładce Karnet. */
+export function umowaPrzedluzenia(u: Pick<Umowa, 'szczegoly'> | null | undefined): boolean {
+  const s = u?.szczegoly;
+  return !!s && !!s.karnet_id && s.zakup !== 'tak';
+}
+
+/** Kwota pierwszej płatności zapisana w planie umowy przedłużenia: prorata albo rata 1 / 12. */
+export function pierwszaPlatnoscUmowy(u: Pick<Umowa, 'szczegoly' | 'cena_miesieczna'>): { opis: string; cena: number } {
+  const plan = (u.szczegoly?.plan || {}) as { prorata_kwota?: unknown };
+  const prorata = liczba(plan.prorata_kwota);
+  return prorata > 0 ? { opis: 'prorata', cena: prorata } : { opis: 'rata 1 / 12 nowej umowy', cena: liczba(u.cena_miesieczna) };
+}
+
 export function dataKrotko(iso?: string | null): string {
   const m = String(iso || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}.${m[2]}.${m[1]}` : '';
