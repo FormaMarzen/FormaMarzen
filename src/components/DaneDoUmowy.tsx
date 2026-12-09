@@ -5,7 +5,7 @@
 // może je poprawić i potwierdza w klubie: „Dane sprawdzone z dowodem”.
 // Widzi je tylko sam klubowicz i administrator. Zapis i sprawdzenie – w bazie (dane_do_umowy_zapisz).
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
   bladDanychDoUmowy,
@@ -23,13 +23,18 @@ type Props = {
   klientId: number | string | null | undefined;
   urodziny?: string | null;
   tryb: 'klubowicz' | 'admin';
+  /** Wywoływane po wczytaniu i po każdej zmianie danych (np. okno podpisu umowy odświeża podgląd). */
+  onZmiana?: (dane: Dane | null) => void;
 };
 
 const pole = 'w-full bg-sky-50/50 border border-sky-200 rounded-xl px-3.5 py-2.5 text-slate-800 focus:outline-none focus:border-sky-500';
 
-export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb }: Props) {
+export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmiana }: Props) {
   const id = Number(klientId);
-  const [dane, setDane] = useState<Dane | null>(null);
+  const [dane, setDaneStan] = useState<Dane | null>(null);
+  const onZmianaRef = useRef(onZmiana);
+  useEffect(() => { onZmianaRef.current = onZmiana; }, [onZmiana]);
+  const setDane = (d: Dane | null) => { setDaneStan(d); onZmianaRef.current?.(d); };
   const [wczytane, setWczytane] = useState(false);
   const [edycja, setEdycja] = useState(false);
   const [pesel, setPesel] = useState('');

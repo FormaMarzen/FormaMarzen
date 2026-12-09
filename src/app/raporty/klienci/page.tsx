@@ -10,6 +10,7 @@ import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } fr
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import DaneDoUmowy from '@/components/DaneDoUmowy';
+import UmowyKlienta from '@/components/UmowyKlienta';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
@@ -4159,6 +4160,18 @@ export default function KlienciPage() {
                   klientId={profileClient.id}
                   urodziny={profileClient.birthDate}
                   tryb="admin"
+                />
+              </div>
+
+              {/* Umowy online (przygotowanie do podpisu, podpisane, PDF, korekty) */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-5 shadow-sm">
+                <UmowyKlienta
+                  key={`umowy-${profileClient.id}`}
+                  supabase={supabase}
+                  klientId={profileClient.id}
+                  urodziny={profileClient.birthDate}
+                  tryb="admin"
+                  karnety={safeJsonParse(profileClient.karnetyKlubowicza, [])}
                 />
               </div>
 

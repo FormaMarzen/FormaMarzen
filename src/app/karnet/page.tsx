@@ -10,6 +10,7 @@ import { kwotaPortfelaTekst } from '@/lib/portfelZakup';
 import { napisStanuKarnetu, zawieszenieZaplanowane } from '@/lib/karnetStan';
 import { czyMedicover, medicoverPrzedluzenie } from '@/lib/medicover';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
+import UmowyKlienta from '@/components/UmowyKlienta';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -3291,6 +3292,9 @@ export default function KarnetyPage() {
             </div>
           </div>
         )}
+
+        {/* MOJE UMOWY (ZAWARTE W APLIKACJI): PODPIS, PDF, KOREKTY – POKAZUJE SIĘ TYLKO, GDY SĄ */}
+        <UmowyKlienta supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny} tryb="klubowicz" />
 
         {/* BANER URODZINOWY */}
         {birthdayStatus.isBirthdayWindow && (

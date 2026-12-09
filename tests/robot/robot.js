@@ -3426,6 +3426,213 @@ async function flowDaneDoUmowy(browser, shotsDir) {
   }
 }
 
+// Umowy online, krok 2 (09.12): administrator przygotowuje umowę → klubowicz widzi pasek na stronie głównej,
+// wpisuje dane, czyta treść, zaznacza 3 zgody i podpisuje → PDF → korekta danych → tabelka „niesprawdzone” u admina.
+// Wiersze w tabeli umowy zostają na TEST (nie da się ich usunąć z aplikacji) – sprzątanie SQL-em po teście.
+async function flowUmowy(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tokK = await tokenFor('klubowicz');
+  const tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select=id,"Urodziny"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stareUrodziny = kl ? kl.Urodziny : null;
+  const UR = '1990-09-05';
+  const seria = 1000 + (Date.now() % 8000);
+  const P1 = robotPesel(UR, seria);
+  const D1 = robotDowod('UMW', String(10000 + (Date.now() % 89999)));
+  const ADRES = 'ul. Umowna 5, 72-600 Świnoujście';
+  const blad = r => (r && r.message) || '';
+  const anulujCzekajace = async () => {
+    const czek = await rest(`umowy?select=id&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
+    for (const u of (Array.isArray(czek) ? czek : [])) await rest('rpc/umowa_anuluj', 'post', { p_umowa_id: u.id }, tokA);
+  };
+  let umowaId = null;
+  try {
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    await anulujCzekajace();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR }, tokA);
+
+    // 1. zasady w bazie: przygotowuje tylko administrator, cena > 0 zł, nikt nie zapisze do tabeli wprost
+    const klPrzyg = await rest('rpc/umowa_przygotuj', 'post', { p_klient_id: kid, p_rodzaj: 'open', p_cena: 289, p_data_od: '2027-01-01' }, tokK);
+    const zero = await rest('rpc/umowa_przygotuj', 'post', { p_klient_id: kid, p_rodzaj: 'open', p_cena: 0, p_data_od: '2027-01-01' }, tokA);
+    const wprost = await rest('umowy', 'post', { klient_id: kid, rodzaj: 'open', wzor_id: 1, cena_miesieczna: 1, data_od: '2027-01-01', data_do: '2027-12-31', status: 'podpisana' }, tokK);
+    record('admin', 'zabezpieczenie', 'umowy: przygotowuje tylko administrator, umowa za 0 zł odrzucona, bez zapisu wprost do tabeli',
+      /administrator/.test(blad(klPrzyg)) && /0 zł/.test(blad(zero)) && !(Array.isArray(wprost) && wprost.length),
+      { note: `klubowicz: ${blad(klPrzyg).slice(0, 40)} | 0 zł: ${blad(zero).slice(0, 40)} | wprost: ${Array.isArray(wprost) && wprost.length ? 'PRZYJĘTE' : 'odmowa'}` });
+
+    // 2. ekran administratora: profil klienta → „Przygotuj umowę do podpisu”
+    let okA = false, noteA = '';
+    const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pa = await ctxA.newPage();
+      pa.on('dialog', d => d.accept().catch(() => {}));
+      await login(pa, 'admin');
+      await pa.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+      const sek = pa.locator('[data-testid="umowy-klienta"]').first();
+      await sek.waitFor({ timeout: 40000 });
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      await sek.locator('[data-testid="umowa-przygotuj-otworz"]').click({ timeout: 10000 });
+      await sek.locator('[data-testid="umowa-cena"]').fill('289');
+      await sek.locator('[data-testid="umowa-data-od"]').fill('2027-01-01');
+      await sek.locator('[data-testid="umowa-przygotuj-zapisz"]').click();
+      await sek.locator('[data-testid="umowa-wiersz"][data-stan="do_podpisu"]').waitFor({ timeout: 15000 });
+      const [u] = await rest(`umowy?select=id,status,cena_miesieczna,data_od,data_do,podpisz_do&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
+      umowaId = u && u.id;
+      await pa.screenshot({ path: path.join(shotsDir, 'admin_umowa_przygotuj.png') }).catch(() => {});
+      okA = !!u && Number(u.cena_miesieczna) === 289 && u.data_od === '2027-01-01' && u.data_do === '2027-12-31';
+      noteA = u ? `umowa ${u.id}, ${u.cena_miesieczna} zł, ${u.data_od}–${u.data_do}` : 'brak umowy w bazie';
+    } catch (e) { noteA += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxA.close();
+    record('admin', 'czynność', 'umowy: profil klienta – „Przygotuj umowę do podpisu” (cena, data od, 12 miesięcy)', okA, { note: noteA });
+    if (!umowaId) return;
+
+    // 3. kto widzi umowę: sam klubowicz i administrator; trener i gość nie
+    const swoje = await rest(`umowy?select=id&id=eq.${umowaId}`, 'get', undefined, tokK);
+    const trener = await rest(`umowy?select=id&id=eq.${umowaId}`, 'get', undefined, tokT);
+    const gosc = await rest(`umowy?select=id`, 'get', undefined, TEST_ANON);
+    const podgladT = await rest('rpc/umowa_podglad', 'post', { p_umowa_id: umowaId }, tokT);
+    const podpisA = await rest('rpc/umowa_podpisz', 'post', { p_umowa_id: umowaId, p_zgoda_umowa: true, p_zgoda_start: true, p_oswiadczenie: true }, tokA);
+    record('trener', 'zabezpieczenie', 'umowy: umowę widzi tylko klubowicz i administrator; podpisać może tylko sam klubowicz',
+      Array.isArray(swoje) && swoje.length === 1 && Array.isArray(trener) && trener.length === 0 && !(Array.isArray(gosc) && gosc.length) && /Nie znaleziono/.test(blad(podgladT)) && /sam klubowicz/.test(blad(podpisA)),
+      { note: `swoje ${swoje && swoje.length}, trener ${trener && trener.length}, gość ${Array.isArray(gosc) ? gosc.length : 'odmowa'}, podgląd trenera: ${blad(podgladT).slice(0, 25)}, podpis admina: ${blad(podpisA).slice(0, 30)}` });
+
+    // 4. ekran klubowicza: pasek na stronie głównej → dane → treść → zgody → podpis → PDF
+    let okK = false, noteK = '';
+    const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+    try {
+      const pk = await ctxK.newPage();
+      await login(pk, 'klubowicz');
+      await pk.goto(BASE_URL + '/');
+      await pk.locator('[data-testid="umowa-baner"]').waitFor({ timeout: 30000 });
+      await pk.locator('[data-testid="umowa-baner-otworz"]').click();
+      const okno = pk.locator('[data-testid="umowa-podpis"]');
+      await okno.waitFor({ timeout: 10000 });
+      await okno.locator('[data-testid="umowa-podpis-tresc"]').waitFor({ timeout: 15000 });
+      await pk.waitForFunction(() => (document.querySelector('[data-testid="umowa-podpis-tresc"]')?.textContent || '').includes('UMOWA O ŚWIADCZENIE'), null, { timeout: 15000 });
+      const kropkiPrzed = /PESEL: ……………/.test(await okno.locator('[data-testid="umowa-podpis-tresc"]').innerText());
+      await okno.locator('[data-testid="dane-umowy-pesel"]').fill(P1);
+      await okno.locator('[data-testid="dane-umowy-dowod"]').fill(D1);
+      await okno.locator('[data-testid="dane-umowy-adres"]').fill(ADRES);
+      await okno.locator('[data-testid="dane-umowy-zapisz"]').click();
+      await okno.locator('[data-testid="dane-umowy-dowod-wartosc"]').waitFor({ timeout: 10000 });
+      await pk.waitForFunction(p => (document.querySelector('[data-testid="umowa-podpis-tresc"]')?.textContent || '').includes('PESEL: ' + p), P1, { timeout: 10000 });
+      const zablokowanyBezZgod = await okno.locator('[data-testid="umowa-podpisz"]').isDisabled();
+      await okno.locator('[data-testid="umowa-zgoda-umowa"]').check();
+      await okno.locator('[data-testid="umowa-zgoda-start"]').check();
+      const zablokowanyDwie = await okno.locator('[data-testid="umowa-podpisz"]').isDisabled();
+      await okno.locator('[data-testid="umowa-zgoda-dane"]').check();
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_umowa_przed_podpisem.png') }).catch(() => {});
+      await okno.locator('[data-testid="umowa-podpisz"]').click();
+      await okno.locator('[data-testid="umowa-podpis-gotowe"]').waitFor({ timeout: 15000 });
+      const [dl] = await Promise.all([pk.waitForEvent('download', { timeout: 60000 }), okno.locator('[data-testid="umowa-podpis-pdf"]').click()]);
+      const plik = path.join(shotsDir, 'umowa_robot.pdf');
+      await dl.saveAs(plik);
+      const rozmiar = fs.statSync(plik).size;
+      const naglowek = fs.readFileSync(plik).subarray(0, 5).toString();
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_umowa_podpisana.png') }).catch(() => {});
+      await okno.locator('[data-testid="umowa-podpis-zamknij"]').click();
+      const banerZniknal = await pk.locator('[data-testid="umowa-baner"]').count() === 0;
+      const [u] = await rest(`umowy?select=status,tresc,tresc_sha256,podpis_email,zgoda_umowa,zgoda_start_przed_14_dni,oswiadczenie_dane_prawdziwe,dane_uczestnika&id=eq.${umowaId}`, 'get', undefined, tokA) || [];
+      okK = kropkiPrzed && zablokowanyBezZgod && zablokowanyDwie && !!u && u.status === 'podpisana' && u.podpis_email === ACCOUNTS.klubowicz.email
+        && (u.tresc || '').includes(`PESEL: ${P1}`) && (u.tresc || '').includes(D1) && (u.tresc || '').includes('289,00 PLN')
+        && /^[0-9a-f]{64}$/.test(u.tresc_sha256 || '') && u.zgoda_umowa && u.zgoda_start_przed_14_dni && u.oswiadczenie_dane_prawdziwe
+        && naglowek === '%PDF-' && rozmiar > 5000 && /\.pdf$/.test(dl.suggestedFilename()) && banerZniknal;
+      noteK = `kropki przed ${kropkiPrzed}, blokada bez zgód ${zablokowanyBezZgod}/${zablokowanyDwie}, status ${u && u.status}, PDF ${dl.suggestedFilename()} ${rozmiar} B, pasek zniknął ${banerZniknal}`;
+    } catch (e) { noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxK.close();
+    record('klubowicz', 'czynność', 'umowy: pasek „Masz umowę do podpisania” → dane, treść, 3 zgody, „Zawieram umowę z obowiązkiem zapłaty”, PDF', okK, { note: noteK });
+
+    // 5. drugi podpis tej samej umowy – nie
+    const drugi = await rest('rpc/umowa_podpisz', 'post', { p_umowa_id: umowaId, p_zgoda_umowa: true, p_zgoda_start: true, p_oswiadczenie: true }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'umowy: podpisanej umowy nie da się podpisać drugi raz ani anulować',
+      /nie czeka na podpis/.test(blad(drugi)) && /czekającą na podpis/.test(blad(await rest('rpc/umowa_anuluj', 'post', { p_umowa_id: umowaId }, tokA))),
+      { note: blad(drugi).slice(0, 60) });
+
+    // 6. tabelka u administratora: „Umowy z niesprawdzonymi danymi”, potem korekta adresu
+    let okN = false, noteN = '';
+    const ctxN = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pn = await ctxN.newPage();
+      await login(pn, 'admin');
+      await pn.goto(BASE_URL + '/');
+      const tab = pn.locator('[data-testid="umowy-niesprawdzone"]');
+      await tab.waitFor({ timeout: 30000 });
+      const link = await tab.locator(`a[href="/raporty/klienci?klient=${kid}"]`).count();
+      await pn.screenshot({ path: path.join(shotsDir, 'admin_umowy_niesprawdzone.png') }).catch(() => {});
+      okN = link === 1;
+      noteN = `wiersz klubowicza w tabelce: ${link}`;
+    } catch (e) { noteN += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxN.close();
+    record('admin', 'czynność', 'umowy: strona główna – „Umowy z niesprawdzonymi danymi” pokazuje podpisaną umowę bez sprawdzenia z dowodem', okN, { note: noteN });
+
+    const kor = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Poprawiona 7, 72-600 Świnoujście' }, tokA);
+    const korekty = await rest(`umowy_korekty?select=stare,nowe,zmienil&umowa_id=eq.${umowaId}`, 'get', undefined, tokK) || [];
+    const [poKor] = await rest(`umowy?select=tresc&id=eq.${umowaId}`, 'get', undefined, tokK) || [];
+    const kT = await rest(`umowy_korekty?select=id&umowa_id=eq.${umowaId}`, 'get', undefined, tokT);
+    record('admin', 'czynność', 'umowy: poprawka danych po podpisie zapisuje korektę (stare → nowe, kto), treść podpisanej umowy bez zmian',
+      !blad(kor) && Array.isArray(korekty) && korekty.length === 1 && korekty[0].stare.adres === ADRES && /Poprawiona/.test(korekty[0].nowe.adres)
+        && korekty[0].zmienil === ACCOUNTS.admin.email && !!poKor && poKor.tresc.includes(ADRES) && Array.isArray(kT) && kT.length === 0,
+      { note: `korekt ${Array.isArray(korekty) ? korekty.length : blad(korekty)}, treść bez zmian ${!!poKor && poKor.tresc.includes(ADRES)}, trener widzi ${Array.isArray(kT) ? kT.length : 'odmowa'}` });
+
+    // 7. „Mój Karnet” → „Moje umowy”: podpisana umowa, korekta, PDF z korektą
+    let okM = false, noteM = '';
+    const ctxM = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+    try {
+      const pm = await ctxM.newPage();
+      await login(pm, 'klubowicz');
+      await pm.goto(BASE_URL + '/karnet');
+      const sek = pm.locator('[data-testid="umowy-klienta"]');
+      await sek.waitFor({ timeout: 30000 });
+      const wiersz = sek.locator('[data-testid="umowa-wiersz"][data-stan="podpisana"]').first();
+      await wiersz.waitFor({ timeout: 10000 });
+      const maKorekte = await wiersz.locator('[data-testid="umowa-korekty"]').count();
+      const [dl] = await Promise.all([pm.waitForEvent('download', { timeout: 60000 }), wiersz.locator('[data-testid="umowa-pdf"]').click()]);
+      const plik = path.join(shotsDir, 'umowa_robot_korekta.pdf');
+      await dl.saveAs(plik);
+      const rozmiar = fs.statSync(plik).size;
+      await sek.scrollIntoViewIfNeeded().catch(() => {});
+      await pm.screenshot({ path: path.join(shotsDir, 'klubowicz_moje_umowy.png') }).catch(() => {});
+      okM = maKorekte === 1 && rozmiar > 5000;
+      noteM = `korekta widoczna ${maKorekte}, PDF ${rozmiar} B`;
+    } catch (e) { noteM += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxM.close();
+    record('klubowicz', 'czynność', 'umowy: „Mój Karnet” → „Moje umowy” – podpisana umowa, korekta danych, PDF', okM, { note: noteM });
+
+    // 8. „Mój profil” u klubowicza bez umowy i bez danych: „Dane do umowy” zwinięte
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    let okP = false, noteP = '';
+    const ctxP = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pp = await ctxP.newPage();
+      await login(pp, 'klubowicz');
+      await pp.locator('button:has-text("KT")').first().click({ timeout: 10000 }).catch(() => {});
+      await pp.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 });
+      const karnety = await rest(`klienci?select="karnetyKlubowicza"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+      const maUmowe = JSON.stringify(karnety).toLowerCase().includes('umowa') || JSON.stringify(karnety).includes('isContract12M":true');
+      if (maUmowe) {
+        await pp.locator('[data-testid="dane-umowy"]').waitFor({ timeout: 15000 });
+        okP = true; noteP = 'klubowicz ma karnet na umowę – sekcja rozwinięta';
+      } else {
+        const zw = pp.locator('[data-testid="dane-umowy-zwiniete"]');
+        await zw.waitFor({ timeout: 15000 });
+        const ukryte = !(await zw.locator('[data-testid="dane-umowy"]').isVisible());
+        await zw.locator('summary').click();
+        await zw.locator('[data-testid="dane-umowy-pesel"]').waitFor({ timeout: 10000 });
+        okP = ukryte;
+        noteP = `zwinięte ${ukryte}, po kliknięciu formularz widoczny`;
+      }
+    } catch (e) { noteP += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await ctxP.close();
+    record('klubowicz', 'czynność', 'umowy: „Mój profil” – „Dane do umowy” widoczne dla każdego (zwinięte bez umowy)', okP, { note: noteP });
+  } catch (e) {
+    record('admin', 'czynność', 'umowy online', false, { note: e.message.split('\n')[0].slice(0, 140) });
+  } finally {
+    await anulujCzekajace();
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: stareUrodziny }, tokA);
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -5354,7 +5561,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5387,6 +5594,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
+    if (process.env.ONLY_UMOWY) await flowUmowy(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -5560,6 +5768,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowSwieta(browser, shotsDir);
   await flowGrafikPoBledzie(browser, shotsDir);
   await flowDaneDoUmowy(browser, shotsDir);
+  await flowUmowy(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();

@@ -12,6 +12,8 @@ import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
+import UmowaDoPodpisuBaner from '@/components/UmowaDoPodpisuBaner';
+import UmowyNiesprawdzone from '@/components/UmowyNiesprawdzone';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
 import { zmienPortfelAdmin, bonusPortfela, OPIS_BONUSU, type RodzajPortfela } from '@/lib/portfel';
 import { dataZajecZKlucza, rokDlaDnia } from '@/lib/dataZajec';
@@ -5715,6 +5717,12 @@ export default function DashboardPage() {
           </div>
         </section>
       )}
+
+      {/* UMOWY: PODPISANE, ALE DANE (PESEL, DOWÓD, ADRES) JESZCZE NIESPRAWDZONE Z DOWODEM – ADMIN */}
+      {appRole === 'admin' && <UmowyNiesprawdzone supabase={supabase} />}
+
+      {/* UMOWA DO PODPISANIA (KLUBOWICZ – TYLKO SWOJA) */}
+      <UmowaDoPodpisuBaner supabase={supabase} klientId={currentUser?.id} urodziny={currentUser?.birthDate} />
 
       {/* ZAWODY ZAWODNIKA HYROX (odliczanie do najbliższych; tylko zawodnik z dostępem HYROX) */}
       <OdliczanieZawodow supabase={supabase} klientId={currentUser?.id} />
