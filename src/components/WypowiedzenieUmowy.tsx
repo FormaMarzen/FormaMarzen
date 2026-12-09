@@ -32,6 +32,14 @@ type Props = {
 
 const TRYBY: TrybWypowiedzenia[] = ['zwykle', 'wazne_powody', 'natychmiast'];
 
+/** Ostatni dzień na cofnięcie wypowiedzenia: koniec miesiąca, w którym je złożono (RRRR-MM-DD). */
+function terminCofniecia(zlozono?: string | null): string {
+  const m = String(zlozono || '').match(/^(\d{4})-(\d{2})/);
+  if (!m) return '';
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]), 0));
+  return d.toISOString().slice(0, 10);
+}
+
 function Wiersz({ etykieta, wartosc, testid }: { etykieta: string; wartosc: React.ReactNode; testid?: string }) {
   return (
     <div className="flex justify-between gap-3 py-1 border-b border-slate-100 last:border-0" data-testid={testid}>
@@ -112,7 +120,8 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
     const plan = k.plany?.[t];
     if (t === 'natychmiast'
       ? !confirm('Rozwiązać umowę ze skutkiem natychmiastowym? Karnet zniknie z profilu od razu i tego nie da się cofnąć.')
-      : !confirm(`Czy na pewno chcesz wypowiedzieć umowę „${k.nazwa}”? Umowa zakończy się ${dataKrotko(plan?.koniec)}.`)) return;
+      : !confirm(`Czy na pewno chcesz wypowiedzieć umowę „${k.nazwa}”? Umowa zakończy się ${dataKrotko(plan?.koniec)}.`
+          + ` Wypowiedzenie można cofnąć tylko do ${dataKrotko(terminCofniecia(plan?.zlozono))} (do końca tego miesiąca) – w obsłudze klubu.`)) return;
     setZapis(true);
     setBlad('');
     try {
@@ -156,6 +165,7 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
       {karnety.map(k => {
         const p = admin ? k.plany?.[wybranyTryb] : k.plany?.zwykle;
         const otw = otwarty === k.karnet_id;
+        const cofnacDo = terminCofniecia(k.wypowiedzenie?.zlozono);
         return (
           <div key={k.karnet_id} data-testid="wypowiedzenie-karnet" data-karnet={k.karnet_id} className="space-y-2">
             <div className="text-xs text-slate-700">
@@ -172,7 +182,14 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
                     : <>Raty płacisz jak dotąd do ostatniej ({k.rata}).</>} W okresie wypowiedzenia nie można zawiesić karnetu, a bonus
                   za zawieszenie przepada.
                 </div>
-                {admin && k.wypowiedzenie.tryb !== 'natychmiast' && (
+                {k.wypowiedzenie.tryb !== 'natychmiast' && (
+                  <div data-testid="wypowiedzenie-termin-cofniecia" className="text-amber-900">
+                    {cofnacDo && (!stan?.dzis || stan.dzis <= cofnacDo)
+                      ? <>Zmiana decyzji? Wypowiedzenie można cofnąć do <strong>{dataKrotko(cofnacDo)}</strong> (do końca miesiąca, w którym je złożono) – tylko w obsłudze klubu.</>
+                      : <>Termin na cofnięcie wypowiedzenia minął {dataKrotko(cofnacDo)}.</>}
+                  </div>
+                )}
+                {admin && k.wypowiedzenie.tryb !== 'natychmiast' && (!stan?.dzis || !cofnacDo || stan.dzis <= cofnacDo) && (
                   <button type="button" data-testid="wypowiedzenie-cofnij" disabled={zapis} onClick={() => cofnij(k.wypowiedzenie!.id)}
                     className="bg-white border border-amber-400 text-amber-900 hover:bg-amber-100 disabled:opacity-50 font-black px-3 py-1.5 rounded-lg cursor-pointer uppercase tracking-wider">
                     Cofnij wypowiedzenie
@@ -206,7 +223,8 @@ export default function WypowiedzenieUmowy({ supabase, klientId, tryb, onZmiana,
                         {!admin && (
                           <p className="text-slate-700">
                             Okres wypowiedzenia to 3 miesiące, liczone od 1. dnia miesiąca po złożeniu wypowiedzenia (umowa § 3).
-                            Z ważnych powodów (zdrowie, przeprowadzka) skontaktuj się z klubem.
+                            Z ważnych powodów (zdrowie, przeprowadzka) skontaktuj się z klubem. Wypowiedzenie można cofnąć tylko
+                            do końca miesiąca, w którym je składasz (do {dataKrotko(terminCofniecia(p.zlozono))}), i tylko w obsłudze klubu.
                           </p>
                         )}
                         <PlanTabela p={p} />
