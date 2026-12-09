@@ -478,3 +478,18 @@ urodzenia w profilu (`klienci."Urodziny"`, gdy wpisana), cyfrę kontrolną numer
 w klubie (`dane_do_umowy_potwierdz` – zapisuje kto i kiedy); każda zmiana PESEL-u, dowodu lub adresu kasuje
 potwierdzenie. `dane_do_umowy_usun` – tylko administrator (np. na prośbę klubowicza). Usunięcie konta klubowicza
 usuwa jego dane do umowy. Cofnięcie: `supabase/rollback/20261217090000_dane_do_umowy.sql`.
+
+**09.12.2026 – umowy w aplikacji: przygotowanie, podpis, korekty (migracja `20261218090000_umowy_podpis`):**
+`umowy_wzory` – treść wzorów („OPEN” i „Ogólnorozwojowe, Tabata, Rozciąganie”) z polami do wypełnienia; czytają
+zalogowani, zmiana tylko SQL-em (nowa wersja = nowy wiersz, podpisane umowy mają własną kopię treści).
+`umowy` – czyta sam klubowicz i administrator (trener i gość nie); bez bezpośredniego zapisu do tabeli.
+`umowa_przygotuj(klient, rodzaj, cena, data_od, typ, dni_na_podpis)` – tylko administrator; cena musi być > 0 zł,
+jedna umowa czekająca na podpis na klubowicza, okres 12 miesięcy. `umowa_podglad(id)` – treść z aktualnymi danymi
+(po podpisie – podpisana treść). `umowa_podpisz(id, 3 zgody, urządzenie)` – tylko sam klubowicz (po e-mailu z tokenu),
+w czasie na podpis, z danymi do umowy i trzema zgodami; zapisuje treść z danymi, skrót SHA-256, dane uczestnika,
+czas z serwera, e-mail konta, IP (nagłówek x-forwarded-for) i urządzenie (user-agent). Podpis nie czeka na
+sprawdzenie danych z dowodem – administrator sprawdza je później (strona główna: „Umowy z niesprawdzonymi danymi”).
+`umowa_anuluj(id)` – administrator, tylko umowa czekająca na podpis. `umowy_korekty` – po każdej zmianie PESEL-u,
+dowodu lub adresu w `dane_do_umowy` wyzwalacz dopisuje korektę (stare → nowe, kto) do każdej podpisanej umowy
+klubowicza; treść podpisanej umowy się nie zmienia, PDF pokazuje korekty pod umową. Usunięcie konta zostawia umowę
+(klient_id = null) jako dowód. Cofnięcie: `supabase/rollback/20261218090000_umowy_podpis.sql` (usuwa też podpisane umowy).

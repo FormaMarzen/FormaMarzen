@@ -292,7 +292,7 @@ export default function RootLayout({
   const [profileEmail, setProfileEmail] = useState('');
   const [profilePhone, setProfilePhone] = useState('-');
   const [profileBirth, setProfileBirth] = useState('');
-  // „Dane do umowy” w profilu: tylko klubowicz z karnetem na umowę (albo z już wpisanymi danymi)
+  // „Dane do umowy” w profilu: widoczne dla każdego klubowicza; rozwinięte, gdy ma umowę (albo już wpisane dane), inaczej zwinięte
   const [profileMaUmowe, setProfileMaUmowe] = useState(false);
   const [profileGender, setProfileGender] = useState('');
   const [profileHeight, setProfileHeight] = useState('');
@@ -1986,10 +1986,22 @@ export default function RootLayout({
                     </div>
                   </div>
 
-                  {profileMaUmowe && currentClientId && (
-                    <div className="pt-4 border-t border-sky-100">
-                      <DaneDoUmowy supabase={supabase} klientId={currentClientId} urodziny={profileBirth} tryb="klubowicz" />
-                    </div>
+                  {currentClientId && (
+                    profileMaUmowe ? (
+                      <div className="pt-4 border-t border-sky-100">
+                        <DaneDoUmowy supabase={supabase} klientId={currentClientId} urodziny={profileBirth} tryb="klubowicz" />
+                      </div>
+                    ) : (
+                      <details data-testid="dane-umowy-zwiniete" className="pt-4 border-t border-sky-100 group">
+                        <summary className="cursor-pointer list-none flex items-center justify-between gap-2">
+                          <span className="font-black text-xs text-slate-500 uppercase tracking-wider">🪪 Dane do umowy</span>
+                          <span className="text-[11px] text-slate-400 font-semibold">potrzebne tylko do umowy 12M <span className="group-open:hidden">▸</span><span className="hidden group-open:inline">▾</span></span>
+                        </summary>
+                        <div className="pt-3">
+                          <DaneDoUmowy supabase={supabase} klientId={currentClientId} urodziny={profileBirth} tryb="klubowicz" />
+                        </div>
+                      </details>
+                    )
                   )}
 
                   <div className="pt-4 flex items-center justify-end gap-2 border-t border-sky-100">
