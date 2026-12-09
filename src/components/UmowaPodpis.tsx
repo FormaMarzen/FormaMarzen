@@ -22,6 +22,7 @@ import {
   type Umowa,
 } from '@/lib/umowy';
 import { pdfUmowy, zapiszPlik } from '@/lib/umowaPdf';
+import { umowaZZakupu, zaplacDo } from '@/lib/zakupUmowy';
 
 type Props = {
   supabase: SupabaseClient;
@@ -138,6 +139,17 @@ export default function UmowaPodpis({ supabase, umowa, urodziny, onZamknij, onPo
                 className="bg-sky-800 hover:bg-sky-900 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
                 📄 Pobierz umowę (PDF)
               </button>
+              {umowaZZakupu(u) && (
+                <div data-testid="umowa-podpis-krok2" className="border-t border-emerald-200 pt-2 space-y-2">
+                  <p className="text-xs font-bold text-emerald-950">
+                    Krok 2 z 2: zapłać za pierwszy miesiąc{zaplacDo(u) ? ` do ${dataICzasPL(zaplacDo(u))}` : ''}. Karnet pojawi się po zapłacie.
+                  </p>
+                  <button type="button" data-testid="umowa-podpis-do-zaplaty" onClick={onZamknij}
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
+                    Przejdź do zapłaty
+                  </button>
+                </div>
+              )}
             </div>
           ) : !czekaNaPodpis(u) ? (
             <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs font-bold text-rose-800">

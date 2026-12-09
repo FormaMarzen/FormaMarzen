@@ -2,11 +2,13 @@
 
 // Strona główna klubowicza: „Masz umowę do podpisania” → okno z danymi, treścią, zgodami i podpisem.
 // Widać tylko własne umowy (zasady w bazie); pasek znika po podpisie albo gdy minie czas na podpis.
+// Umowy z zakupu w zakładce Karnet się tu nie pokazują – klubowicz podpisuje je w oknie zakupu.
 
 import React, { useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import UmowaPodpis from './UmowaPodpis';
 import { NAZWA_RODZAJU, dataICzasPL, dataPL, czekaNaPodpis, type Umowa } from '@/lib/umowy';
+import { umowaZZakupu } from '@/lib/zakupUmowy';
 
 type Props = { supabase: SupabaseClient; klientId: number | string | null | undefined; urodziny?: string | null };
 
@@ -19,8 +21,10 @@ export default function UmowaDoPodpisuBaner({ supabase, klientId, urodziny }: Pr
     let anulowano = false;
     if (!id) return;
     supabase.from('umowy').select('*').eq('klient_id', id).eq('status', 'do_podpisu')
-      .gt('podpisz_do', new Date().toISOString()).order('utworzono_at', { ascending: false }).limit(1)
-      .then(({ data }) => { if (!anulowano) setWynik({ id, umowa: ((data || [])[0] as Umowa) || null }); });
+      .gt('podpisz_do', new Date().toISOString()).order('utworzono_at', { ascending: false }).limit(5)
+      .then(({ data }) => {
+        if (!anulowano) setWynik({ id, umowa: ((data || []) as Umowa[]).find(u => !umowaZZakupu(u)) || null });
+      });
     return () => { anulowano = true; };
   }, [supabase, id]);
 
