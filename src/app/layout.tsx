@@ -114,6 +114,8 @@ const getInstallmentsFromPass = (pass: any): number => {
   if (!pass) return 0;
   if (pass.rata !== undefined && pass.rata !== null) {
     const raw = String(pass.rata).trim();
+    // prorata przed nową umową (podpisane przedłużenie): poprzednia umowa jest opłacona w całości (jak w „Mój bonus”)
+    if (/prorata/i.test(raw)) return 12;
     const slashMatch = raw.match(/(\d+)\s*\/\s*(\d+)/);
     if (slashMatch && parseInt(slashMatch[1], 10) > 0) return parseInt(slashMatch[1], 10);
     const singleMatch = raw.match(/(\d+)/);
@@ -136,6 +138,12 @@ const getInstallmentsFromPass = (pass: any): number => {
   return 1;
 };
 
+// Staż z poprzednich umów przy przedłużeniu (jak w „Mój bonus”); zapisuje go baza
+const getStazPoprzedni = (pass: { stazPoprzedni?: unknown } | null | undefined): number => {
+  const n = parseInt(String(pass?.stazPoprzedni ?? '0'), 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
 // Obliczanie ile miesięcy umowy faktycznie rozpoczęło się w kalendarzu (zabezpieczenie przed płatnościami z góry)
 const getContractStartedMonths = (pass: any): number => {
   if (!pass) return 1;
@@ -147,6 +155,8 @@ const getContractStartedMonths = (pass: any): number => {
     const sDate = new Date(rawStart);
     if (!isNaN(sDate.getTime())) {
       const diffMs = now.getTime() - sDate.getTime();
+      // przedłużona umowa, która jeszcze się nie zaczęła – nowy miesiąc jeszcze się nie liczy (jak w „Mój bonus”)
+      if (diffMs < 0 && getStazPoprzedni(pass) > 0) return 0;
       if (diffMs <= 0) return 1;
       const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
       const monthsElapsed = Math.floor(diffDays / 30) + 1;
@@ -533,7 +543,17 @@ export default function RootLayout({
         const isContract = isContractPassCheck(matchedTable) || isContractPassCheck(clientPass);
         let userVal = 1;
 
-        if (isContract) {
+        // te same zasady co na stronie „Mój bonus” (calculateMemberProgress) – inaczej wykrzyknik świeci się,
+        // a na stronie nie ma nikogo do zatwierdzenia
+        const rataN = parseInt((String(clientPass.rata || '').match(/^\s*(\d+)\s*\//) || [])[1] || '0', 10);
+        const przedluzenie = clientPass.przedluzenie && typeof clientPass.przedluzenie === 'object';
+        if (isContract && przedluzenie && !(rataN > 0 && rataN < 12)) {
+          // podpisane przedłużenie przed startem nowej umowy (prorata, bonus, 12 / 12): poprzednia umowa w całości
+          userVal = getStazPoprzedni(clientPass) + 12;
+        } else if (isContract && getStazPoprzedni(clientPass) > 0) {
+          userVal = getStazPoprzedni(clientPass)
+            + Math.max(0, Math.min(getInstallmentsFromPass(clientPass), getContractStartedMonths(clientPass)));
+        } else if (isContract) {
           const installmentsCount = getInstallmentsFromPass(clientPass);
           const startedMonths = getContractStartedMonths(clientPass);
           let finalMonths = Math.min(installmentsCount, startedMonths);
