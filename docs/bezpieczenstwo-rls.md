@@ -509,3 +509,15 @@ bonus. Kolejne płatności (prorata, rata 1 / 12) – kwota i data tylko z bazy:
 inni – „brak uprawnień”). Rata 1 / 12 zaczyna nową umowę: nowa pula 30 dni zawieszenia, staż w „Mój bonus”
 (`stazPoprzedni`) +12 przy przedłużeniu, 0 przy nowej umowie. Cofnięcie: `supabase/rollback/20261219090000_umowy_przedluzenie.sql`
 (karnety z zapisanym przedłużeniem trzeba wtedy poprawić ręcznie).
+
+**09.12.2026 – koniec umowy bez przedłużenia (migracja `20261220090000_umowy_koniec_bez_przedluzenia`):** bez nowych
+tabel. `umowy_koniec_usun(wykonaj, dzień)` – tylko serwer (harmonogram `umowy-koniec` co godzinę, minuta 9);
+klubowicz, trener i administrator z aplikacji – odmowa (robot sprawdza). Karnet umowy z opłaconą ostatnią ratą
+(12 / 12 albo „Bonus / 12”; także rozwiązana, np. 10 / 10) bez podpisanego przedłużenia znika z profilu dzień po
+końcu okna (koniec umowy albo bonusu za zawieszenie – jak w planie przedłużenia; 10 / 10 – dzień po ważności).
+Zostają: umowa w trakcie (rata < ostatniej), z podpisanym przedłużeniem, zawieszona i z przedłużeniem przygotowanym
+przez administratora, dopóki nie minie czas na podpis. Przy usunięciu: utrata ciągłości („Mój bonus” od nowa, rabat 0,
+bonus w portfelu wygasa, własne pieniądze zostają), wypisanie z przyszłych zajęć, wpisy w historii (`umowa_zakonczona`,
+`utrata_ciaglosci`), wiadomość na czacie, wpis w `karnety_bufor_dziennik` – chyba że został inny ważny karnet
+(wtedy bez wypisania; ciągłość zostaje przy umowie albo karnecie powyżej 150 zł).
+Cofnięcie: `supabase/rollback/20261220090000_umowy_koniec_bez_przedluzenia.sql` (usunięte karnety – ręcznie z historii).

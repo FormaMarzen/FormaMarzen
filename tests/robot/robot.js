@@ -3889,6 +3889,14 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
         && Array.isArray(k7.historiaZawieszen) && k7.historiaZawieszen.length === 0 && k7.bonusClaimed === false && po7.umowa_oplacona_do === eomStartu,
       { note: `za tanio: ${zaTanio?.powod} | opłata „admina” przez klubowicza: ${adminOdKlub?.powod} | ${k7.rata} do ${k7.waznyDo}, staż ${k7.stazPoprzedni}, start ${k7.dataRozpoczecia}, pula ${k7.contractSuspensionDaysLeft}` });
 
+    // usuwanie zakończonych umów bez przedłużenia uruchamia tylko harmonogram serwera – nikt z aplikacji
+    const kuK = await rest('rpc/umowy_koniec_usun', 'post', { p_wykonaj: false }, tokK);
+    const kuA = await rest('rpc/umowy_koniec_usun', 'post', { p_wykonaj: false }, tokA);
+    const kuT = await rest('rpc/umowy_koniec_usun', 'post', { p_wykonaj: false }, tokT);
+    record('klubowicz', 'zabezpieczenie', 'zakończenie umowy bez przedłużenia: usuwanie karnetów uruchamia tylko serwer (klubowicz, trener i admin z aplikacji – odmowa)',
+      !!blad(kuK) && !!blad(kuA) && !!blad(kuT) && !kuK?.lista && !kuA?.lista && !kuT?.lista,
+      { note: `klubowicz: ${blad(kuK).slice(0, 50) || 'BRAK ODMOWY'} | trener: ${blad(kuT).slice(0, 30) || 'BRAK ODMOWY'} | admin: ${blad(kuA).slice(0, 30) || 'BRAK ODMOWY'}` });
+
     // 8. administrator: „Opłać ratę” przy umowie z podpisanym przedłużeniem – prorata gotówką (kwota z bazy)
     let okG = false, noteG = '';
     if (poPodpisie) {
