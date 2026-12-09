@@ -3208,6 +3208,82 @@ async function flowSwieta(browser, shotsDir) {
   }
 }
 
+// Grafik po błędzie pobierania (#66, 09.12.2026): telefon długo uśpiony → zapytanie o zapisy się nie udaje.
+// Wcześniej grafik pokazywał wtedy 0 zapisanych (i „Odwołane – za mało chętnych”); teraz zostają poprzednie dane,
+// a po kilku sekundach aplikacja sama pobiera je ponownie.
+async function flowGrafikPoBledzie(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const tytul = `ROBOT Po błędzie ${ts}`;
+  const iso = t => `${t.y}-${t.m}-${t.d}`;
+  // jutro albo najbliższy dzień roboczy, który nie jest świętem (grafik pokazuje pon–pt)
+  const swieta = (await rest('rpc/swieta_w_zakresie', 'post', { p_od: iso(warszawaTeraz(0)), p_do: iso(warszawaTeraz(20 * 1440)) })) || [];
+  let D = null;
+  for (let i = 1; i < 20 && !D; i++) {
+    const t = warszawaTeraz(i * 1440);
+    const dzien = new Date(`${iso(t)}T12:00:00Z`).getUTCDay();
+    if (dzien >= 1 && dzien <= 5 && !(Array.isArray(swieta) && swieta.some(s => s.data === iso(t)))) D = t;
+  }
+  const [anna] = await rest(`klienci?select=id&"Nazwisko"=eq.Przykładowa`, 'get', undefined, tokA) || [];
+  const [z] = D ? (await rest('zajecia_jednorazowe', 'post', { title: tytul, start_time: '18:00', end_time: '19:00', trainer: 'Robot', limit_miejsc: 12, display_date: `${D.d}/${D.m}`, full_date_str: iso(D) }, tokA) || []) : [];
+  if (!z || !anna) { record('admin', 'czynność', 'grafik po błędzie pobierania: przygotowanie', false, { note: 'brak dnia, zajęć lub Anny' }); return; }
+  const K = kluczeZajec(z.id, D);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: anna.id, status: 'zapisany' }, tokA);
+    await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'zapisany' }, tokA);
+    const page = await ctx.newPage();
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    await page.locator('input.opacity-0[type="date"]').first().fill(iso(D));
+    const dzienKol = page.locator(`[data-dzien="${iso(D)}"]`);
+    await dzienKol.first().waitFor({ timeout: 15000 }).catch(() => {});
+    const rozwin = dzienKol.getByText(/Pokaż (minione )?zajęcia \(/);
+    for (let i = 0; i < 20 && !(await rozwin.count()) && !(await dzienKol.getByText(tytul).count()); i++) await page.waitForTimeout(1000);
+    if (await rozwin.count()) await rozwin.first().click().catch(() => {});
+    const karta = dzienKol.locator('div.rounded-xl, div.rounded-2xl').filter({ hasText: tytul }).last();
+    const liczba = async () => ((await karta.innerText().catch(() => '')).match(/(\d+)\s*\/\s*12/) || [])[1];
+    for (let i = 0; i < 20 && (await liczba()) !== '2'; i++) await page.waitForTimeout(1000);
+    const przed = await liczba();
+
+    // zapytania o zapisy przestają działać (jak tuż po wybudzeniu telefonu: baza odpowiada „sesja wygasła”),
+    // aplikacja odświeża dane
+    let zablokowane = 0;
+    await page.route('**/rest/v1/zapisy_zajec*', r => {
+      zablokowane++;
+      return r.fulfill({ status: 401, contentType: 'application/json', body: JSON.stringify({ code: 'PGRST303', details: null, hint: null, message: 'JWT expired' }) });
+    });
+    // sygnał „dane się zmieniły” (jak z innej karty); powtarzany, gdyby trwało akurat inne pobieranie
+    for (let i = 0; i < 20 && zablokowane === 0; i++) {
+      await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage')));
+      await page.waitForTimeout(1000);
+    }
+    await page.waitForTimeout(2500);
+    const wTrakcie = await liczba();
+    const odwolane = /ODWOŁANE/i.test(await karta.innerText().catch(() => ''));
+    await page.screenshot({ path: path.join(shotsDir, 'admin_grafik_po_bledzie.png') }).catch(() => {});
+
+    // połączenie wraca – aplikacja sama pobiera dane ponownie (bez odświeżania strony)
+    await page.unroute('**/rest/v1/zapisy_zajec*');
+    // jedna osoba się wypisuje – nowa liczba (1) pokaże, że dane znowu się pobierają
+    await rest(`zapisy_zajec?class_key=eq.${encodeURIComponent(K[0])}&klient_id=eq.${anna.id}`, 'delete', undefined, tokA);
+    let po = await liczba();
+    for (let i = 0; i < 20 && po !== '1'; i++) { await page.waitForTimeout(1000); po = await liczba(); }
+    record('admin', 'czynność', 'grafik: gdy pobranie zapisów się nie uda (np. po uśpieniu telefonu), zostają poprzednie liczby – bez fałszywego „Odwołane”; potem dane wracają same',
+      przed === '2' && zablokowane > 0 && wTrakcie === '2' && !odwolane && po === '1',
+      { note: `przed ${przed}, zablokowanych zapytań ${zablokowane}, w trakcie błędu ${wTrakcie}${odwolane ? ' (ODWOŁANE!)' : ''}, po powrocie ${po}` });
+    await page.close();
+  } catch (e) {
+    record('admin', 'czynność', 'grafik po błędzie pobierania', false, { note: e.message.split('\n')[0].slice(0, 140) });
+  } finally {
+    await ctx.close();
+    await rest(`zapisy_zajec?class_key=in.(${K.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokA);
+    await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -5136,7 +5212,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -5167,6 +5243,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
+    if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -5338,6 +5415,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowOdwolanieUI(browser, shotsDir);
   await flowWydarzenieKlubu(browser, shotsDir);
   await flowSwieta(browser, shotsDir);
+  await flowGrafikPoBledzie(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();
