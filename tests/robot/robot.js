@@ -4280,6 +4280,15 @@ async function flowKoniecKarnetu() {
   record('klubowicz', 'zabezpieczenie', 'koniec karnetu: wysyłkę powiadomień uruchamia tylko serwer (gość, klubowicz, trener i administrator z aplikacji – odmowa)',
     wyniki.every(w => /odmowa$/.test(w)), { note: wyniki.join(' | ') });
 
+  // przypomnienie o racie umowy (09.12): też tylko serwer
+  const wynikiR = [];
+  for (const [rola, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['trener', tokT], ['administrator', tokA]]) {
+    const r = await rest('rpc/umowy_raty_przypomnij', 'post', { p_wykonaj: false }, tok);
+    wynikiR.push(`${rola}: ${zablokowane(r) ? 'odmowa' : JSON.stringify(r).slice(0, 40)}`);
+  }
+  record('klubowicz', 'zabezpieczenie', 'rata umowy: przypomnienia o płatności uruchamia tylko serwer (gość, klubowicz, trener i administrator z aplikacji – odmowa)',
+    wynikiR.every(w => /odmowa$/.test(w)), { note: wynikiR.join(' | ') });
+
   const dzK = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokK);
   const dzT = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokT);
   const dzA = await rest('karnety_powiadomienia?select=id&limit=5', 'get', undefined, tokA);

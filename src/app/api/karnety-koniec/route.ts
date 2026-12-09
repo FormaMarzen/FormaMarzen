@@ -1,4 +1,5 @@
-// Koniec karnetu – powiadomienie push na zlecenie bazy (funkcja karnety_powiadomienia_wyslij, pg_cron co godzinę 9:00–21:59).
+// Koniec karnetu i rata umowy – powiadomienie push na zlecenie bazy (funkcje karnety_powiadomienia_wyslij
+// i umowy_raty_przypomnij, pg_cron co godzinę 9:00–21:59).
 // Wpis w dzienniku i wiadomość w czacie zrobiła już baza; tu wysyłamy tylko push z treścią z dziennika
 // (każdy wpis raz – znacznik push_at). Wymaga klucza harmonogramu.
 import { NextResponse } from 'next/server';
@@ -8,7 +9,7 @@ import { wyslijPushDoKlientow } from '@/lib/push/doKlientow';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
-type Wpis = { id: number; klient_id: number; tresc: string };
+type Wpis = { id: number; klient_id: number; rodzaj: string; tresc: string };
 
 export async function POST(request: Request) {
   const token = request.headers.get('x-automaty-token') || '';
@@ -30,7 +31,7 @@ export async function POST(request: Request) {
   // tylko świeże wpisy z dziennika, którym push jeszcze nie poszedł
   const odKiedy = new Date(Date.now() - 6 * 60 * 60 * 1000).toISOString();
   const { data, error } = await supabaseSerwer()
-    .from('karnety_powiadomienia').select('id, klient_id, tresc')
+    .from('karnety_powiadomienia').select('id, klient_id, rodzaj, tresc')
     .in('id', ids).is('push_at', null).gte('created_at', odKiedy);
   if (error) return NextResponse.json({ ok: false, blad: error.message }, { status: 502 });
   const wpisy = (data || []) as Wpis[];
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
       title: 'Forma Marzeń',
       body: w.tresc,
       url: '/karnet',
-      typ: 'KONIEC_KARNETU',
+      typ: w.rodzaj?.startsWith('rata_') ? 'RATA_UMOWY' : 'KONIEC_KARNETU',
     });
   }
   return NextResponse.json({ ok: true, wpisy: wpisy.length, dostarczone });
