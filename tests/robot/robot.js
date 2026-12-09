@@ -4288,6 +4288,57 @@ async function flowBonusProrata(browser, shotsDir) {
   record('klubowicz', 'czynność', 'Mój bonus: w trakcie proraty przed przedłużoną umową staż jak po pełnej umowie (12 miesięcy), ciągłość nieprzerwana', ok, { note });
 }
 
+// Wykrzyknik „Mój bonus” w menu administratora (09.12.2026): menu liczy staż tak samo jak strona – po zaliczeniu
+// wszystkich osób z listy „do weryfikacji” wykrzyknik znika (umowa ze stażem z poprzednich umów, przedłużenie z prorata).
+async function flowBonusKropka(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const pola = '"karnetyKlubowicza","hasLostContinuity",has_lost_continuity';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const [regula] = await rest('club_booking_rules?select=id,bonus_verified_tiers&limit=1', 'get', undefined, tokA) || [];
+  const iso = d => d.toISOString().slice(0, 10);
+  const [rr, mm, dd] = dzisWarszawa().split('-').map(Number);
+  const start = iso(new Date(Date.UTC(rr, mm - 4, Math.min(dd, 28))));
+  const waznyDo = iso(new Date(Date.UTC(rr, mm, 0)));
+  // 3. rata drugiej umowy, 12 miesięcy stażu z poprzedniej: strona liczy 15, stare menu liczyło 3 (inny próg)
+  const karnet = { id: 1790000000921, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: '3 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo, dataRozpoczecia: start, stazPoprzedni: 12, pozostaloWejsc: null, bonusClaimed: false };
+  let ok = false, note = '';
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia || !regula) throw new Error('brak profilu klubowicza albo zasad klubu');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [karnet], hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    const pa = await ctx.newPage();
+    pa.on('dialog', d => d.accept().catch(() => {}));
+    await login(pa, 'admin');
+    await pa.goto(BASE_URL + '/twoj-bonus');
+    await waitForApp(pa);
+    await pa.waitForTimeout(3000);
+    const zalicz = pa.locator('tbody tr button:has-text("ZALICZ")');
+    let zaliczone = 0;
+    for (let i = 0; i < 30 && await zalicz.count() > 0; i++) {
+      await zalicz.first().click();
+      zaliczone++;
+      await pa.waitForTimeout(800);
+    }
+    const zostalo = await zalicz.count();
+    await pa.goto(BASE_URL + '/');
+    await waitForApp(pa);
+    await pa.waitForTimeout(5000);
+    const kropka = await pa.locator('[data-testid="menu-kropka-twojbonus"]').count();
+    await pa.screenshot({ path: path.join(shotsDir, 'admin_bonus_kropka.png') }).catch(() => {});
+    ok = zaliczone >= 1 && zostalo === 0 && kropka === 0;
+    note = `zaliczone na stronie: ${zaliczone}, zostało ${zostalo} | wykrzyknik w menu: ${kropka ? 'jest' : 'brak'}`;
+  } catch (e) {
+    note += ' błąd: ' + e.message.split('\n')[0].slice(0, 140);
+  } finally {
+    await ctx.close();
+    if (regula) await rest(`club_booking_rules?id=eq.${regula.id}`, 'patch', { bonus_verified_tiers: regula.bonus_verified_tiers }, tokA);
+    if (kopia) await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
+  }
+  record('admin', 'czynność', 'Mój bonus: wykrzyknik w menu liczony jak strona – po zaliczeniu wszystkich z listy znika (staż z poprzedniej umowy)', ok, { note });
+}
+
 // Zakup nowej umowy 12M w zakładce Karnet (10.12): krok 1 – podpis online, krok 2 – zapłata (portfel),
 // karnet „0 / 12” z numerem umowy dopiero po zapłacie; bez podpisu baza odmawia; jedna umowa naraz.
 async function flowZakupUmowy(browser, shotsDir) {
@@ -6399,7 +6450,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6436,6 +6487,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
     if (process.env.ONLY_BONUS_PRORATA) await flowBonusProrata(b, shotsDir);
+    if (process.env.ONLY_BONUS_KROPKA) await flowBonusKropka(b, shotsDir);
     if (process.env.ONLY_WYP_PRZEDLUZENIE) await flowWypowiedzeniePrzedluzenie(b, shotsDir);
     if (process.env.ONLY_ZAKUP_UMOWY) await flowZakupUmowy(b, shotsDir);
     if (process.env.ONLY_KONIEC_KARNETU) await flowKoniecKarnetu();
@@ -6616,6 +6668,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowWypowiedzenieUmowy(browser, shotsDir);
   await flowBonusProrata(browser, shotsDir);
+  await flowBonusKropka(browser, shotsDir);
   await flowWypowiedzeniePrzedluzenie(browser, shotsDir);
   await flowZakupUmowy(browser, shotsDir);
   await flowKoniecKarnetu();
