@@ -23,6 +23,7 @@ import {
 } from '@/lib/umowy';
 import { pdfUmowy, zapiszPlik } from '@/lib/umowaPdf';
 import { umowaZZakupu, zaplacDo } from '@/lib/zakupUmowy';
+import { powiadomAdministratorow } from '@/lib/powiadomAdministratorow';
 
 type Props = {
   supabase: SupabaseClient;
@@ -87,6 +88,14 @@ export default function UmowaPodpis({ supabase, umowa, urodziny, onZamknij, onPo
     const nowa = data as Umowa;
     setU(nowa);
     setTresc(nowa.tresc || '');
+    // powiadomienie push do administratora o podpisanej umowie (decyzja właściciela 09.12.2026)
+    const osoba = [nowa.dane_uczestnika?.imie, nowa.dane_uczestnika?.nazwisko].filter(Boolean).join(' ').trim() || 'Klubowicz';
+    powiadomAdministratorow(
+      '✍️ Podpisana umowa',
+      `${osoba} podpisał(a) umowę: ${NAZWA_RODZAJU[nowa.rodzaj] || 'Umowa 12M'} – ${(NAZWA_TYPU[nowa.typ] || '').toLowerCase()}, `
+        + `${cenaPL(nowa.cena_miesieczna)} / mies., od ${dataPL(nowa.data_od)}.`,
+      nowa.klient_id ? `/raporty/klienci?klient=${nowa.klient_id}` : '/raporty/klienci',
+    );
     onPodpisana?.(nowa);
   };
 
