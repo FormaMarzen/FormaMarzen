@@ -15,6 +15,9 @@ import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
 import WypowiedzenieUmowy from '@/components/WypowiedzenieUmowy';
 import { umowaWypowiedziana } from '@/lib/wypowiedzenieUmowy';
 import { krokPrzedluzenia } from '@/lib/przedluzenieUmowy';
+import UmowaPodpis from '@/components/UmowaPodpis';
+import { dataICzasPL, komunikatBledu, type Umowa } from '@/lib/umowy';
+import { moznaZaplacic, podpisanaUmowaZakupu, przygotujUmoweZakupu, zaplacDo } from '@/lib/zakupUmowy';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
 let globalCreatingLock = false;
@@ -397,6 +400,10 @@ export default function KarnetyPage() {
   const [suspendError, setSuspendError] = useState('');
 
   const [isBuyPassModalOpen, setIsBuyPassModalOpen] = useState(false);
+  // zakup umowy 12M: krok 1 – podpis online (okno), krok 2 – zapłata; podpisana i niezapłacona umowa czeka 3 dni
+  const [umowaZakupuDoPodpisu, setUmowaZakupuDoPodpisu] = useState<Umowa | null>(null);
+  const [umowaZakupuPodpisana, setUmowaZakupuPodpisana] = useState<Umowa | null>(null);
+  const [przygotowujeUmowe, setPrzygotowujeUmowe] = useState(false);
   const [dostepneKarnety, setDostepneKarnety] = useState<any[]>([]);
   const [selectedBuyPass, setSelectedBuyPass] = useState('');
   const [activationMode, setActivationMode] = useState<'today' | 'after'>('today');
@@ -1020,6 +1027,15 @@ export default function KarnetyPage() {
       setIsBuyPassModalOpen(true);
     }, 0);
   }, [currentUser, dostepneKarnety]);
+
+  // Podpisana, jeszcze niezapłacona umowa zakupu (krok 2 z 2) – ramka „Zapłać” w zakładce Karnet.
+  const idKlubowiczaDoUmowy = currentUser?.id ? Number(currentUser.id) : 0;
+  useEffect(() => {
+    if (!idKlubowiczaDoUmowy) return;
+    let anulowano = false;
+    podpisanaUmowaZakupu(supabase, idKlubowiczaDoUmowy).then(u => { if (!anulowano) setUmowaZakupuPodpisana(u); });
+    return () => { anulowano = true; };
+  }, [idKlubowiczaDoUmowy]);
 
   const loadData = async () => {
     try {
@@ -1680,6 +1696,9 @@ export default function KarnetyPage() {
 
   const dostepneKarnetyDoZakupu = dostepneKarnety.filter((defKarnetu) => {
     if (defKarnetu.dostepnyOnline === false) return false;
+    // jedna umowa 12M naraz – kolejną zawiera się przez „Przedłuż umowę” / „Nowa umowa”
+    if ((isContractPassCheck(defKarnetu) || defKarnetu.typ_karnetu === 'Umowa 12 miesięcy')
+        && karnetyList.some((k: any) => isContractPassCheck(k))) return false;
 
     const alreadyOwnedThis = karnetyList.some((k: any) => k.nazwa === defKarnetu.nazwa);
     if (alreadyOwnedThis && defKarnetu.ponownyZakup === false) return false;
@@ -2131,7 +2150,27 @@ export default function KarnetyPage() {
   const handleBuyPassSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser || !selectedBuyPass) return;
-    if (isSubmittingRef.current || isProcessingPayment) return;
+    if (isSubmittingRef.current || isProcessingPayment || przygotowujeUmowe) return;
+
+    // umowa 12M: najpierw podpis online (krok 1), dopiero potem zapłata (krok 2)
+    const defWybranego = dostepneKarnety.find(k => k.nazwa === selectedBuyPass);
+    if (isContractPassCheck(defWybranego) || defWybranego?.typ_karnetu === 'Umowa 12 miesięcy') {
+      const podpisana = umowaZakupuPodpisana && umowaZakupuPodpisana.szczegoly?.nazwa_karnetu === selectedBuyPass
+        ? umowaZakupuPodpisana
+        : await podpisanaUmowaZakupu(supabase, Number(currentUser.id), selectedBuyPass);
+      if (!podpisana) {
+        setPrzygotowujeUmowe(true);
+        try {
+          setUmowaZakupuDoPodpisu(await przygotujUmoweZakupu(supabase, selectedBuyPass));
+        } catch (err) {
+          showToast(komunikatBledu(err, 'Nie udało się przygotować umowy.'), 'error');
+        } finally {
+          setPrzygotowujeUmowe(false);
+        }
+        return;
+      }
+      setUmowaZakupuPodpisana(podpisana);
+    }
 
     isSubmittingRef.current = true;
     setIsProcessingPayment(true);
@@ -2564,6 +2603,7 @@ export default function KarnetyPage() {
           : `Gratulacje! Aktywowano karnet ze środków portfela (${cenaStr}).`, 
         'success'
       );
+      setUmowaZakupuPodpisana(null);
       setSelectedBuyPass('');
       setPendingQuantityPassData(null);
       setIsBuyPassModalOpen(false);
@@ -3306,6 +3346,31 @@ export default function KarnetyPage() {
             </div>
           </div>
         )}
+
+        {/* PODPISANA UMOWA ZAKUPU CZEKA NA ZAPŁATĘ (KROK 2 Z 2) – 3 DNI OD PODPISU */}
+        {umowaZakupuPodpisana && !karnetyList.some(isContractPassCheck) && (() => {
+          const termin = zaplacDo(umowaZakupuPodpisana);
+          const nazwa = String(umowaZakupuPodpisana.szczegoly?.nazwa_karnetu || '');
+          if (!termin || !moznaZaplacic(umowaZakupuPodpisana) || !dostepneKarnety.some(k => k.nazwa === nazwa)) return null;
+          return (
+            <section data-testid="zakup-umowy-zaplac" className="bg-gradient-to-r from-emerald-50 to-sky-50 border-2 border-emerald-400 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-full bg-emerald-100 border border-emerald-300 flex items-center justify-center text-xl shrink-0">💳</div>
+                <div>
+                  <h2 className="text-sm sm:text-base font-black text-emerald-950 uppercase tracking-wide">Umowa podpisana – czeka na zapłatę</h2>
+                  <p className="text-[11px] sm:text-xs text-emerald-900/90 font-medium">
+                    {nazwa}. Zapłać za pierwszy miesiąc do {dataICzasPL(termin)} – potem umowa przepada i trzeba ją podpisać od nowa.
+                  </p>
+                </div>
+              </div>
+              <button type="button" data-testid="zakup-umowy-zaplac-otworz"
+                onClick={() => { resetDiscountState(); setActivationMode('today'); setSelectedBuyPass(nazwa); setIsBuyPassModalOpen(true); }}
+                className="bg-emerald-600 hover:bg-emerald-700 text-white font-black px-4 py-2.5 rounded-xl cursor-pointer text-xs uppercase tracking-wider shrink-0">
+                Zapłać
+              </button>
+            </section>
+          );
+        })()}
 
         {/* PRZEDŁUŻENIE UMOWY 12M (OSTATNI MIESIĄC UMOWY I BONUS ZA ZAWIESZENIE) – POKAZUJE SIĘ TYLKO, GDY MOŻNA */}
         <PrzedluzenieUmowy supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny}
@@ -4252,6 +4317,11 @@ export default function KarnetyPage() {
           const currentWalletNum = Math.max(0, parseFloat((currentUser.Portfel || currentUser.portfel || currentUser.wallet || '0').replace(/[^0-9.-]/g, "")) || 0);
           const walletDeduction = (useWalletFunds && discountedPrice > 0) ? Math.min(currentWalletNum, discountedPrice) : 0;
           const amountToPayGateway = Math.max(0, discountedPrice - walletDeduction);
+          // umowa 12M: najpierw podpis online (krok 1), potem zapłata (krok 2)
+          const wymagaPodpisu = !!selectedPassDef && (isContract || isContractPassCheck(selectedPassDef));
+          const umowaGotowaDoZaplaty = wymagaPodpisu && !!umowaZakupuPodpisana
+            && umowaZakupuPodpisana.szczegoly?.nazwa_karnetu === selectedBuyPass
+            && moznaZaplacic(umowaZakupuPodpisana);
 
           return (
             <div className="fixed inset-0 bg-slate-950/60 z-[60] flex items-center justify-center p-4 backdrop-blur-sm animate-in fade-in">
@@ -4320,7 +4390,7 @@ export default function KarnetyPage() {
                       <div className="font-black uppercase tracking-wider text-[11px]">Kalkulacja umowy 12 miesięcy:</div>
                       <div className="text-[11px] space-y-1">
                         <div className="flex justify-between">
-                          <span>Wyrównanie za bieżący m-c ({contractInfo.remainingDays}/${contractInfo.totalDaysInMonth} dni):</span>
+                          <span>Wyrównanie za bieżący m-c ({contractInfo.remainingDays}/{contractInfo.totalDaysInMonth} dni):</span>
                           <strong>{contractInfo.proRataFirstMonth.toFixed(2)} PLN</strong>
                         </div>
                         <div className="flex justify-between text-slate-600">
@@ -4333,6 +4403,20 @@ export default function KarnetyPage() {
                         </div>
                       </div>
                     </div>
+                  )}
+
+                  {selectedBuyPass && wymagaPodpisu && (
+                    umowaGotowaDoZaplaty ? (
+                      <div data-testid="zakup-umowy-podpisana" className="bg-emerald-50 border border-emerald-300 text-emerald-950 p-3 rounded-xl text-[11px] font-bold space-y-0.5">
+                        <div>✓ Umowa podpisana {dataICzasPL(umowaZakupuPodpisana?.podpisano_at)}.</div>
+                        <div className="font-medium">Krok 2 z 2: zapłać za pierwszy miesiąc do {dataICzasPL(zaplacDo(umowaZakupuPodpisana!))} – potem umowa przepada.</div>
+                      </div>
+                    ) : (
+                      <div data-testid="zakup-umowy-kroki" className="bg-sky-50 border border-sky-200 text-sky-950 p-3 rounded-xl text-[11px] space-y-0.5">
+                        <div className="font-black">Krok 1 z 2: podpis umowy online</div>
+                        <div className="font-medium">Uzupełnisz dane do umowy, przeczytasz ją i podpiszesz. Krok 2: zapłata za dni do końca miesiąca (masz na nią 3 dni od podpisu). Karnet pojawi się po zapłacie.</div>
+                      </div>
+                    )
                   )}
 
                   {selectedBuyPass && selectedPassDef && discountedPrice > 0 && (
@@ -4478,11 +4562,16 @@ export default function KarnetyPage() {
                     </button>
                     <button 
                       type="submit" 
-                      disabled={isProcessingPayment}
+                      disabled={isProcessingPayment || przygotowujeUmowe}
+                      data-testid="kup-karnet-zatwierdz"
                       className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-black px-6 py-3 rounded-xl uppercase transition-colors shadow-sm cursor-pointer"
                     >
                       {isProcessingPayment 
                         ? 'Aktywowanie / Łączenie...' 
+                        : przygotowujeUmowe
+                        ? 'Przygotowuję umowę...'
+                        : wymagaPodpisu && !umowaGotowaDoZaplaty
+                        ? 'PODPISZ UMOWĘ (KROK 1 Z 2)'
                         : discountedPrice === 0
                         ? 'DODAJ KARNET DO KONTA (BEZPŁATNY)'
                         : amountToPayGateway > 0 
@@ -4495,6 +4584,13 @@ export default function KarnetyPage() {
             </div>
           );
         })()}
+
+        {/* PODPIS UMOWY KUPOWANEJ W ZAKŁADCE KARNET (KROK 1 Z 2) */}
+        {umowaZakupuDoPodpisu && (
+          <UmowaPodpis supabase={supabase} umowa={umowaZakupuDoPodpisu} urodziny={currentUser.birthDate || currentUser.Urodziny}
+            onPodpisana={u => setUmowaZakupuPodpisana(u)}
+            onZamknij={() => setUmowaZakupuDoPodpisu(null)} />
+        )}
 
         {/* TOAST DLA KLUBOWICZA */}
         {toast && (

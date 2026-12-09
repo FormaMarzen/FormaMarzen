@@ -27,6 +27,7 @@ import {
   type Umowa,
 } from '@/lib/umowy';
 import { pdfUmowy, zapiszPlik } from '@/lib/umowaPdf';
+import { umowaZZakupu, zakupBezSkutku } from '@/lib/zakupUmowy';
 
 type Props = {
   supabase: SupabaseClient;
@@ -85,7 +86,9 @@ export default function UmowyKlienta({ supabase, klientId, urodziny, tryb, karne
   }, [supabase, id]);
 
   if (!id) return null;
-  if (tryb === 'klubowicz' && (!wczytane || umowy.length === 0)) return null;
+  // klubowicz nie widzi niedokończonych zakupów (umowa z zakładki Karnet bez podpisu albo przepadła)
+  const widoczne = tryb === 'klubowicz' ? umowy.filter(u => !zakupBezSkutku(u)) : umowy;
+  if (tryb === 'klubowicz' && (!wczytane || widoczne.length === 0)) return null;
 
   const przygotuj = async () => {
     setBlad('');
@@ -181,11 +184,11 @@ export default function UmowyKlienta({ supabase, klientId, urodziny, tryb, karne
 
       {!wczytane ? (
         <div className="text-slate-400 italic">Wczytywanie…</div>
-      ) : umowy.length === 0 ? (
+      ) : widoczne.length === 0 ? (
         <div className="text-slate-500">Brak umów zawartych w aplikacji.</div>
       ) : (
         <div className="space-y-2">
-          {umowy.map(u => {
+          {widoczne.map(u => {
             const s = opisStanu(u);
             const kor = korekty.filter(k => k.umowa_id === u.id);
             return (
@@ -193,7 +196,7 @@ export default function UmowyKlienta({ supabase, klientId, urodziny, tryb, karne
                 <div className="flex items-start justify-between gap-2 flex-wrap">
                   <div className="min-w-0">
                     <div className="font-black text-slate-900">{NAZWA_RODZAJU[u.rodzaj] || u.rodzaj}</div>
-                    <div className="text-[11px] text-slate-500">{NAZWA_TYPU[u.typ] || u.typ} • {dataPL(u.data_od)} – {dataPL(u.data_do)} • {cenaPL(u.cena_miesieczna)} / mies.</div>
+                    <div className="text-[11px] text-slate-500">{NAZWA_TYPU[u.typ] || u.typ}{umowaZZakupu(u) ? ' (zakup w aplikacji)' : ''} • {dataPL(u.data_od)} – {dataPL(u.data_do)} • {cenaPL(u.cena_miesieczna)} / mies.</div>
                   </div>
                   <span data-testid="umowa-stan" className={`text-[11px] font-black border rounded-lg px-2 py-1 ${kolorStanu[s.stan]}`}>{s.tekst}</span>
                 </div>

@@ -4121,6 +4121,152 @@ async function flowWypowiedzenieUmowy(browser, shotsDir) {
   }
 }
 
+// Zakup nowej umowy 12M w zakładce Karnet (10.12): krok 1 – podpis online, krok 2 – zapłata (portfel),
+// karnet „0 / 12” z numerem umowy dopiero po zapłacie; bez podpisu baza odmawia; jedna umowa naraz.
+async function flowZakupUmowy(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",rabat,discount,system_discount_offset,"hasLostContinuity",has_lost_continuity,"cyklCiaglosci","Wygasa","Cena",urodziny_rabat_rok,"Urodziny",umowa_oplacona_do,"blokadaDo","powodBlokady"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const blad = r => (r && r.message) || '';
+  const ustaw = async (kwota) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota, Portfel: `${kwota.toFixed(2)} PLN` }, tokA);
+  };
+  const anulujCzekajace = async () => {
+    const czek = await rest(`umowy?select=id&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
+    for (const u of (Array.isArray(czek) ? czek : [])) await rest('rpc/umowa_anuluj', 'post', { p_umowa_id: u.id }, tokA);
+  };
+  const NAZWA = 'OPEN - umowa 12 miesięcy';
+  const start = new Date().toISOString();
+  const dzis = dzisWarszawa();
+  const [rr, mm] = dzis.split('-').map(Number);
+  const eom = new Date(Date.UTC(rr, mm, 0)).toISOString().slice(0, 10);
+  const koniec = new Date(Date.UTC(rr + 1, mm, 0)).toISOString().slice(0, 10);
+  const UR = mm === 9 ? '1990-03-05' : '1990-09-05';
+  const P1 = robotPesel(UR, 3000 + (Date.now() % 6000));
+  const D1 = robotDowod('ZAK', String(10000 + (Date.now() % 89999)));
+  const ctx = () => browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await anulujCzekajace();
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR, rabat: 0, urodziny_rabat_rok: null, blokadaDo: null, powodBlokady: null, karnetyKlubowicza: [], hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    const dane = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Zakupowa 3, 72-600 Świnoujście' }, tokA);
+    if (blad(dane)) throw new Error('dane do umowy: ' + blad(dane));
+    await ustaw(1000);
+
+    // 1. zabezpieczenia w bazie: gość nie przygotuje umowy, karnet spoza umów odrzucony, bez podpisu nie ma zakupu,
+    //    automat „przepadania” uruchamia tylko serwer
+    const rGosc = await rest('rpc/umowa_zakup_przygotuj', 'post', { p_nazwa: NAZWA }, TEST_ANON);
+    const rInny = await rest('rpc/umowa_zakup_przygotuj', 'post', { p_nazwa: '5 wejść' }, tokK);
+    const rBez = await rest('rpc/karnet_kup_portfelem', 'post', { p_nazwa: NAZWA, p_cena: 100, p_karnet: { waznyDo: eom, cykl: 1, rata: '0 / 12', isContract12M: true }, p_profil: {}, p_kod_id: null }, tokK);
+    const rWygA = await rest('rpc/umowy_zakup_wygas', 'post', { p_wykonaj: false }, tokA);
+    const rWygK = await rest('rpc/umowy_zakup_wygas', 'post', { p_wykonaj: false }, tokK);
+    const po1 = await stan();
+    const bezTekst = blad(rBez) || JSON.stringify(rBez || '');
+    record('klubowicz', 'zabezpieczenie', 'zakup umowy: bez podpisu umowy baza nie sprzeda karnetu umowy; gość i karnet spoza umów odrzucone; automat przepadania tylko na serwerze',
+      !!blad(rGosc) && !!blad(rInny) && /podpisz umowę/i.test(bezTekst) && !!blad(rWygA) && !!blad(rWygK)
+        && Number(po1.portfel) === 1000 && (po1.karnetyKlubowicza || []).length === 0,
+      { note: `gość: ${blad(rGosc).slice(0, 30)} | 5 wejść: ${blad(rInny).slice(0, 40)} | bez podpisu: ${bezTekst.slice(0, 60)} | automat: ${blad(rWygA).slice(0, 25)}/${blad(rWygK).slice(0, 25)}` });
+
+    // 2. klubowicz: „Kup nowy karnet” → umowa → „Podpisz umowę (krok 1 z 2)” → zgody → podpis → „Przejdź do zapłaty”
+    //    → zamknięcie okna zakupu → ramka „czeka na zapłatę” → „Zapłać” → portfel → karnet „0 / 12” z numerem umowy
+    let okK = false, noteK = '';
+    const cK = await ctx();
+    try {
+      const pk = await cK.newPage();
+      pk.on('dialog', d => d.accept().catch(() => {}));
+      await login(pk, 'klubowicz');
+      await pk.goto(BASE_URL + '/karnet');
+      await waitForApp(pk);
+      await pk.getByRole('button', { name: /KUP NOWY KARNET/ }).first().click();
+      const wybor = pk.locator('#buy-pass-form select').first();
+      await wybor.waitFor({ timeout: 15000 });
+      await wybor.selectOption(NAZWA);
+      await pk.locator('[data-testid="zakup-umowy-kroki"]').waitFor({ timeout: 10000 });
+      const przycisk = pk.locator('[data-testid="kup-karnet-zatwierdz"]');
+      const etykieta1 = await przycisk.innerText();
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_krok1.png') }).catch(() => {});
+      await przycisk.click();
+      const okno = pk.locator('[data-testid="umowa-podpis"]');
+      await okno.waitFor({ timeout: 20000 });
+      await pk.waitForFunction(p => (document.querySelector('[data-testid="umowa-podpis-tresc"]')?.textContent || '').includes('PESEL: ' + p), P1, { timeout: 20000 });
+      const cenaOkna = await okno.locator('[data-testid="umowa-podpis-cena"]').innerText();
+      await okno.locator('[data-testid="umowa-zgoda-umowa"]').check();
+      await okno.locator('[data-testid="umowa-zgoda-start"]').check();
+      await okno.locator('[data-testid="umowa-zgoda-dane"]').check();
+      await okno.locator('[data-testid="umowa-podpisz"]').click();
+      await okno.locator('[data-testid="umowa-podpis-krok2"]').waitFor({ timeout: 20000 });
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_podpisana.png') }).catch(() => {});
+      // w bazie: umowa podpisana, karnetu jeszcze nie ma; druga umowa do podpisu – dopiero po zapłacie odmowa
+      const [u] = await rest(`umowy?select=id,status,typ,data_od,data_do,cena_miesieczna,szczegoly&klient_id=eq.${kid}&status=eq.podpisana&utworzono_at=gte.${encodeURIComponent(start)}&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
+      const przedZaplata = (await stan()).karnetyKlubowicza || [];
+      await okno.locator('[data-testid="umowa-podpis-do-zaplaty"]').click();
+      await okno.waitFor({ state: 'detached', timeout: 10000 });
+      await pk.locator('[data-testid="zakup-umowy-podpisana"]').waitFor({ timeout: 10000 });
+      // zamknięcie okna zakupu i powrót przez ramkę „Umowa podpisana – czeka na zapłatę”
+      await pk.locator('#buy-pass-form').getByRole('button', { name: /^Anuluj$/ }).click();
+      await pk.reload();
+      await waitForApp(pk);
+      const ramka = pk.locator('[data-testid="zakup-umowy-zaplac"]');
+      await ramka.waitFor({ timeout: 30000 });
+      await ramka.scrollIntoViewIfNeeded().catch(() => {});
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_czeka_na_zaplate.png') }).catch(() => {});
+      await ramka.locator('[data-testid="zakup-umowy-zaplac-otworz"]').click();
+      await pk.locator('[data-testid="zakup-umowy-podpisana"]').waitFor({ timeout: 15000 });
+      await pk.locator('#buy-pass-form input[type="checkbox"]').first().check({ timeout: 10000 });
+      const etykieta2 = await przycisk.innerText();
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_krok2.png') }).catch(() => {});
+      await przycisk.click();
+      await pk.getByText(/Aktywowano karnet ze środków portfela/).first().waitFor({ timeout: 25000 }).catch(() => {});
+      await pk.waitForTimeout(2000);
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_karnet.png') }).catch(() => {});
+      const po = await stan();
+      const karnety = po.karnetyKlubowicza || [];
+      const k = karnety.find(x => x.nazwa === NAZWA) || {};
+      const [uPo] = u ? await rest(`umowy?select=szczegoly&id=eq.${u.id}`, 'get', undefined, tokA) || [] : [];
+      const sz = uPo?.szczegoly || {};
+      const zaplacono = Math.round((1000 - Number(po.portfel)) * 100) / 100;
+      const ramkaPo = await pk.locator('[data-testid="zakup-umowy-zaplac"]').count();
+      okK = /PODPISZ UMOWĘ/.test(etykieta1) && /OPŁAĆ ZE ŚRODKÓW PORTFELA/.test(etykieta2) && /289/.test(cenaOkna)
+        && !!u && u.typ === 'nowa' && u.data_od === dzis && u.data_do === koniec && u.szczegoly?.zakup === 'tak' && u.szczegoly?.nazwa_karnetu === NAZWA
+        && przedZaplata.length === 0
+        && karnety.length === 1 && Number(k.umowaId) === Number(u.id) && k.waznyDo === eom && (k.isContract12M === true || k.isContract12M === 'true')
+        && String(sz.karnet_nowy_id) === String(k.id) && !!sz.oplacono_at
+        && zaplacono > 0 && Math.abs(zaplacono - Number(u.szczegoly?.prorata_kwota)) < 0.02 && ramkaPo === 0;
+      noteK = `przyciski: „${etykieta1.trim()}” → „${etykieta2.trim()}” | umowa ${u && u.id} ${u && u.data_od}–${u && u.data_do}, cena okna ${cenaOkna} | przed zapłatą karnetów ${przedZaplata.length} | karnet ${k.rata} do ${k.waznyDo}, umowaId ${k.umowaId} | umowa→karnet ${sz.karnet_nowy_id} | zapłacono ${zaplacono} (prorata ${u && u.szczegoly?.prorata_kwota})`;
+    } catch (e) {
+      for (const pg of cK.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_zakup_umowy_blad.png') }).catch(() => {});
+      noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 140);
+    }
+    await cK.close();
+    record('klubowicz', 'czynność', 'zakup umowy: krok 1 podpis online (dane, 3 zgody) → krok 2 zapłata z portfela (także z ramki „czeka na zapłatę”) → karnet z numerem umowy', okK, { note: noteK });
+
+    // 3. jedna umowa naraz: z umową 12M nie przygotujesz drugiej ani nie zapłacisz drugi raz tą samą umową
+    const rDruga = await rest('rpc/umowa_zakup_przygotuj', 'post', { p_nazwa: NAZWA }, tokK);
+    const rPonownie = await rest('rpc/karnet_kup_portfelem', 'post', { p_nazwa: NAZWA, p_cena: 100, p_karnet: { waznyDo: eom, cykl: 1, rata: '0 / 12', isContract12M: true }, p_profil: {}, p_kod_id: null }, tokK);
+    const po3 = await stan();
+    const ponTekst = blad(rPonownie) || JSON.stringify(rPonownie || '');
+    record('klubowicz', 'zabezpieczenie', 'zakup umowy: z umową 12M nie można przygotować drugiej ani kupić drugiego karnetu umowy',
+      /Masz już umowę/.test(blad(rDruga)) && !/"ok":true/.test(ponTekst) && (po3.karnetyKlubowicza || []).length <= 1,
+      { note: `druga: ${blad(rDruga).slice(0, 50)} | ponownie: ${ponTekst.slice(0, 60)}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'zakup umowy', false, { note: e.message.split('\n')[0].slice(0, 160) });
+  } finally {
+    await anulujCzekajace();
+    const od = encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString());
+    await rest(`transakcje?klient_id=eq.${kid}&created_at=gte.${od}`, 'delete', undefined, tokA);
+    await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${od}`, 'delete', undefined, tokA);
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+      await ustaw(Number(portfel) || 0).catch(() => {});
+    }
+  }
+}
+
 // „Automatyczne zapisy” (06.12): jeden klucz DD/MM (bez niewidocznych duplikatów z kropką) i bez zapisów w dni wydarzeń klubu.
 async function flowAutomatyczneZapisyWydarzenie(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -6049,7 +6195,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6085,6 +6231,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_UMOWY) await flowUmowy(b, shotsDir);
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
+    if (process.env.ONLY_ZAKUP_UMOWY) await flowZakupUmowy(b, shotsDir);
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
     await b.close();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6261,6 +6408,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowUmowy(browser, shotsDir);
   await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowWypowiedzenieUmowy(browser, shotsDir);
+  await flowZakupUmowy(browser, shotsDir);
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
   await flowPortfelBezKarnetuUI(browser, shotsDir);
   await flowPortfelBonusDb();

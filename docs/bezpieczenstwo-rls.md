@@ -539,3 +539,15 @@ dzień po końcu okresu wypowiedzenia. `karnet_zawies` – odmowa w okresie wypo
 się normalnie). Robot sprawdza wszystkie odmowy i oba widoki (Karnet, profil klienta).
 Cofnięcie: `supabase/rollback/20261221090000_umowy_wypowiedzenie.sql` (tabela zostaje; karnety z wypowiedzeniem –
 ręcznie).
+
+**10.12.2026 – zakup nowej umowy w zakładce Karnet (migracja `20261222090000_umowy_zakup`):** krok 1 – podpis online,
+krok 2 – zapłata (portfel albo AutoPay). `umowa_zakup_przygotuj(nazwa)` – tylko zalogowany klubowicz, dla siebie;
+tylko karnet umowy z cennika (cena z cennika, nie z telefonu); odmowa, gdy ma już umowę 12M albo czeka na niego
+umowa przygotowana przez klub; poprzedni niedokończony zakup anulowany. Umowa od dziś do końca miesiąca za 12 miesięcy,
+3 dni na podpis. `karnet_kup_rdzen` (portfel i AutoPay): karnet umowy tylko z podpisaną umową zakupu tego samego
+karnetu sprzed mniej niż 3 dni, jeszcze nieopłaconą, i bez innej umowy 12M; karnet dostaje numer umowy (`umowaId`),
+umowa – numer karnetu i czas zapłaty (drugi raz tą samą umową – odmowa). Zmiana ceny w cenniku po podpisie – odmowa
+(zakup od nowa). `umowy_zakup_wygas` – tylko serwer (co godzinę): podpisana i niezapłacona przez 3 dni → anulowana
++ wiadomość na czacie; niepodpisana po terminie → anulowana. Na ekranie klubowicz nie widzi niedokończonych zakupów
+w „Moje umowy”, a pasek „Masz umowę do podpisania” ich nie pokazuje. Robot sprawdza odmowy i cały zakup na ekranie.
+Cofnięcie: `supabase/rollback/20261222090000_umowy_zakup.sql` (+ wklejenie poprzedniej wersji `karnet_kup_rdzen`).
