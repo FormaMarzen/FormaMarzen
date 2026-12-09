@@ -551,3 +551,13 @@ umowa – numer karnetu i czas zapłaty (drugi raz tą samą umową – odmowa).
 + wiadomość na czacie; niepodpisana po terminie → anulowana. Na ekranie klubowicz nie widzi niedokończonych zakupów
 w „Moje umowy”, a pasek „Masz umowę do podpisania” ich nie pokazuje. Robot sprawdza odmowy i cały zakup na ekranie.
 Cofnięcie: `supabase/rollback/20261222090000_umowy_zakup.sql` (+ wklejenie poprzedniej wersji `karnet_kup_rdzen`).
+
+**10.12.2026 – powiadomienia o końcu karnetu (migracja `20261223090000_karnety_powiadomienia`):** nowa tabela
+`karnety_powiadomienia` (dziennik wysłanych wiadomości: klubowicz, rodzaj, karnet, treść, czas push) – odczyt tylko
+administrator, zapis tylko przez funkcję (brak praw do zapisu wprost). `karnety_powiadomienia_wyslij(wykonaj, teraz)` –
+tylko serwer (co godzinę, minuta 23, wysyłka 9:00–21:59): 3 dni przed końcem ważności, ostatnie wejście, dzień bufora
+(karnety powyżej 150 zł – z prawdziwym rabatem i bonusem w portfelu), koniec karnetu do 150 zł; każda wiadomość raz;
+pomija umowy 12M, Medicover, karnety zawieszone i oczekujące oraz klubowiczów z innym ważnym albo kupionym następnym
+karnetem. Wiadomość na czacie wpisuje baza, push wysyła `/api/karnety-koniec` (klucz harmonogramu; treść z dziennika,
+każdy wpis raz – `push_at`). Robot sprawdza odmowy dla gościa, klubowicza, trenera i administratora oraz klucz.
+Cofnięcie: `supabase/rollback/20261223090000_karnety_powiadomienia.sql`.
