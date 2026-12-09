@@ -4121,6 +4121,46 @@ async function flowWypowiedzenieUmowy(browser, shotsDir) {
   }
 }
 
+// „Mój bonus” w trakcie proraty przed przedłużoną umową (09.12.2026): prorata nie dolicza miesiąca do stażu,
+// ale nie przerywa ciągłości – staż jak po pełnej umowie (12); rata „Prorata” nie może dawać 1 miesiąca.
+async function flowBonusProrata(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const pola = '"karnetyKlubowicza","hasLostContinuity",has_lost_continuity,"cyklCiaglosci","Wygasa"';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const iso = d => d.toISOString().slice(0, 10);
+  const [rr, mm] = dzisWarszawa().split('-').map(Number);
+  const prorataOd = iso(new Date(Date.UTC(rr, mm, 1))), prorataDo = iso(new Date(Date.UTC(rr, mm + 1, 0)));
+  const start = iso(new Date(Date.UTC(rr, mm + 1, 1))), koniec = iso(new Date(Date.UTC(rr + 1, mm + 1, 0)));
+  const karnet = { id: 1790000000901, nazwa: 'OPEN - umowa 12 miesięcy', cena: '275.00 PLN', cykl: 1, rata: 'Prorata', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: prorataDo, pozostaloWejsc: null, bonusClaimed: true, bonusActivated: true,
+    statusTekst: `Umowa 12M (Prorata do ${prorataDo} • nowa umowa od ${start})`,
+    przedluzenie: { typ: 'przedluzenie', cena: 275, nazwa: 'OPEN - umowa 12 miesięcy', start, koniec, rodzaj: 'open', ciaglosc: true,
+      umowa_id: null, bonus_dni: 0, podpisano: dzisWarszawa(), prorata_od: prorataOd, prorata_do: prorataDo, prorata_kwota: 100, prorata_oplacona: true } };
+  let ok = false, note = '';
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [karnet], hasLostContinuity: false, has_lost_continuity: false }, tokA);
+    const pg = await ctx.newPage();
+    await login(pg, 'klubowicz');
+    await pg.goto(BASE_URL + '/twoj-bonus');
+    const staz = pg.locator('text=/Twój staż:/').first();
+    await staz.waitFor({ timeout: 40000 });
+    const tekst = (await staz.innerText()).replace(/\s+/g, ' ');
+    await staz.scrollIntoViewIfNeeded().catch(() => {});
+    await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_bonus_prorata.png') }).catch(() => {});
+    ok = /Twój staż: 12 miesięcy/.test(tekst);
+    note = `„${tekst.slice(0, 60)}”`;
+  } catch (e) {
+    note += ' błąd: ' + e.message.split('\n')[0].slice(0, 140);
+  } finally {
+    await ctx.close();
+    if (kopia) await rest(`klienci?id=eq.${kid}`, 'patch', kopia, tokA);
+  }
+  record('klubowicz', 'czynność', 'Mój bonus: w trakcie proraty przed przedłużoną umową staż jak po pełnej umowie (12 miesięcy), ciągłość nieprzerwana', ok, { note });
+}
+
 // Zakup nowej umowy 12M w zakładce Karnet (10.12): krok 1 – podpis online, krok 2 – zapłata (portfel),
 // karnet „0 / 12” z numerem umowy dopiero po zapłacie; bez podpisu baza odmawia; jedna umowa naraz.
 async function flowZakupUmowy(browser, shotsDir) {
@@ -6232,7 +6272,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6268,6 +6308,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_UMOWY) await flowUmowy(b, shotsDir);
     if (process.env.ONLY_PRZEDLUZENIE) await flowPrzedluzenieUmowy(b, shotsDir);
     if (process.env.ONLY_WYPOWIEDZENIE) await flowWypowiedzenieUmowy(b, shotsDir);
+    if (process.env.ONLY_BONUS_PRORATA) await flowBonusProrata(b, shotsDir);
     if (process.env.ONLY_ZAKUP_UMOWY) await flowZakupUmowy(b, shotsDir);
     if (process.env.ONLY_KONIEC_KARNETU) await flowKoniecKarnetu();
     if (process.env.ONLY_ZAWODY) { await flowHyroxZawody(b, shotsDir); await flowHyroxListaStartowa(b, shotsDir); }
@@ -6446,6 +6487,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowUmowy(browser, shotsDir);
   await flowPrzedluzenieUmowy(browser, shotsDir);
   await flowWypowiedzenieUmowy(browser, shotsDir);
+  await flowBonusProrata(browser, shotsDir);
   await flowZakupUmowy(browser, shotsDir);
   await flowKoniecKarnetu();
   await flowAutomatyczneZapisyWydarzenie(browser, shotsDir);
