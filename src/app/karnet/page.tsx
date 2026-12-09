@@ -12,6 +12,8 @@ import { czyMedicover, medicoverPrzedluzenie } from '@/lib/medicover';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
 import UmowyKlienta from '@/components/UmowyKlienta';
 import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
+import WypowiedzenieUmowy from '@/components/WypowiedzenieUmowy';
+import { umowaWypowiedziana } from '@/lib/wypowiedzenieUmowy';
 import { krokPrzedluzenia } from '@/lib/przedluzenieUmowy';
 
 // GLOBALNA BLOKADA (Zabezpieczenie przed podwójnym renderowaniem React Strict Mode)
@@ -3137,7 +3139,8 @@ export default function KarnetyPage() {
     if (isGloballyBlocked || isLocallyBlocked) return false;
 
     const isActive = !k.statusTekst?.includes('Oczekujący') && !k.zawieszonyOd && k.waznyDo;
-    return isActive;
+    // umowa wypowiedziana: w okresie wypowiedzenia nie można zawiesić karnetu
+    return isActive && !umowaWypowiedziana(k);
   });
 
   const suspendedPasses = karnetyList.filter((k: any) => k.zawieszonyOd && isPassCurrentlySuspended(k, todayStr));
@@ -3311,6 +3314,10 @@ export default function KarnetyPage() {
 
         {/* MOJE UMOWY (ZAWARTE W APLIKACJI): PODPIS, PDF, KOREKTY – POKAZUJE SIĘ TYLKO, GDY SĄ */}
         <UmowyKlienta supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny} tryb="klubowicz" />
+
+        {/* WYPOWIEDZENIE UMOWY 12M (3-MIESIĘCZNY OKRES) – POKAZUJE SIĘ PRZY UMOWIE W TRAKCIE ALBO WYPOWIEDZIANEJ */}
+        <WypowiedzenieUmowy supabase={supabase} klientId={currentUser.id} tryb="klubowicz" onZmiana={() => window.location.reload()}
+          wersjaKarnetow={rawKarnetyList.map((k: any) => `${k?.id}:${k?.rata}:${k?.waznyDo}`).join('|')} />
 
         {/* BANER URODZINOWY */}
         {birthdayStatus.isBirthdayWindow && (
@@ -3673,6 +3680,10 @@ export default function KarnetyPage() {
                     }
 
                     if (activePassesForSuspend.length === 0) {
+                      if (karnetyList.some((k: any) => umowaWypowiedziana(k))) {
+                        showToast('Umowa jest wypowiedziana – w okresie wypowiedzenia nie można zawiesić karnetu.', 'info');
+                        return;
+                      }
                       showToast('Nie posiadasz aktualnie aktywnego karnetu, który można by zawiesić.', 'info');
                       return;
                     }

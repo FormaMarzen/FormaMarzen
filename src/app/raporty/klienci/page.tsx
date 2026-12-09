@@ -12,6 +12,7 @@ import OplacRateUmowy from '@/components/OplacRateUmowy';
 import DaneDoUmowy from '@/components/DaneDoUmowy';
 import UmowyKlienta from '@/components/UmowyKlienta';
 import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
+import WypowiedzenieUmowy from '@/components/WypowiedzenieUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
@@ -4172,6 +4173,16 @@ export default function KlienciPage() {
                 klientId={profileClient.id}
                 tryb="admin"
                 onZmiana={() => setUmowyWersja(v => v + 1)}
+              />
+
+              {/* Wypowiedzenie umowy za klubowicza (3 miesiące / ważne powody / natychmiast) i cofnięcie */}
+              <WypowiedzenieUmowy
+                key={`wypowiedzenie-${profileClient.id}`}
+                supabase={supabase}
+                klientId={profileClient.id}
+                tryb="admin"
+                wersjaKarnetow={safeJsonParse(profileClient.karnetyKlubowicza, []).map((k: any) => `${k?.id}:${k?.rata}:${k?.waznyDo}`).join('|')}
+                onZmiana={() => { setUmowyWersja(v => v + 1); loadData(profileClient.id); }}
               />
 
               {/* Umowy online (przygotowanie do podpisu, podpisane, PDF, korekty) */}

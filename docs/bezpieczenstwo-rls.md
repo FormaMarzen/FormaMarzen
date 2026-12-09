@@ -521,3 +521,21 @@ bonus w portfelu wygasa, własne pieniądze zostają), wypisanie z przyszłych z
 `utrata_ciaglosci`), wiadomość na czacie, wpis w `karnety_bufor_dziennik` – chyba że został inny ważny karnet
 (wtedy bez wypisania; ciągłość zostaje przy umowie albo karnecie powyżej 150 zł).
 Cofnięcie: `supabase/rollback/20261220090000_umowy_koniec_bez_przedluzenia.sql` (usunięte karnety – ręcznie z historii).
+
+**09.12.2026 – wypowiedzenie umowy (migracja `20261221090000_umowy_wypowiedzenie`):** nowa tabela
+`umowy_wypowiedzenia` (dowód: kto, kiedy – czas z serwera, e-mail konta, IP, urządzenie, rodzaj, powód, cofnięcie).
+Odczyt: administrator wszystkie, klubowicz tylko swoje; zapis tylko przez funkcje (brak praw do zapisu wprost).
+`umowa_wypowiedzenie_stan(klient)` – plan dla zalogowanego (klubowicz: swój, tylko 3 miesiące; administrator: każdy
+klient, trzy rodzaje); bez IP i urządzenia w historii. `umowa_wypowiedz(karnet, rodzaj, potwierdzam, powód, klient,
+urządzenie)` – klubowicz tylko swoją umowę i tylko 3 miesiące (od 1. dnia następnego miesiąca, do końca miesiąca);
+za klubowicza i inne rodzaje (ważne powody – 1 miesiąc, natychmiast) tylko administrator, z wymaganym powodem;
+trener – odmowa; bez potwierdzenia skutków – odmowa. Umowa, która i tak kończy się przed końcem okresu
+wypowiedzenia (ostatnia rata, bonus, prorata, przedłużenie) – „nie trzeba wypowiadać”. Skutki: ostatnia rata
+skrócona (np. 5 / 12 → 5 / 8), bonus za zawieszenie przepada, przygotowane przedłużenie do podpisu anulowane,
+wpis w historii (`umowa_wypowiedzenie`), wiadomość na czacie. Natychmiast: karnet usuwany od razu przez
+`umowy_koniec_usun` (utrata ciągłości jak przy końcu umowy). `umowa_wypowiedzenie_cofnij(id)` – tylko administrator,
+nie dla „natychmiast”. `umowy_koniec_usun` – nowy parametr klienta, nadal tylko serwer; usuwa wypowiedzianą umowę
+dzień po końcu okresu wypowiedzenia. `karnet_zawies` – odmowa w okresie wypowiedzenia (trwające zawieszenie kończy
+się normalnie). Robot sprawdza wszystkie odmowy i oba widoki (Karnet, profil klienta).
+Cofnięcie: `supabase/rollback/20261221090000_umowy_wypowiedzenie.sql` (tabela zostaje; karnety z wypowiedzeniem –
+ręcznie).
