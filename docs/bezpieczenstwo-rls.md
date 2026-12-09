@@ -561,3 +561,11 @@ pomija umowy 12M, Medicover, karnety zawieszone i oczekujące oraz klubowiczów 
 karnetem. Wiadomość na czacie wpisuje baza, push wysyła `/api/karnety-koniec` (klucz harmonogramu; treść z dziennika,
 każdy wpis raz – `push_at`). Robot sprawdza odmowy dla gościa, klubowicza, trenera i administratora oraz klucz.
 Cofnięcie: `supabase/rollback/20261223090000_karnety_powiadomienia.sql`.
+
+**10.12.2026 – przypomnienie o racie umowy (migracja `20261224090000_umowy_raty_przypomnienia`):** dziennik
+`karnety_powiadomienia` dostaje rodzaje `rata_termin` i `rata_ostatni_dzien` (klucz – miesiąc). `umowy_raty_przypomnij(wykonaj,
+teraz)` – tylko serwer (co godzinę, minuta 29; działa tylko 1. i 3. dnia miesiąca 9:00–21:59): do tych samych osób, które
+4. dnia dostałyby blokadę (karnet umowy i „opłacona do” wcześniejsza niż 1. dzień miesiąca), z kwotą i numerem raty (albo
+proratą przy przedłużeniu); pomija umowy w całości opłacone i w bonusie; każde przypomnienie raz w miesiącu. Czat wpisuje
+baza, push wysyła `/api/karnety-koniec` (typ `RATA_UMOWY`). Robot sprawdza odmowy dla gościa, klubowicza, trenera
+i administratora. Cofnięcie: `supabase/rollback/20261224090000_umowy_raty_przypomnienia.sql`.
