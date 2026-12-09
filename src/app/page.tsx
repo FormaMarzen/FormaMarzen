@@ -40,7 +40,10 @@ const fetchAllFromSupabase = async (
   ascending: boolean = true,
   maxPages: number = 100,
   selectColumns: string = '*',
-  filterFn?: (query: any) => any
+  filterFn?: (query: any) => any,
+  // ścisłe: przy błędzie (np. zerwane połączenie po wybudzeniu telefonu) zgłoś błąd zamiast zwracać pustą
+  // albo niepełną listę – inaczej grafik pokazywał 0 zapisanych i „Odwołane – za mało chętnych”
+  scisle: boolean = false
 ) => {
   let result: any[] = [];
   for (let i = 0; i < maxPages; i++) {
@@ -58,9 +61,10 @@ const fetchAllFromSupabase = async (
     
     if (error) {
       if (orderBy !== 'id' && error.message?.includes('does not exist')) {
-        return fetchAllFromSupabase(table, 'id', ascending, maxPages, selectColumns, filterFn);
+        return fetchAllFromSupabase(table, 'id', ascending, maxPages, selectColumns, filterFn, scisle);
       }
       console.error(`Błąd pobierania tabeli ${table}:`, error);
+      if (scisle) throw new Error(`Nie udało się pobrać danych (${table}): ${error.message}`);
       break;
     }
     if (data && data.length > 0) {
@@ -1748,6 +1752,8 @@ export default function DashboardPage() {
   const monthNames = ["Styczeń", "Luty", "Marzec", "Kwiecień", "Maj", "Czerwiec", "Lipiec", "Sierpień", "Wrzesień", "Październik", "Listopad", "Grudzień"];
 
   const isFetchingRef = useRef(false);
+  // ponowne pobranie danych po nieudanej próbie (np. zaraz po wybudzeniu telefonu)
+  const ponowLadowanieRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Umowy z nieopłaconą ratą (blokada 4. dnia, wypisanie 6. dnia) – wykonuje serwer: funkcja umowy_nieoplacone w bazie.
 
@@ -1795,6 +1801,13 @@ export default function DashboardPage() {
       const nowInit = new Date();
       const todayIsoInit = `${nowInit.getFullYear()}-${String(nowInit.getMonth() + 1).padStart(2, '0')}-${String(nowInit.getDate()).padStart(2, '0')}`;
 
+      // Najpierw sesja: po dłuższym uśpieniu telefonu jej klucz wygasa i trzeba go odnowić, zanim pójdą zapytania.
+      // Bez sesji nie nadpisujemy grafiku (baza nie pokazałaby zapisów) – spróbujemy za chwilę.
+      const sesjaRes = await supabase.auth.getSession();
+      if (!sesjaRes.data?.session) {
+        throw new Error('Brak aktywnej sesji – dane zostają bez zmian.');
+      }
+
       // RÓWNOLEGŁE POBIERANIE PEŁNYCH DANYCH BEZ UCINANIA ŻADNYCH REKORDÓW (zapisy_zajec, klienci, grafik, wydarzenia)
       const [
         rulesRes,
@@ -1816,24 +1829,27 @@ export default function DashboardPage() {
         swietaRes
       ] = await Promise.all([
         supabase.from('club_booking_rules').select('*').order('created_at', { ascending: false }).limit(1).maybeSingle(),
-        supabase.auth.getSession(),
+        Promise.resolve(sesjaRes),
         fetchAllFromSupabase('trenerzy', 'id', true, 10),
         fetchAllFromSupabase('karnety', 'id', true, 10),
         // PRYWATNOŚĆ: o innych osobach tylko imię, nazwisko, zdjęcie (trener – też karnet i portfel uczestników)
         pobierzListeKlientow(supabase).then(lista => lista ?? fetchAllFromSupabase('klienci', 'id', true, 50)),
         fetchAllFromSupabase('ogloszenia', 'id', false, 10),
-        fetchAllFromSupabase('grafik_zajec', 'id', true, 10),
-        fetchAllFromSupabase('zajecia_jednorazowe', 'id', true, 50),
-        fetchAllFromSupabase('nadpisania_zajec', 'id', false, 20),
+        // grafik, zmiany zajęć i zapisy – ściśle: przy błędzie zostają poprzednie dane (nie puste)
+        fetchAllFromSupabase('grafik_zajec', 'id', true, 10, '*', undefined, true),
+        fetchAllFromSupabase('zajecia_jednorazowe', 'id', true, 50, '*', undefined, true),
+        fetchAllFromSupabase('nadpisania_zajec', 'id', false, 20, '*', undefined, true),
         fetchAllFromSupabase(
           'zapisy_zajec',
           'id',
           true,
           100,
-          'id, class_key, klient_id, status, waitlist_cutoff_minutes, obecny, nieobecny, created_at'
+          'id, class_key, klient_id, status, waitlist_cutoff_minutes, obecny, nieobecny, created_at',
+          undefined,
+          true
         ),
         fetchAllFromSupabase('rodzaje_zajec', 'id', true, 10),
-        fetchAllFromSupabase('wydarzenia_kilkudniowe', 'date_from', true, 50),
+        fetchAllFromSupabase('wydarzenia_kilkudniowe', 'date_from', true, 50, '*', undefined, true),
         fetchAllFromSupabase('indywidualne_limity_zapisow', 'created_at', false, 10),
         supabase.from('odliczanie_wydarzen').select('*').gte('data_wydarzenia', todayIsoInit).order('data_wydarzenia', { ascending: true }).order('created_at', { ascending: true }),
         supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500),
@@ -2497,12 +2513,19 @@ export default function DashboardPage() {
         setWydarzeniaKilkudniowe([]);
       }
 
-      setDniSwiateczne(Array.isArray(swietaRes?.data)
+      if (!swietaRes?.error) setDniSwiateczne(Array.isArray(swietaRes?.data)
         ? (swietaRes.data as any[]).map(s => ({ data: String(s.data), nazwa: String(s.nazwa || ''), obowiazuje: !!s.obowiazuje, wlasne: !!s.wlasne }))
         : []);
 
     } catch (err) {
       console.error("Błąd podczas ładowania danych Dashboardu:", err);
+      // dane na ekranie zostają poprzednie; kolejna próba za kilka sekund
+      if (!ponowLadowanieRef.current) {
+        ponowLadowanieRef.current = setTimeout(() => {
+          ponowLadowanieRef.current = null;
+          loadData();
+        }, 4000);
+      }
     } finally {
       isFetchingRef.current = false;
     }
@@ -2535,11 +2558,16 @@ export default function DashboardPage() {
     }, 60000);
 
     window.addEventListener('storage', scheduleReload);
+    // powrót do aplikacji (odblokowanie telefonu, przełączenie z innej aplikacji) – od razu świeże dane
+    const naPowrot = () => { if (document.visibilityState === 'visible') scheduleReload(); };
+    document.addEventListener('visibilitychange', naPowrot);
     return () => {
       if (reloadTimeout) clearTimeout(reloadTimeout);
+      if (ponowLadowanieRef.current) { clearTimeout(ponowLadowanieRef.current); ponowLadowanieRef.current = null; }
       clearInterval(reminderInterval);
       supabase.removeChannel(channel);
       window.removeEventListener('storage', scheduleReload);
+      document.removeEventListener('visibilitychange', naPowrot);
     };
   }, [selectedWeekDate]);
 
