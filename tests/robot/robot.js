@@ -3723,8 +3723,8 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
     const sA = (s?.karnety || []).find(k => String(k.karnet_id) === String(umowa.id))?.plan || {};
     const s10 = (s?.karnety || []).find(k => String(k.karnet_id) === String(dziesiec.id))?.plan || {};
     const cenaOgolno = Number(s?.cennik?.ogolnorozwojowe?.cena || 0);
-    record('klubowicz', 'czynność', 'przedłużenie umowy: plan z bazy – bonus 12 dni, prorata do końca miesiąca, nowa umowa od 1., cena z karnetu',
-      sA.mozna === true && Number(sA.cena) === 275 && sA.bonus_dni === 12 && sA.bonus_od === iso(new Date(Date.UTC(rr, mm, 1))) && sA.bonus_do === pokryte
+    record('klubowicz', 'czynność', 'przedłużenie umowy: plan z bazy – bonus 12 dni (najpierw do aktywacji), prorata do końca miesiąca, nowa umowa od 1., cena z karnetu',
+      sA.mozna === true && sA.bonus_do_aktywacji === true && Number(sA.cena) === 275 && sA.bonus_dni === 12 && sA.bonus_od === iso(new Date(Date.UTC(rr, mm, 1))) && sA.bonus_do === pokryte
         && sA.prorata_od === prorataOd && sA.prorata_do === prorataDo && Number(sA.prorata_kwota) === prorataKwota && sA.start === startNowej && cenaOgolno > 0,
       { note: `bonus ${sA.bonus_od}–${sA.bonus_do}, prorata ${sA.prorata_od}–${sA.prorata_do} ${sA.prorata_kwota} zł (oczek. ${prorataKwota}), start ${sA.start}, cennik ogólnorozwojowe ${cenaOgolno}` });
     const r10 = await przedluz(tokK, dziesiec.id, 'przedluzenie');
@@ -3766,16 +3766,23 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
     record('admin', 'czynność', 'przedłużenie umowy: profil klienta – „Przygotuj przedłużenie” (ta sama cena, od 1. dnia po bonusie i proracie, 3 dni na podpis)', okA, { note: noteA });
     const podpisAdm = idAdmina ? await rest('rpc/umowa_podpisz', 'post', { p_umowa_id: idAdmina, p_zgoda_umowa: true, p_zgoda_start: true, p_oswiadczenie: true }, tokA) : null;
 
-    // 4. „Nowa umowa” (ogólnorozwojowe, cena z cennika) zastępuje poprzedni wybór; zostawiona – anulowana przez klub
-    const rN = await przedluz(tokK, umowa.id, 'nowa', 'ogolnorozwojowe');
+    // 4. klubowicz z niewłączonym bonusem: baza odmawia („najpierw aktywuj bonus”);
+    //    „Nowa umowa” (ogólnorozwojowe, cena z cennika) od administratora zastępuje poprzedni wybór
+    const rKP = await przedluz(tokK, umowa.id, 'przedluzenie');
+    const rKN = await przedluz(tokK, umowa.id, 'nowa', 'ogolnorozwojowe');
+    record('klubowicz', 'zabezpieczenie', 'przedłużenie umowy: z niewłączonym bonusem za zawieszenie baza odmawia – „najpierw aktywuj bonus” (Przedłuż i Nowa umowa)',
+      /Najpierw aktywuj bonus/.test(blad(rKP)) && /Najpierw aktywuj bonus/.test(blad(rKN)),
+      { note: `${blad(rKP).slice(0, 60)} | ${blad(rKN).slice(0, 30)}` });
+    const rN = await przedluz(tokA, umowa.id, 'nowa', 'ogolnorozwojowe', kid);
     const [stara] = idAdmina ? await rest(`umowy?select=status,anulowal&id=eq.${idAdmina}`, 'get', undefined, tokA) || [] : [];
-    record('klubowicz', 'czynność', 'przedłużenie umowy: „Nowa umowa” – cena z cennika, inny rodzaj, poprzedni wybór anulowany; administrator nie podpisze za klubowicza',
+    record('admin', 'czynność', 'przedłużenie umowy: „Nowa umowa” – cena z cennika, inny rodzaj, poprzedni wybór anulowany; administrator nie podpisze za klubowicza',
       !!idAdmina && /sam klubowicz/.test(blad(podpisAdm)) && rN && rN.typ === 'nowa' && rN.rodzaj === 'ogolnorozwojowe' && Number(rN.cena_miesieczna) === cenaOgolno
         && stara && stara.status === 'anulowana' && stara.anulowal === 'zmiana wyboru',
       { note: `podpis admina: ${blad(podpisAdm).slice(0, 30)} | nowa: ${rN && rN.rodzaj} ${rN && rN.cena_miesieczna} zł ${blad(rN).slice(0, 40)} | poprzednia: ${stara && stara.status}/${stara && stara.anulowal}` });
     await anulujCzekajace();
 
-    // 5. klubowicz: zakładka Karnet → „Przedłuż umowę – 275 zł / mies.” → treść, zgody, podpis → bonus włączony, do zapłaty prorata
+    // 5. klubowicz: zakładka Karnet → „Przedłuż umowę” → komunikat „najpierw aktywuj bonus” → „AKTYWUJ BONUS” →
+    //    plan odświeża się sam → „Przedłuż umowę – 275 zł / mies.” → treść, zgody, podpis → do zapłaty prorata
     let okK = false, noteK = '';
     const cK = await ctx();
     try {
@@ -3790,6 +3797,20 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
       const ma10 = await sek.locator(`[data-testid="przedluzenie-karnet"][data-karnet="${dziesiec.id}"]`).count();
       await sek.scrollIntoViewIfNeeded().catch(() => {});
       await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_plan.png') }).catch(() => {});
+      await kart.locator('[data-testid="przedluzenie-przedluz"]').click();
+      const komunikat = pk.locator('[data-testid="przedluzenie-najpierw-bonus"]');
+      await komunikat.waitFor({ timeout: 10000 });
+      const tekstKom = await komunikat.innerText();
+      const bezPodpisu = await pk.locator('[data-testid="umowa-podpis"]').count() === 0;
+      await pk.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_najpierw_bonus.png') }).catch(() => {});
+      await komunikat.locator('[data-testid="przedluzenie-najpierw-bonus-ok"]').click();
+      await pk.getByRole('button', { name: /AKTYWUJ BONUS \(\+12 DNI\)/ }).first().click({ timeout: 15000 });
+      const formaB = pk.locator('form').filter({ has: pk.getByRole('button', { name: /AKTYWUJ BONUS \+12 DNI/ }) }).first();
+      await formaB.waitFor({ timeout: 10000 });
+      if (await formaB.locator('input[type="checkbox"]').count()) await formaB.locator('input[type="checkbox"]').first().check();
+      await formaB.getByRole('button', { name: /AKTYWUJ BONUS \+12 DNI/ }).click();
+      await kart.locator('[data-testid="przedluzenie-bonus"]', { hasText: 'trwa' }).waitFor({ timeout: 30000 });
+      const tabelaPo = await kart.locator('[data-testid="przedluzenie-plan"]').innerText();
       await kart.locator('[data-testid="przedluzenie-przedluz"]').click();
       const okno = pk.locator('[data-testid="umowa-podpis"]');
       await okno.waitFor({ timeout: 15000 });
@@ -3813,7 +3834,9 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
       if (k.przedluzenie) poPodpisie = k;
       const [u] = await rest(`umowy?select=id,status,typ,cena_miesieczna,data_od&klient_id=eq.${kid}&typ=eq.przedluzenie&status=eq.podpisana&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
       const [tb] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.bonus_zawieszenia_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
-      okK = tabela.includes(ddmm(startNowej)) && /Bonus za zawieszenie \(12 dni\)/.test(tabela) && ma10 === 0 && tresc.includes('275,00 PLN')
+      okK = tabela.includes(ddmm(startNowej)) && /Bonus za zawieszenie \(12 dni\)/.test(tabela) && /najpierw aktywuj/.test(tabela) && ma10 === 0
+        && /Najpierw aktywuj bonus/i.test(tekstKom) && bezPodpisu && tabelaPo.includes(ddmm(pokryte)) && tabelaPo.includes(ddmm(startNowej))
+        && tabelaPo.includes(String(prorataKwota).replace('.', ',')) && tresc.includes('275,00 PLN')
         && !!u && u.data_od === startNowej && k.rata === 'Bonus / 12' && k.waznyDo === pokryte && k.bonusClaimed === true
         && k.przedluzenie?.umowa_id === u.id && Number(k.przedluzenie?.prorata_kwota) === prorataKwota && !!tb && Number(tb.kwota) === 0
         && /Prorata/i.test(doZaplaty) && /OPŁAĆ PRORATĘ/.test(przycisk) && przycisk.includes(prorataKwota.toFixed(2));
@@ -3823,7 +3846,7 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
       noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120);
     }
     await cK.close();
-    record('klubowicz', 'czynność', 'przedłużenie umowy: „Przedłuż umowę” → podpis → bonus za zawieszenie od razu (Bonus / 12), do zapłaty prorata', okK, { note: noteK });
+    record('klubowicz', 'czynność', 'przedłużenie umowy: „Przedłuż umowę” → komunikat „najpierw aktywuj bonus” → „AKTYWUJ BONUS” → podpis → do zapłaty prorata', okK, { note: noteK });
 
     // 6. klubowicz: „OPŁAĆ PRORATĘ” z portfela → rata „Prorata” do końca miesiąca
     let okP = false, noteP = '';

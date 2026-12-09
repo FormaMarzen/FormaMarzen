@@ -15,6 +15,8 @@ export type PlanPrzedluzenia = {
   koniec_umowy?: string | null;
   bonus_trwa?: boolean;
   bonus_dni?: number;
+  /** dni zawieszenia są, a bonus nie był włączony – klubowicz najpierw „AKTYWUJ BONUS” */
+  bonus_do_aktywacji?: boolean;
   bonus_od?: string | null;
   bonus_do?: string | null;
   pokryte_do?: string | null;

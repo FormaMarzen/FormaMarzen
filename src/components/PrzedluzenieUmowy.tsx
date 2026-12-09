@@ -26,6 +26,8 @@ type Props = {
   urodziny?: string | null;
   /** po podpisie albo przygotowaniu umowy (np. odświeżenie listy karnetów) */
   onZmiana?: () => void;
+  /** zmienia się, gdy zmienią się karnety na stronie (np. po „AKTYWUJ BONUS”) – stan przedłużenia wczytuje się od nowa */
+  wersjaKarnetow?: string;
 };
 
 const RODZAJE: RodzajUmowy[] = ['open', 'ogolnorozwojowe'];
@@ -47,7 +49,7 @@ function PlanTabela({ k }: { k: KarnetPrzedluzenia }) {
       {p.bonus_trwa && <Wiersz etykieta="Bonus za zawieszenie (trwa)" wartosc={`do ${dataKrotko(p.pokryte_do)}`} testid="przedluzenie-bonus" />}
       {!p.bonus_trwa && (p.bonus_dni || 0) > 0 && (
         <Wiersz etykieta={`Bonus za zawieszenie (${p.bonus_dni} dni)`} testid="przedluzenie-bonus"
-          wartosc={`${dataKrotko(p.bonus_od)}–${dataKrotko(p.bonus_do)}, bezpłatnie`} />
+          wartosc={`${dataKrotko(p.bonus_od)}–${dataKrotko(p.bonus_do)}, bezpłatnie${p.bonus_do_aktywacji ? ' – najpierw aktywuj' : ''}`} />
       )}
       {(p.prorata_kwota || 0) > 0 && (
         <Wiersz etykieta={`Prorata (${p.prorata_dni} dni)`} testid="przedluzenie-prorata"
@@ -59,7 +61,7 @@ function PlanTabela({ k }: { k: KarnetPrzedluzenia }) {
   );
 }
 
-export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, onZmiana }: Props) {
+export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, onZmiana, wersjaKarnetow }: Props) {
   const id = Number(klientId) || null;
   const admin = tryb === 'admin';
   const [stan, setStan] = useState<StanPrzedluzenia | null>(null);
@@ -70,6 +72,7 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
   const [doPodpisu, setDoPodpisu] = useState<Umowa | null>(null);
   const [wersja, setWersja] = useState(0);
   const [podpisano, setPodpisano] = useState(false);
+  const [najpierwBonus, setNajpierwBonus] = useState(false);
 
   useEffect(() => {
     let anulowano = false;
@@ -78,7 +81,7 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
       .then(s => { if (!anulowano) setStan(s); })
       .catch(e => { if (!anulowano) setBlad(komunikatBledu(e, 'Nie udało się wczytać przedłużenia umowy.')); });
     return () => { anulowano = true; };
-  }, [supabase, id, admin, wersja]);
+  }, [supabase, id, admin, wersja, wersjaKarnetow]);
 
   const odswiez = useCallback(() => {
     setWersja(v => v + 1);
@@ -87,6 +90,11 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
 
   const przygotuj = async (k: KarnetPrzedluzenia, typ: 'przedluzenie' | 'nowa') => {
     if (zapis) return;
+    // niewłączony bonus za zawieszenie: klubowicz najpierw go aktywuje, potem przedłuża (prorata liczy się od końca bonusu)
+    if (!admin && k.plan?.bonus_do_aktywacji) {
+      setNajpierwBonus(true);
+      return;
+    }
     if (typ === 'nowa' && !confirm('Nowa umowa: cena z aktualnego cennika, a staż w „Mój bonus” liczy się od nowa. Kontynuować?')) return;
     setZapis(true);
     setBlad('');
@@ -163,7 +171,7 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
                     {admin ? 'Przygotuj przedłużenie' : 'Przedłuż umowę'} – {cenaPL(p.cena)} / mies.
                   </button>
                   <button type="button" data-testid="przedluzenie-nowa" disabled={zapis}
-                    onClick={() => { setNowaDla(nowaDla === k.karnet_id ? null : k.karnet_id); setRodzajNowej(p.rodzaj || 'open'); }}
+                    onClick={() => { if (!admin && p.bonus_do_aktywacji) { setNajpierwBonus(true); return; } setNowaDla(nowaDla === k.karnet_id ? null : k.karnet_id); setRodzajNowej(p.rodzaj || 'open'); }}
                     className="bg-white border border-violet-300 text-violet-800 hover:bg-violet-50 font-black text-xs px-4 py-2.5 rounded-xl cursor-pointer uppercase tracking-wider">
                     Nowa umowa
                   </button>
@@ -201,6 +209,24 @@ export default function PrzedluzenieUmowy({ supabase, klientId, tryb, urodziny, 
           </div>
         );
       })}
+
+      {najpierwBonus && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div data-testid="przedluzenie-najpierw-bonus" className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4 border border-violet-200">
+            <h3 className="font-black text-sm text-violet-950 uppercase tracking-wider">🎁 Najpierw aktywuj bonus</h3>
+            <p className="text-sm text-slate-700">
+              Masz niewykorzystany bonus za zawieszenie. Najpierw aktywuj go przyciskiem <strong>„AKTYWUJ BONUS”</strong> przy
+              karnecie poniżej, a potem przedłuż umowę – wtedy system przeliczy proratę od końca bonusu.
+            </p>
+            <div className="flex justify-end">
+              <button type="button" data-testid="przedluzenie-najpierw-bonus-ok" onClick={() => setNajpierwBonus(false)}
+                className="bg-violet-600 hover:bg-violet-700 text-white font-black text-xs px-5 py-2.5 rounded-xl cursor-pointer uppercase tracking-wider">
+                Rozumiem
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {blad && <div data-testid="przedluzenie-blad" className="bg-rose-50 border border-rose-200 rounded-xl p-3 text-xs font-bold text-rose-800">{blad}</div>}
 

@@ -3306,7 +3306,8 @@ export default function KarnetyPage() {
 
         {/* PRZEDŁUŻENIE UMOWY 12M (OSTATNI MIESIĄC UMOWY I BONUS ZA ZAWIESZENIE) – POKAZUJE SIĘ TYLKO, GDY MOŻNA */}
         <PrzedluzenieUmowy supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny}
-          tryb="klubowicz" onZmiana={() => window.location.reload()} />
+          tryb="klubowicz" onZmiana={() => window.location.reload()}
+          wersjaKarnetow={rawKarnetyList.map((k: any) => `${k?.id}:${k?.rata}:${k?.waznyDo}`).join('|')} />
 
         {/* MOJE UMOWY (ZAWARTE W APLIKACJI): PODPIS, PDF, KOREKTY – POKAZUJE SIĘ TYLKO, GDY SĄ */}
         <UmowyKlienta supabase={supabase} klientId={currentUser.id} urodziny={currentUser.birthDate || currentUser.Urodziny} tryb="klubowicz" />

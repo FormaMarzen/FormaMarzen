@@ -157,6 +157,8 @@ begin
     'prorata_dni', v_prorata_dni,
     'prorata_kwota', v_kwota,
     'start', v_eom + 1,
+    -- dni zawieszenia są, a bonus nie był włączony: klubowicz najpierw aktywuje bonus („AKTYWUJ BONUS” przy karnecie)
+    'bonus_do_aktywacji', not v_bonus and v_dni > 0,
     'okno_od', v_okno_od,
     'info_od', coalesce(v_koniec, w) - 14);
 end;
@@ -289,6 +291,12 @@ begin
   v_plan := public.umowa_przedluzenie_plan(k, dzis, v_admin and p_klient_id is not null);
   if not coalesce((v_plan ->> 'mozna')::boolean, false) then
     raise exception '%', coalesce(v_plan ->> 'powod', 'Tej umowy nie można teraz przedłużyć.') using errcode = '22023';
+  end if;
+  -- klubowicz z niewłączonym bonusem za zawieszenie: najpierw „AKTYWUJ BONUS”, potem przedłużenie (prorata od końca bonusu).
+  -- Administrator przygotowujący za klubowicza – bez tego warunku (bonus włączy się przy podpisie).
+  if coalesce((v_plan ->> 'bonus_do_aktywacji')::boolean, false) and not (v_admin and p_klient_id is not null) then
+    raise exception 'Najpierw aktywuj bonus za zawieszenie (przycisk „AKTYWUJ BONUS” przy karnecie), a potem przedłuż umowę – wtedy system przeliczy proratę.'
+      using errcode = '22023';
   end if;
   v_start := (v_plan ->> 'start')::date;
 
