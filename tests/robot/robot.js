@@ -3498,9 +3498,11 @@ async function flowUmowy(browser, shotsDir) {
 
     // 4. ekran klubowicza: pasek na stronie głównej → dane → treść → zgody → podpis → PDF
     let okK = false, noteK = '';
+    const pushe = [];
     const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
     try {
       const pk = await ctxK.newPage();
+      pk.on('request', r => { if (r.url().includes('/api/push/send') && r.method() === 'POST') pushe.push(r.postData() || ''); });
       await login(pk, 'klubowicz');
       await pk.goto(BASE_URL + '/');
       await pk.locator('[data-testid="umowa-baner"]').waitFor({ timeout: 30000 });
@@ -3541,6 +3543,15 @@ async function flowUmowy(browser, shotsDir) {
     } catch (e) { noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
     await ctxK.close();
     record('klubowicz', 'czynność', 'umowy: pasek „Masz umowę do podpisania” → dane, treść, 3 zgody, „Zawieram umowę z obowiązkiem zapłaty”, PDF', okK, { note: noteK });
+
+    // 4b. powiadomienie push do administratora o podpisanej umowie (w środowisku testowym nie ma kluczy push –
+    //     sprawdzamy, że aplikacja wysłała prośbę „do administratorów” z właściwą treścią)
+    const pushUmowa = pushe.map(b => { try { return JSON.parse(b); } catch { return null; } })
+      .find(b => b && b.sendToAdmins === true && b.payload && b.payload.title === '✍️ Podpisana umowa');
+    record('admin', 'czynność', 'umowy: po podpisaniu umowy przez klubowicza aplikacja wysyła administratorowi push „✍️ Podpisana umowa”',
+      !!pushUmowa && /podpisał\(a\) umowę/.test(pushUmowa.payload.body || '') && /289,00 zł/.test(pushUmowa.payload.body || '')
+        && pushUmowa.payload.url === `/raporty/klienci?klient=${kid}`,
+      { note: pushUmowa ? `„${pushUmowa.payload.body.slice(0, 120)}” → ${pushUmowa.payload.url}` : `brak (wysłane: ${pushe.length})` });
 
     // 5. drugi podpis tej samej umowy – nie
     const drugi = await rest('rpc/umowa_podpisz', 'post', { p_umowa_id: umowaId, p_zgoda_umowa: true, p_zgoda_start: true, p_oswiadczenie: true }, tokK);
