@@ -84,6 +84,8 @@ const getInstallmentsFromPass = (pass: any): number => {
 
   if (pass.rata !== undefined && pass.rata !== null) {
     const raw = String(pass.rata).trim();
+    // prorata przed nową umową (podpisane przedłużenie): poprzednia umowa jest opłacona w całości
+    if (/prorata/i.test(raw)) return 12;
     const slashMatch = raw.match(/(\d+)\s*\/\s*(\d+)/);
     if (slashMatch && parseInt(slashMatch[1], 10) > 0) return parseInt(slashMatch[1], 10);
     const singleMatch = raw.match(/(\d+)/);
@@ -803,6 +805,14 @@ export default function TwojBonusPage() {
     const isContract = isContractPassCheck(tabela) || isContractPassCheck(userPass);
 
     if (isContract) {
+      // podpisane przedłużenie, a nowa umowa jeszcze się nie zaczęła (12 / 12, bonus za zawieszenie, prorata):
+      // poprzednia umowa liczy się w całości; prorata nie dolicza miesiąca, ale nie przerywa ciągłości –
+      // kolejny miesiąc dochodzi od startu nowej umowy (rata 1 / 12)
+      const przedluzenie = userPass.przedluzenie && typeof userPass.przedluzenie === 'object';
+      const rataN = parseInt((String(userPass.rata || '').match(/^\s*(\d+)\s*\//) || [])[1] || '0', 10);
+      if (przedluzenie && !(rataN > 0 && rataN < 12)) {
+        return { value: getStazPoprzedni(userPass) + 12, isReset: false, reason: '' };
+      }
       const installmentsCount = getInstallmentsFromPass(userPass);
       const startedMonths = getContractStartedMonths(userPass);
       
