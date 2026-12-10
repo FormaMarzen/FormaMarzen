@@ -713,3 +713,15 @@ zostaje, rezerwacja, anulowanie, wygaśnięcie, rozliczenie zadatku i reszty, dr
 wygaśnięciu (także bez miejsca w puli), formularz administratora, odmowy dla klubowicza, trenera i gościa. Robot:
 `ONLY_WYDARZENIA_ZAPIS_ONLINE` (6 sprawdzeń, także ekran klubowicza i formularz administratora).
 Cofnięcie: `supabase/rollback/20261231120000_wydarzenia_zapis_online.sql`.
+
+**10.12.2026 – Wydarzenia: zapis z płatnością gotówką (krok 5b).** Migracja `20261231140000_wydarzenia_gotowka.sql`.
+`wydarzenie_zapisz_sie_gotowka` (zalogowani; zapis tylko siebie – przez `wydarzenie_zapisz_sie`, ta sama cena dnia,
+rabat i miejsce z puli) trzyma miejsce 3 dni (ponowny wybór gotówki nie przedłuża terminu) i wysyła wiadomość na
+czacie. `wydarzenie_gotowka_wplata` – tylko administrator (`is_admin()`), kwota tylko zadatek albo pozostała kwota do
+całości; księguje wpłatę (`wydarzenie_wplata_zaksieguj`) i dodaje wpis w transakcjach („… - Gotówka”). Rezerwacje bez
+wpłaty po terminie usuwa `wydarzenia_rezerwacje_wygas` (miejsce wraca do puli, wiadomość dla klubowicza). Lista
+uczestników dla klubowicza: przy własnym wpisie dodatkowo źródło zapisu i zadeklarowana kwota gotówki; cudze
+rezerwacje nadal ukryte. Sprawdzone na TEST (SQL): zapis, zmiana kwoty, brak przedłużenia, odmowa dla klubowicza,
+zła kwota, zadatek i reszta, druga próba, zamiana rezerwacji online na gotówkę, wygaśnięcie z wiadomością. Robot:
+`ONLY_WYDARZENIA_GOTOWKA` (4 sprawdzenia, także ekran klubowicza i przyciski administratora).
+Cofnięcie: `supabase/rollback/20261231140000_wydarzenia_gotowka.sql`.

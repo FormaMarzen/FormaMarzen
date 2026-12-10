@@ -20,10 +20,11 @@ interface Uczestnik {
   cena_opis?: string | null;
   zadatek_data?: string | null;
   calosc_data?: string | null;
-  rezerwacja_do?: string | null; // zapis online czekający na płatność (30 minut)
+  rezerwacja_do?: string | null; // zapis czekający na płatność (online 30 minut, gotówka 3 dni)
   wplacono?: number | null;
   zadatek?: number | null;
   zrodlo?: string | null;
+  gotowka_kwota?: number | null; // kwota zadeklarowana do zapłaty gotówką
 }
 
 // Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
@@ -44,6 +45,7 @@ interface UczestnikWiersz {
   wplacono?: number | string | null;
   zadatek?: number | string | null;
   zrodlo?: string | null;
+  gotowka_kwota?: number | string | null;
 }
 
 // Kolumny wydarzenia bez starej listy uczestników (pole „uczestnicy” zostaje w bazie tylko jako kopia zapasowa)
@@ -68,12 +70,20 @@ const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   rezerwacja_do: r.rezerwacja_do ?? null,
   wplacono: r.wplacono === null || r.wplacono === undefined ? null : Number(r.wplacono),
   zadatek: r.zadatek === null || r.zadatek === undefined ? null : Number(r.zadatek),
-  zrodlo: r.zrodlo ?? null
+  zrodlo: r.zrodlo ?? null,
+  gotowka_kwota: r.gotowka_kwota === null || r.gotowka_kwota === undefined ? null : Number(r.gotowka_kwota)
 });
 
-// Zapis online czekający na płatność (miejsce trzymane 30 minut)
+// Zapis czekający na płatność (miejsce trzymane: online 30 minut, gotówka 3 dni)
 export const czyRezerwacja = (u?: Uczestnik | null): boolean =>
   !!u && !!u.rezerwacja_do && (u.status_platnosci || "nieoplacone") === "nieoplacone";
+
+// Zapis czekający na wpłatę gotówką w klubie (potwierdza administrator)
+export const czyRezerwacjaGotowka = (u?: Uczestnik | null): boolean => czyRezerwacja(u) && u?.zrodlo === "gotowka";
+
+const formatTerminPL = (iso: string) => new Date(iso).toLocaleString("pl-PL", {
+  timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
+});
 
 export interface ZamowienieKoszulki {
   id?: string | number;
@@ -1265,6 +1275,58 @@ export default function WydarzeniaPage() {
     }
   };
 
+  // Zapis z płatnością gotówką w klubie: baza trzyma miejsce 3 dni, wpłatę potwierdza administrator
+  const handleZapiszGotowka = async (rodzaj: "zadatek" | "calosc") => {
+    if (!selectedEvent || isProcessingAutopay) return;
+    setIsProcessingAutopay(true);
+    try {
+      const { data, error } = await supabase.rpc("wydarzenie_zapisz_sie_gotowka", {
+        p_wydarzenie_id: selectedEvent.id,
+        p_rodzaj: rodzaj
+      });
+      if (error) {
+        throw new Error(error.code === "PGRST202"
+          ? "Zapis z gotówką będzie dostępny za kilka minut – odśwież stronę później."
+          : error.message);
+      }
+      if (!data?.ok) throw new Error(data?.powod || "Nie udało się zapisać.");
+      const kwota = formatCenaZl(Number(data.kwota));
+      const termin = data.rezerwacja_do ? ` do ${formatTerminPL(String(data.rezerwacja_do))}` : "";
+      if (data.nowy) {
+        authFetch('/api/push/send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sendToAdmins: true,
+            title: '💵 Zapis z płatnością gotówką',
+            body: `${data.imie || ""} ${data.nazwisko || ""} – „${data.tytul || selectedEvent.tytul}”: ${kwota} (${data.rodzaj === "zadatek" ? "zadatek" : "całość"})${termin}.`,
+            url: '/wydarzenia'
+          })
+        }).catch(() => {});
+      }
+      alert(`Miejsce zarezerwowane. Zapłać gotówką w klubie ${kwota}${termin}. Bez wpłaty w tym terminie miejsce wróci do puli.`);
+    } catch (err) {
+      console.error("Błąd zapisu z gotówką:", err);
+      alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsProcessingAutopay(false);
+      await fetchData();
+    }
+  };
+
+  // Administrator: potwierdzenie wpłaty gotówką (zadatek albo pozostała kwota do całości)
+  const handleWplataGotowka = async (u: Uczestnik, kwota: number, opis: string) => {
+    if (!isAdmin || !u.rowId) return;
+    if (!confirm(`Potwierdzić wpłatę gotówką: ${u.imie} ${u.nazwisko} – ${opis} ${formatCenaZl(kwota)}?`)) return;
+    const { data, error } = await supabase.rpc("wydarzenie_gotowka_wplata", { p_uczestnik_id: u.rowId, p_kwota: kwota });
+    if (error || !data?.ok) {
+      alert(error?.code === "PGRST202"
+        ? "Potwierdzanie gotówki będzie dostępne za kilka minut – odśwież stronę później."
+        : (error?.message || data?.powod || "Nie udało się zapisać wpłaty."));
+    }
+    await fetchData();
+  };
+
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
@@ -1511,7 +1573,9 @@ export default function WydarzeniaPage() {
     if (u.calosc_data) czesci.push(`całość ${dzien(u.calosc_data)}`);
     if (u.wplacono && u.cena != null && u.wplacono < u.cena) czesci.push(`wpłacono ${u.wplacono.toLocaleString("pl-PL")} zł`);
     if (u.zrodlo === "online") czesci.push("zapis online");
-    if (czyRezerwacja(u) && u.rezerwacja_do) {
+    if (czyRezerwacjaGotowka(u) && u.rezerwacja_do) {
+      czesci.push(`gotówka ${formatCenaZl(u.gotowka_kwota ?? u.cena)} do ${formatTerminPL(u.rezerwacja_do)}`);
+    } else if (czyRezerwacja(u) && u.rezerwacja_do) {
       czesci.push(`rezerwacja do ${new Date(u.rezerwacja_do).toLocaleTimeString("pl-PL", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit" })}`);
     }
     return czesci.join(" · ");
@@ -2335,12 +2399,23 @@ export default function WydarzeniaPage() {
 
                   {mojaRezerwacja ? (
                     <div className="space-y-3">
-                      <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-xl text-xs sm:text-sm text-amber-950 font-bold">
-                        ⏳ Twoje miejsce jest zarezerwowane jeszcze przez {minutyRezerwacji} min. Opłać zadatek albo całość, inaczej miejsce wróci do puli.
-                        {mojaRezerwacja.cena != null && (
-                          <div className="mt-1 font-medium">Twoja cena: <strong className="font-black">{formatCenaZl(mojaRezerwacja.cena)}</strong></div>
-                        )}
-                      </div>
+                      {czyRezerwacjaGotowka(mojaRezerwacja) ? (
+                        <div className="bg-lime-50 border border-lime-300 p-3.5 rounded-xl text-xs sm:text-sm text-lime-950 font-bold">
+                          💵 Wybrano płatność gotówką: zapłać w klubie <strong className="font-black">{formatCenaZl(mojaRezerwacja.gotowka_kwota ?? mojaRezerwacja.cena)}</strong>
+                          {mojaRezerwacja.rezerwacja_do ? <> do <strong className="font-black">{formatTerminPL(mojaRezerwacja.rezerwacja_do)}</strong></> : null}.
+                          {" "}Bez wpłaty w tym terminie miejsce wróci do puli. Możesz też zapłacić online poniżej.
+                          {mojaRezerwacja.cena != null && (
+                            <div className="mt-1 font-medium">Twoja cena: <strong className="font-black">{formatCenaZl(mojaRezerwacja.cena)}</strong></div>
+                          )}
+                        </div>
+                      ) : (
+                        <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-xl text-xs sm:text-sm text-amber-950 font-bold">
+                          ⏳ Twoje miejsce jest zarezerwowane jeszcze przez {minutyRezerwacji} min. Opłać zadatek albo całość, inaczej miejsce wróci do puli.
+                          {mojaRezerwacja.cena != null && (
+                            <div className="mt-1 font-medium">Twoja cena: <strong className="font-black">{formatCenaZl(mojaRezerwacja.cena)}</strong></div>
+                          )}
+                        </div>
+                      )}
                       <div className="flex flex-col sm:flex-row gap-2">
                         {mojaRezerwacja.zadatek != null && mojaRezerwacja.cena != null && mojaRezerwacja.zadatek < mojaRezerwacja.cena && (
                           <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("zadatek")}
@@ -2351,6 +2426,18 @@ export default function WydarzeniaPage() {
                         <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("calosc")}
                           className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
                           Zapłać całość{mojaRezerwacja.cena != null ? ` ${formatCenaZl(mojaRezerwacja.cena)}` : ""}
+                        </button>
+                      </div>
+                      <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
+                        {mojaRezerwacja.zadatek != null && mojaRezerwacja.cena != null && mojaRezerwacja.zadatek < mojaRezerwacja.cena && (
+                          <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszGotowka("zadatek")}
+                            className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
+                            💵 Zadatek gotówką {formatCenaZl(mojaRezerwacja.zadatek)}
+                          </button>
+                        )}
+                        <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszGotowka("calosc")}
+                          className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
+                          💵 Całość gotówką{mojaRezerwacja.cena != null ? ` ${formatCenaZl(mojaRezerwacja.cena)}` : ""}
                         </button>
                       </div>
                       <button type="button" disabled={isProcessingAutopay} onClick={handleAnulujRezerwacje}
@@ -2364,7 +2451,7 @@ export default function WydarzeniaPage() {
                         ✅ Jesteś zapisany(-a) – zadatek opłacony.
                         {mojWpisSelected.cena != null && mojWpisSelected.wplacono != null && mojWpisSelected.cena > mojWpisSelected.wplacono && (
                           <span> Do dopłaty: <strong className="font-black">{formatCenaZl(mojWpisSelected.cena - mojWpisSelected.wplacono)}</strong>
-                            {selectedEvent?.reszta_do ? ` do ${formatDatePL(selectedEvent.reszta_do)}` : ""}.</span>
+                            {selectedEvent?.reszta_do ? ` do ${formatDatePL(selectedEvent.reszta_do)}` : ""} – online albo gotówką w klubie.</span>
                         )}
                       </div>
                       {mojWpisSelected.cena != null && mojWpisSelected.wplacono != null && mojWpisSelected.cena > mojWpisSelected.wplacono && (
@@ -2389,9 +2476,9 @@ export default function WydarzeniaPage() {
                   ) : (
                     <div className="space-y-3">
                       <p className="text-xs sm:text-sm text-slate-700 font-medium">
-                        {mojWpisSelected ? "Jesteś na liście – opłać udział online." : "Zapisz się i zapłać online."}
+                        {mojWpisSelected ? "Jesteś na liście – opłać udział online albo gotówką w klubie." : "Zapisz się i zapłać online albo gotówką w klubie."}
                         {cenaDoZapisu > 0 && <> Cena dziś: <strong className="font-black">{formatCenaZl(cenaDoZapisu)}</strong>{priceDetails?.discountAmount ? " (z Twoim rabatem)" : ""}.</>}
-                        {" "}Po kliknięciu miejsce jest rezerwowane na 30 minut na płatność.
+                        {" "}Po kliknięciu miejsce jest rezerwowane: na płatność online 30 minut, na wpłatę gotówką w klubie 3 dni.
                       </p>
                       <div className="flex flex-col sm:flex-row gap-2">
                         {zadatekDoZapisu > 0 && (cenaDoZapisu <= 0 || zadatekDoZapisu < cenaDoZapisu) && (
@@ -2405,7 +2492,19 @@ export default function WydarzeniaPage() {
                           {isProcessingAutopay ? "Przetwarzanie..." : `Zapłać całość${cenaDoZapisu > 0 ? ` ${formatCenaZl(cenaDoZapisu)}` : ""}`}
                         </button>
                       </div>
-                      <p className="text-[11px] text-slate-500 font-medium">Płatność online (Autopay). Cenę ostatecznie wylicza system w chwili zapisu.</p>
+                      <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
+                        {zadatekDoZapisu > 0 && (cenaDoZapisu <= 0 || zadatekDoZapisu < cenaDoZapisu) && (
+                          <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszGotowka("zadatek")}
+                            className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
+                            💵 Zadatek gotówką {formatCenaZl(zadatekDoZapisu)}
+                          </button>
+                        )}
+                        <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszGotowka("calosc")}
+                          className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
+                          💵 Całość gotówką{cenaDoZapisu > 0 ? ` ${formatCenaZl(cenaDoZapisu)}` : ""}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-medium">Płatność online (Autopay) albo gotówką w klubie (potwierdza administrator). Cenę ostatecznie wylicza system w chwili zapisu.</p>
                     </div>
                   )}
                 </div>
@@ -2446,9 +2545,16 @@ export default function WydarzeniaPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(selectedEvent?.uczestnicy || []).map((u, idx) => {
-                      const badge = czyRezerwacja(u)
+                      const badge = czyRezerwacjaGotowka(u)
+                        ? { text: "Czeka na gotówkę", bg: "bg-lime-50 text-lime-900 border-lime-200 hover:bg-lime-100", icon: "💵" }
+                        : czyRezerwacja(u)
                         ? { text: "Rezerwacja", bg: "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100", icon: "⏳" }
                         : getPaymentBadge(u.status_platnosci);
+                      // administrator: przyjęcie gotówki (zadatek albo pozostała kwota do całości)
+                      const doZaplaty = u.rowId && u.cena != null && u.status_platnosci !== "calosc"
+                        ? Math.round((u.cena - (u.wplacono ?? 0)) * 100) / 100 : 0;
+                      const zadatekGotowka = doZaplaty > 0 && !(u.wplacono ?? 0) && u.zadatek != null && u.zadatek > 0 && u.cena != null && u.zadatek < u.cena
+                        ? u.zadatek : 0;
                       const isMe = u.to_ja || (currentUserEmail && u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase());
 
                       return (
@@ -2461,6 +2567,20 @@ export default function WydarzeniaPage() {
                               </span>
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
+                              )}
+                              {isAdmin && doZaplaty > 0 && (
+                                <div data-gotowka-admin className="flex flex-wrap gap-1 mt-1">
+                                  {zadatekGotowka > 0 && (
+                                    <button type="button" onClick={() => handleWplataGotowka(u, zadatekGotowka, "zadatek")}
+                                      className="px-1.5 py-0.5 rounded-md text-[10px] font-black border border-lime-300 bg-white text-lime-900 hover:bg-lime-50">
+                                      💵 zadatek {formatCenaZl(zadatekGotowka)}
+                                    </button>
+                                  )}
+                                  <button type="button" onClick={() => handleWplataGotowka(u, doZaplaty, (u.wplacono ?? 0) > 0 ? "reszta" : "całość")}
+                                    className="px-1.5 py-0.5 rounded-md text-[10px] font-black border border-lime-300 bg-white text-lime-900 hover:bg-lime-50">
+                                    💵 {(u.wplacono ?? 0) > 0 ? "reszta" : "całość"} {formatCenaZl(doZaplaty)}
+                                  </button>
+                                </div>
                               )}
                             </div>
                           </div>
