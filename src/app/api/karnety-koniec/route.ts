@@ -1,5 +1,5 @@
-// Koniec karnetu i rata umowy – powiadomienie push na zlecenie bazy (funkcje karnety_powiadomienia_wyslij
-// i umowy_raty_przypomnij, pg_cron co godzinę 9:00–21:59).
+// Koniec karnetu, rata umowy i dopłata za wydarzenie – powiadomienie push na zlecenie bazy (funkcje
+// karnety_powiadomienia_wyslij, umowy_raty_przypomnij i wydarzenia_przypomnij_reszte, pg_cron co godzinę 9:00–21:59).
 // Wpis w dzienniku i wiadomość w czacie zrobiła już baza; tu wysyłamy tylko push z treścią z dziennika
 // (każdy wpis raz – znacznik push_at). Wymaga klucza harmonogramu.
 import { NextResponse } from 'next/server';
@@ -48,8 +48,8 @@ export async function POST(request: Request) {
     dostarczone += await wyslijPushDoKlientow([w.klient_id], {
       title: 'Forma Marzeń',
       body: w.tresc,
-      url: '/karnet',
-      typ: w.rodzaj?.startsWith('rata_') ? 'RATA_UMOWY' : 'KONIEC_KARNETU',
+      url: w.rodzaj?.startsWith('wydarzenie_') ? '/wydarzenia' : '/karnet',
+      typ: w.rodzaj?.startsWith('wydarzenie_') ? 'WYDARZENIE_DOPLATA' : w.rodzaj?.startsWith('rata_') ? 'RATA_UMOWY' : 'KONIEC_KARNETU',
     });
   }
   return NextResponse.json({ ok: true, wpisy: wpisy.length, dostarczone });
