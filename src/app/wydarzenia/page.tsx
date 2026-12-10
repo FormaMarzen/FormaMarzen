@@ -952,42 +952,26 @@ export default function WydarzeniaPage() {
       return;
     }
 
-    const cenaKwota = parsePrice(selectedEvent.koszulki_cena);
-    if (cenaKwota <= 0) {
+    if (parsePrice(selectedEvent.koszulki_cena) <= 0) {
       alert("Nie podano prawidłowej ceny koszulki.");
       return;
     }
 
-    const uId = currentUserId || Date.now();
-    const uImie = currentClientName.imie || (currentUserEmail ? currentUserEmail.split('@')[0] : "Klubowicz");
-    const uNazwisko = currentClientName.nazwisko || "";
-
-    const noweZamowienie: ZamowienieKoszulki = {
-      id: uId,
-      imie: uImie,
-      nazwisko: uNazwisko,
-      email: currentUserEmail,
-      rozmiar: memberKoszulkaRozmiar,
-      typ: memberKoszulkaTyp,
-      status_platnosci: "nieoplacone",
-      data_zamowienia: new Date().toISOString()
-    };
-
-    const existingOrders = selectedEvent.koszulki_zamowienia || [];
-    const updatedOrders = [
-      ...existingOrders.filter(z => (z.email || "").toLowerCase() !== currentUserEmail.toLowerCase()),
-      noweZamowienie
-    ];
-
     setIsProcessingAutopay(true);
 
     try {
-      const { error } = await supabase
-        .from("wydarzenia")
-        .update({ koszulki_zamowienia: updatedOrders })
-        .eq("id", selectedEvent.id);
+      // Zamówienie zapisuje baza: tylko swoje, cena z wydarzenia, bez nadpisania opłaconego zamówienia.
+      const { data: zamowienie, error } = await supabase.rpc("wydarzenie_koszulka_zamow", {
+        p_wydarzenie_id: selectedEvent.id,
+        p_rozmiar: memberKoszulkaRozmiar,
+        p_typ: memberKoszulkaTyp
+      });
 
       if (error) throw new Error(error.message);
+      if (!zamowienie?.ok) throw new Error(zamowienie?.powod || "Nie udało się zapisać zamówienia koszulki.");
+
+      const cenaKwota = Number(zamowienie.kwota);
+      const uId = Number(zamowienie.klient_id);
 
       const orderId = `TSH-${selectedEvent.id}-${uId}-${Date.now()}`.substring(0, 32);
       const opisOperacji = `Koszulka: ${selectedEvent.tytul} (${memberKoszulkaRozmiar}, ${memberKoszulkaTyp})`;

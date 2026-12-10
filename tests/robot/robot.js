@@ -57,7 +57,7 @@ function record(role, area, name, ok, details = {}) {
 }
 
 let api = null;
-const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje|czat_wiadomosci|czat_grupy)($|[?/])/;
+const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje|czat_wiadomosci|czat_grupy|wydarzenia|wydarzenia_progi_cenowe)($|[?/])/;
 async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
@@ -708,6 +708,93 @@ async function flowWydarzeniaPrzypomnienia() {
   const ok = Object.values(wyniki).every(r => !!blad(r) && !r?.lista);
   record('klubowicz', 'zabezpieczenie', 'wydarzenia: przypomnienia o dopłacie wysyła tylko serwer (gość, klubowicz, trener i admin z aplikacji – odmowa)', ok,
     { note: Object.entries(wyniki).map(([k, r]) => `${k}: ${blad(r).slice(0, 30) || 'BRAK ODMOWY'}`).join(' | ') });
+}
+
+// Wydarzenia (10.12): wydarzenia i progi cenowe zmienia tylko administrator; klubowicz zamawia koszulkę funkcją w bazie
+// (tylko swoje zamówienie, cena z wydarzenia), a start płatności Autopay za koszulkę sprawdza kwotę w bazie.
+// Wydarzenie testowe dodaje administrator; na końcu jest usuwane.
+async function flowWydarzeniaZapis() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const init = async (cialo, token) => {
+    const r = await fetch(BASE_URL + '/api/autopay/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(cialo),
+    });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  };
+  const dodane = await rest('wydarzenia', 'post', {
+    tytul: `${stamp()} wydarzenie robota`, cena: '1000', zadatek: '400', status: 'aktywne',
+    data_od: dzisWarszawa(30), data_do: dzisWarszawa(32), pokaz_koszulki: true, koszulki_cena: '89 zł', koszulki_termin: dzisWarszawa(5),
+    koszulki_zamowienia: [{ id: 999999001, imie: 'Inny', nazwisko: 'Klubowicz', email: 'inny.robot@formamarzen.test', rozmiar: 'M', typ: 'męska', status_platnosci: 'calosc' }],
+  }, tokA);
+  const wid = Array.isArray(dodane) && dodane[0] ? dodane[0].id : null;
+  record('admin', 'czynność', 'wydarzenia: administrator dodaje wydarzenie', !!wid, { note: wid ? '' : JSON.stringify(dodane).slice(0, 120) });
+  if (!wid) return;
+  try {
+    const stan = async () => (await rest(`wydarzenia?select=tytul,koszulki_zamowienia&id=eq.${wid}`, 'get', undefined, tokA))?.[0] || {};
+    // 1. gość, klubowicz i trener nie zmieniają wydarzeń ani progów
+    const proby = {};
+    for (const [kto, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['trener', tokT]]) {
+      const nowe = await rest('wydarzenia', 'post', { tytul: `${stamp()} hak ${kto}` }, tok);
+      await rest(`wydarzenia?id=eq.${wid}`, 'patch', { tytul: `hak ${kto}`, koszulki_zamowienia: [] }, tok);
+      await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tok);
+      const prog = await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1', data_do: dzisWarszawa(1) }, tok);
+      const po = await stan();
+      proby[kto] = !(Array.isArray(nowe) && nowe.length) && !(Array.isArray(prog) && prog.length) && /wydarzenie robota/.test(po.tytul || '') && (po.koszulki_zamowienia || []).length === 1;
+      if (Array.isArray(nowe) && nowe[0]?.id) await rest(`wydarzenia?id=eq.${nowe[0].id}`, 'delete', undefined, tokA);
+    }
+    const goscCzyta = await rest(`wydarzenia?select=id&id=eq.${wid}`, 'get', undefined, TEST_ANON);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: gość, klubowicz i trener nie dodają, nie zmieniają i nie usuwają wydarzeń ani progów cenowych; gość nie widzi wydarzeń',
+      Object.values(proby).every(Boolean) && !(Array.isArray(goscCzyta) && goscCzyta.length),
+      { note: Object.entries(proby).map(([k, v]) => `${k}: ${v ? 'odmowa' : 'ZMIENIŁ'}`).join(' | ') + ` | gość czyta: ${Array.isArray(goscCzyta) ? goscCzyta.length : 'odmowa'}` });
+
+    // 2. administrator zmienia wydarzenie i dodaje próg
+    await rest(`wydarzenia?id=eq.${wid}`, 'patch', { opis: 'opis od administratora' }, tokA);
+    const prog = await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(0), data_do: dzisWarszawa(10), liczba_miejsc: 5, miejsca_poczatkowe: 5, kolejnosc: 1 }, tokA);
+    const [poA] = await rest(`wydarzenia?select=opis&id=eq.${wid}`, 'get', undefined, tokA) || [];
+    record('admin', 'czynność', 'wydarzenia: administrator zmienia wydarzenie i dodaje próg cenowy',
+      poA?.opis === 'opis od administratora' && Array.isArray(prog) && prog.length === 1, { note: `opis ${poA?.opis}, próg ${Array.isArray(prog) ? prog.length : JSON.stringify(prog).slice(0, 80)}` });
+
+    // 3. klubowicz zamawia koszulkę funkcją w bazie: swoje zamówienie, cena z wydarzenia, cudze bez zmian
+    const z1 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'L', p_typ: 'męska' }, tokK);
+    const z2 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'XL', p_typ: 'damska' }, tokK);
+    const zG = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'L', p_typ: 'męska' }, TEST_ANON);
+    const po3 = await stan();
+    const moje = (po3.koszulki_zamowienia || []).filter(z => String(z.id) === String(kid));
+    const cudze = (po3.koszulki_zamowienia || []).find(z => String(z.id) === '999999001');
+    record('klubowicz', 'czynność', 'wydarzenia: klubowicz zamawia koszulkę (cena z wydarzenia, jedno własne zamówienie, cudze bez zmian; gość – odmowa)',
+      z1?.ok === true && Number(z1.kwota) === 89 && z2?.ok === true && moje.length === 1 && moje[0].rozmiar === 'XL' && moje[0].status_platnosci === 'nieoplacone'
+        && cudze?.status_platnosci === 'calosc' && !zG?.ok,
+      { note: `${JSON.stringify(z1)} | moje ${moje.length} ${moje[0]?.rozmiar} | cudze ${cudze?.status_platnosci} | gość ${zG?.ok ? 'TAK' : 'odmowa'}` });
+
+    // 4. start płatności Autopay za koszulkę: bez logowania, zła kwota, cudzy profil – odrzucone; poprawna kwota – OK
+    const baza = { orderId: `ROBOT-TSH-${Date.now()}`, userId: kid, description: 'Koszulka (robot)', email: ACCOUNTS.klubowicz.email, type: 'koszulka_fee', wydarzenie_id: wid };
+    const [inny] = await rest(`klienci?select=id&id=neq.${kid}&limit=1`, 'get', undefined, tokA) || [];
+    const b1 = await init({ ...baza, amount: 89 });
+    const b2 = await init({ ...baza, amount: 1 }, tokK);
+    const b3 = await init({ ...baza, userId: inny?.id, amount: 89 }, tokK);
+    const b4 = await init({ ...baza, amount: 89 }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: start płatności Autopay za koszulkę – bez logowania, zła kwota i cudzy profil odrzucone, cena z wydarzenia przyjęta',
+      b1.status === 401 && b2.status === 400 && /kwota nie zgadza/.test(b2.body.error || '') && b3.status === 403 && b4.status === 200,
+      { note: `${b1.status} / ${b2.status} ${b2.body.error || ''} / ${b3.status} / ${b4.status} ${b4.body.error || ''}` });
+
+    // 5. opłaconego zamówienia klubowicz nie nadpisze
+    const zam = (po3.koszulki_zamowienia || []).map(z => String(z.id) === String(kid) ? { ...z, status_platnosci: 'calosc' } : z);
+    await rest(`wydarzenia?id=eq.${wid}`, 'patch', { koszulki_zamowienia: zam }, tokA);
+    const z3 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'S', p_typ: 'męska' }, tokK);
+    const b5 = await init({ ...baza, orderId: `ROBOT-TSH2-${Date.now()}`, amount: 89 }, tokK);
+    const po5 = await stan();
+    const moje5 = (po5.koszulki_zamowienia || []).find(z => String(z.id) === String(kid));
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: opłaconej koszulki nie da się nadpisać ani zapłacić drugi raz',
+      z3?.ok === false && /już opłacona/.test(z3?.powod || '') && b5.status === 400 && moje5?.status_platnosci === 'calosc' && moje5?.rozmiar === 'XL',
+      { note: `${z3?.powod || JSON.stringify(z3)} | ${b5.status} | ${moje5?.rozmiar} ${moje5?.status_platnosci}` });
+  } finally {
+    await rest(`wydarzenia_progi_cenowe?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`autopay_transakcje?order_id=like.ROBOT-TSH*`, 'delete', undefined, tokA);
+  }
 }
 
 // RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
@@ -6752,6 +6839,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_WYDARZENIA_ZAPIS) {
+    await flowWydarzeniaZapis();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_UMOWY) {
     await flowUmowyNieoplacone();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6766,6 +6858,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await flowRecipes();
     await flowCzat();
     await flowWydarzeniaPrzypomnienia();
+    await flowWydarzeniaZapis();
     await flowNotificationsDb();
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
@@ -6839,6 +6932,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowRecipes();
   await flowCzat();
   await flowWydarzeniaPrzypomnienia();
+  await flowWydarzeniaZapis();
   await flowNotificationsDb();
   await flowRedukcjaDb();
   await flowOdziezSklepDb();

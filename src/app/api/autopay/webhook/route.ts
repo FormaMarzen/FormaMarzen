@@ -653,11 +653,20 @@ export async function POST(req: Request) {
         if (wydarzenieId) {
           const { data: eventData } = await supabase
             .from('wydarzenia')
-            .select('id, tytul, koszulki_zamowienia')
+            .select('id, tytul, koszulki_zamowienia, koszulki_cena')
             .eq('id', wydarzenieId)
             .single();
 
-          if (eventData) {
+          // BEZPIECZEŃSTWO: koszulka opłacona tylko, gdy wpłata pokrywa cenę zapisaną w wydarzeniu
+          const cenaKoszulki = Number(String(eventData?.koszulki_cena || '').replace(/[^0-9.,]/g, '').replace(',', '.')) || 0;
+          if (eventData && (cenaKoszulki <= 0 || transactionAmount + 0.005 < cenaKoszulki)) {
+            console.error(`[Autopay Webhook] Koszulka ${orderID}: wpłata ${transactionAmount} PLN nie pokrywa ceny ${cenaKoszulki} PLN`);
+            await sendPushToAdmins(
+              'Sprawdź płatność za koszulkę ⚠️',
+              `${clientName} zapłacił(a) ${transactionAmount.toFixed(2)} PLN za koszulkę na „${eventData.tytul}”, a cena to ${cenaKoszulki.toFixed(2)} PLN. Koszulka nie została oznaczona jako opłacona.`,
+              '/wydarzenia'
+            );
+          } else if (eventData) {
             const currentOrders: any[] = eventData.koszulki_zamowienia || [];
             const userEmail = (klient?.['E-mail'] || klient?.email || transakcja.email || '').toLowerCase().trim();
 
