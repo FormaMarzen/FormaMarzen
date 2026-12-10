@@ -1000,6 +1000,41 @@ async function flowWydarzeniaCenaDnia(browser, shotsDir) {
   }
 }
 
+// Wydarzenia (10.12.2026): niesprzedane miejsca puli po jej terminie przechodzą do następnej puli (limit obozu
+// = suma pul). Przenoszenie robi baza przy zapisie (i co 5 minut na produkcji).
+async function flowWydarzeniaPrzeniesienie(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const [w] = (await rest('wydarzenia', 'post', { tytul: `${stamp()} obóz przeniesienie miejsc`, cena: '1200', zadatek: '400 zł', status: 'planowane', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), opis: 'test przenoszenia miejsc' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('klubowicz', 'czynność', 'wydarzenia: przeniesienie miejsc – dodanie wydarzenia testowego', false); return; }
+  try {
+    // pula 1 minęła: 6 miejsc, sprzedane 4 (2 wolne); pula 2 trwa (6 z 6); pula 3 później (8 z 8) – razem 20
+    await rest('wydarzenia_progi_cenowe', 'post', [
+      { wydarzenie_id: wid, cena: '900', data_od: dzisWarszawa(-20), data_do: dzisWarszawa(-3), liczba_miejsc: 2, miejsca_poczatkowe: 6, kolejnosc: 1 },
+      { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 6, miejsca_poczatkowe: 6, kolejnosc: 2 },
+      { wydarzenie_id: wid, cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 8, miejsca_poczatkowe: 8, kolejnosc: 3 },
+    ], tokA);
+    const pule = async () => (await rest(`wydarzenia_progi_cenowe?select=liczba_miejsc,miejsca_poczatkowe,wyprzedana_dnia&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA)) || [];
+    const rz = await rest('rpc/wydarzenie_zapisz_sie', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek' }, tokK);
+    const wTrakcie = await pule();
+    await rest('rpc/wydarzenie_rezerwacja_anuluj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const po = await pule();
+    const cena = await rest('rpc/wydarzenie_cena_dnia', 'post', { p_wydarzenie_id: wid }, tokK);
+    const suma = po.reduce((s, p) => s + p.liczba_miejsc, 0);
+    record('klubowicz', 'czynność', 'wydarzenia: 2 niesprzedane miejsca minionej puli przechodzą do bieżącej (4 z 4 | 6 → 8 z 8), limit obozu bez zmian (20), start bieżącej puli bez zmian',
+      rz?.ok === true && wTrakcie[1]?.liczba_miejsc === 7
+        && po[0]?.liczba_miejsc === 0 && po[0]?.miejsca_poczatkowe === 4 && po[0]?.wyprzedana_dnia === dzisWarszawa(-2)
+        && po[1]?.liczba_miejsc === 8 && po[1]?.miejsca_poczatkowe === 8 && po[2]?.liczba_miejsc === 8
+        && suma === 16 && po.reduce((s, p) => s + p.miejsca_poczatkowe, 0) === 20
+        && cena?.etap === 'trwa' && cena?.pula_start === dzisWarszawa(-2),
+      { note: `zapis ${JSON.stringify(rz).slice(0, 80)} | w trakcie ${JSON.stringify(wTrakcie)} | po ${JSON.stringify(po)} | cena ${JSON.stringify(cena)}` });
+  } catch (e) {
+    record('klubowicz', 'czynność', 'wydarzenia: przeniesienie miejsc – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia (10.12.2026): administrator zmienia liczbę miejsc w puli – liczba wszystkich miejsc puli zmienia się
 // o tyle samo (wcześniej zostawała, więc kafelek pokazywał „6/7”, jakby jedno miejsce się sprzedało).
 async function flowWydarzeniaPuleMiejsca(browser, shotsDir) {
@@ -7195,7 +7230,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7227,6 +7262,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_WYDARZENIA_UCZESTNICY) await flowWydarzeniaUczestnicy(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_CENA_DNIA) await flowWydarzeniaCenaDnia(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_PRZENIESIENIE) await flowWydarzeniaPrzeniesienie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -7458,6 +7494,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetAutopay(browser, shotsDir);
   await flowWydarzeniaUczestnicy(browser, shotsDir);
   await flowWydarzeniaCenaDnia(browser, shotsDir);
+  await flowWydarzeniaPrzeniesienie(browser, shotsDir);
   await flowWydarzeniaPuleMiejsca(browser, shotsDir);
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
