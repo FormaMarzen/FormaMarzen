@@ -1082,6 +1082,53 @@ async function flowWydarzeniaPuleMiejsca(browser, shotsDir) {
   }
 }
 
+// Strona główna (10.12.2026): kafelek sprzedaży miejsc na wydarzenie z pulami – 14 dni przed startem sprzedaży
+// „startuje za X dni”, w czasie sprzedaży „zostało X miejsc” (wszystkie pule), przycisk do Wydarzeń.
+async function flowSprzedazBaner(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const st = stamp();
+  const dodaj = async (tytul, pule) => {
+    const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'planowane', data_od: dzisWarszawa(70), data_do: dzisWarszawa(72), zadatek_do: dzisWarszawa(50), opis: 'test kafelka sprzedaży' }, tokA)) || [];
+    if (w?.id) await rest('wydarzenia_progi_cenowe', 'post', pule.map((p, i) => ({ wydarzenie_id: w.id, kolejnosc: i + 1, miejsca_poczatkowe: p.liczba_miejsc, ...p })), tokA);
+    return w?.id;
+  };
+  const tPrzed = `${st} obóz start za 10 dni`, tTrwa = `${st} obóz sprzedaż trwa`, tDaleko = `${st} obóz start za 20 dni`;
+  const ids = [
+    await dodaj(tPrzed, [{ cena: '1000', data_od: dzisWarszawa(10), data_do: dzisWarszawa(30), liczba_miejsc: 5 }]),
+    await dodaj(tTrwa, [
+      { cena: '900', data_od: dzisWarszawa(-20), data_do: dzisWarszawa(-3), liczba_miejsc: 4 },
+      { cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 3 },
+      { cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 5 }]),
+    await dodaj(tDaleko, [{ cena: '1000', data_od: dzisWarszawa(20), data_do: dzisWarszawa(40), liczba_miejsc: 5 }]),
+  ].filter(Boolean);
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const page = await ctx.newPage();
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/');
+    await waitForApp(page);
+    const kafelki = page.locator('[data-testid="sprzedaz-wydarzenia"]');
+    await kafelki.filter({ hasText: tTrwa }).first().waitFor({ timeout: 20000 }).catch(() => {});
+    const tekst = async (t) => ((await kafelki.filter({ hasText: t }).first().innerText({ timeout: 3000 }).catch(() => '')) || '').replace(/\s+/g, ' ');
+    const kPrzed = await tekst(tPrzed), kTrwa = await tekst(tTrwa), kDaleko = await tekst(tDaleko);
+    await kafelki.filter({ hasText: tTrwa }).first().screenshot({ path: path.join(shotsDir, 'klubowicz_kafelek_sprzedazy.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'strona główna: kafelek sprzedaży – 10 dni przed startem „startuje za 10 dni”, w trakcie „zostało 12 miejsc” (wszystkie pule), 20 dni przed – brak kafelka',
+      /Sprzedaż miejsc startuje za 10 dni/.test(kPrzed) && /Szczegóły w zakładce Wydarzenia/.test(kPrzed)
+        && /zostało 12 miejsc dostępnych/.test(kTrwa) && /Szczegóły w zakładce Wydarzenia/.test(kTrwa) && kDaleko === '',
+      { note: `przed: ${kPrzed.slice(0, 150)} | trwa: ${kTrwa.slice(0, 150)} | daleko: ${kDaleko.slice(0, 80)}` });
+    await kafelki.filter({ hasText: tPrzed }).first().locator('[data-testid="sprzedaz-wydarzenia-link"]').click({ timeout: 10000 });
+    await page.waitForURL(/\/wydarzenia/, { timeout: 15000 }).catch(() => {});
+    record('klubowicz', 'czynność', 'strona główna: przycisk na kafelku sprzedaży (przed startem) przenosi do zakładki Wydarzenia',
+      /\/wydarzenia/.test(page.url()), { note: page.url() });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `kafelek_sprzedazy_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'strona główna: kafelek sprzedaży – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    if (ids.length) await rest(`wydarzenia?id=in.(${ids.join(',')})`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok 5b (10.12.2026): zapis z płatnością gotówką – miejsce trzymane 3 dni, wiadomość na czacie,
 // wpłatę (zadatek, potem reszta) potwierdza administrator przyciskami na liście; wpis w transakcjach „- Gotówka”.
 async function flowWydarzeniaGotowka(browser, shotsDir) {
@@ -7230,7 +7277,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7266,6 +7313,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
+    if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
@@ -7498,6 +7546,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPuleMiejsca(browser, shotsDir);
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
+  await flowSprzedazBaner(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);
