@@ -57,7 +57,7 @@ function record(role, area, name, ok, details = {}) {
 }
 
 let api = null;
-const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje|czat_wiadomosci|czat_grupy|wydarzenia|wydarzenia_progi_cenowe)($|[?/])/;
+const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje|czat_wiadomosci|czat_grupy|wydarzenia|wydarzenia_progi_cenowe|wydarzenia_uczestnicy)($|[?/])/;
 async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
@@ -794,6 +794,111 @@ async function flowWydarzeniaZapis() {
     await rest(`wydarzenia_progi_cenowe?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
     await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
     await rest(`autopay_transakcje?order_id=like.ROBOT-TSH*`, 'delete', undefined, tokA);
+  }
+}
+
+// Wydarzenia (10.12): uczestnicy w osobnej tabeli wydarzenia_uczestnicy. Administrator zapisuje listę funkcją
+// wydarzenie_uczestnicy_zapisz; pozostali widzą listę przez wydarzenia_lista_uczestnikow (bez e-maili, niezapisani –
+// inicjał nazwiska, status tylko przy swoim wpisie). Ekran: lista u administratora (cena, daty wpłat, szybka zmiana
+// statusu), u zapisanego klubowicza i u niezapisanego trenera. Wydarzenie testowe jest usuwane na końcu.
+async function flowWydarzeniaUczestnicy(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const klImie = (kl?.['Imię'] || '').trim(), klNazwisko = (kl?.['Nazwisko'] || '').trim();
+  const tytul = `${stamp()} obóz robota`;
+  const dodane = await rest('wydarzenia', 'post', { tytul, cena: '1080 zł', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(40), data_do: dzisWarszawa(43), opis: 'test listy uczestników' }, tokA);
+  const wid = Array.isArray(dodane) && dodane[0] ? dodane[0].id : null;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: lista uczestników – dodanie wydarzenia testowego', false, { note: JSON.stringify(dodane).slice(0, 120) }); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // 1. administrator zapisuje listę: klubowicz (zadatek) + wpis ręczny (nieopłacone)
+    const zap = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: klImie, nazwisko: klNazwisko, email: ACCOUNTS.klubowicz.email, status_platnosci: 'zadatek' },
+      { imie: 'Ręczny', nazwisko: 'Robotowy', status_platnosci: 'nieoplacone' },
+    ] }, tokA);
+    const wiersze = await rest(`wydarzenia_uczestnicy?select=id,klient_id,imie,status_platnosci,zadatek_data,kolejnosc&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    record('admin', 'czynność', 'wydarzenia: administrator zapisuje listę uczestników (kolejność, konto klubowicza, data zadatku ustawiona przez bazę)',
+      zap?.ok === true && wiersze.length === 2 && String(wiersze[0].klient_id) === String(kid) && !!wiersze[0].zadatek_data && wiersze[1].imie === 'Ręczny' && !wiersze[1].zadatek_data,
+      { note: `${JSON.stringify(zap)} | ${wiersze.map(w => `${w.kolejnosc}:${w.imie}/${w.status_platnosci}/${w.zadatek_data ? 'data' : '-'}`).join(', ')}` });
+
+    // 2. dostęp: klubowicz – tylko swój wiersz w tabeli, lista bez e-maili, bez zmian; trener – inicjały; gość – nic
+    const kTab = await rest(`wydarzenia_uczestnicy?select=id,email&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK);
+    const kLista = (await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokK) || []).filter(r => r.wydarzenie_id === wid);
+    const tLista = (await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokT) || []).filter(r => r.wydarzenie_id === wid);
+    const gLista = await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, TEST_ANON);
+    const gTab = await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, TEST_ANON);
+    const kZapisz = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [] }, tokK);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'patch', { status_platnosci: 'calosc' }, tokK);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokT);
+    const kIns = await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, imie: 'hak' }, tokK);
+    const po2 = await rest(`wydarzenia_uczestnicy?select=status_platnosci&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    const ja = kLista.find(r => r.to_ja), inny = kLista.find(r => !r.to_ja);
+    const ok2 = Array.isArray(kTab) && kTab.length === 1
+      && kLista.length === 2 && kLista.every(r => !('email' in r)) && ja?.status_platnosci === 'zadatek' && inny?.nazwisko === 'Robotowy' && inny?.status_platnosci == null
+      && tLista.length === 2 && tLista.every(r => !r.to_ja && r.status_platnosci == null) && tLista.some(r => r.nazwisko === 'R.')
+      && !Array.isArray(gLista) && !(Array.isArray(gTab) && gTab.length)
+      && !!(kZapisz && (kZapisz.code || kZapisz.message)) && !(Array.isArray(kIns) && kIns.length)
+      && po2.length === 2 && po2[0].status_platnosci === 'zadatek' && po2[1].status_platnosci === 'nieoplacone';
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: lista uczestników – klubowicz widzi swój wiersz i listę bez e-maili, niezapisany trener inicjały, gość nic; zmiany listy tylko administrator',
+      ok2, { note: `kl tabela ${Array.isArray(kTab) ? kTab.length : 'błąd'} | kl lista ${kLista.map(r => `${r.imie} ${r.nazwisko}${r.to_ja ? ' (ja ' + r.status_platnosci + ')' : ''}`).join(', ')} | trener ${tLista.map(r => `${r.imie} ${r.nazwisko}`).join(', ')} | gość ${Array.isArray(gLista) ? gLista.length : 'odmowa'} | statusy ${po2.map(r => r.status_platnosci).join(',')}` });
+
+    // 3. ekran administratora: lista z ceną i datą zadatku; szybka zmiana statusu wpisu ręcznego zapisuje datę zadatku
+    const otworz = async (role) => {
+      const page = await ctx.newPage();
+      page.on('dialog', dl => dl.accept().catch(() => {}));
+      await login(page, role);
+      await page.goto(BASE_URL + '/wydarzenia');
+      await waitForApp(page);
+      await page.getByText(tytul).first().click({ timeout: 20000 });
+      await page.getByText(/Lista uczestników \((2|3)\)/).first().waitFor({ timeout: 15000 });
+      return page;
+    };
+    const pA = await otworz('admin');
+    const sekcjaA = pA.locator('div.space-y-4').filter({ has: pA.getByText(/Lista uczestników \(2\)/) }).last();
+    const tekstA = await sekcjaA.innerText().catch(() => '');
+    await pA.getByRole('button', { name: /Oczekuje|Nieopłacone/i }).first().click({ timeout: 10000 }).catch(() => {});
+    await pA.waitForTimeout(2500);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenia_uczestnicy.png') }).catch(() => {});
+    const reczny = (await rest(`wydarzenia_uczestnicy?select=status_platnosci,zadatek_data&wydarzenie_id=eq.${wid}&imie=eq.Ręczny`, 'get', undefined, tokA) || [])[0];
+    record('admin', 'czynność', 'wydarzenia: ekran administratora – lista z ceną i datą zadatku, szybka zmiana statusu zapisuje datę wpłaty',
+      tekstA.includes(`${klImie} ${klNazwisko}`) && tekstA.includes('Ręczny Robotowy') && /zadatek \d{1,2}\.\d{1,2}\.\d{4}/.test(tekstA)
+        && reczny?.status_platnosci === 'zadatek' && !!reczny?.zadatek_data,
+      { note: `${tekstA.replace(/\s+/g, ' ').slice(0, 200)} | ręczny ${reczny?.status_platnosci} ${reczny?.zadatek_data ? 'z datą' : 'bez daty'}` });
+
+    // 3b. formularz wydarzenia: dopisanie osoby i zapis – istniejący uczestnicy zachowują status i daty wpłat
+    const przed = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci,zadatek_data&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    await pA.getByPlaceholder('Imię').first().fill('Dopisany');
+    await pA.getByPlaceholder('Nazwisko').first().fill('Formularzem');
+    await pA.getByRole('button', { name: 'Dopisz', exact: true }).click({ timeout: 10000 });
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3000);
+    const po = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci,zadatek_data,zrodlo&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    const zachowane = przed.every(p => po.some(q => q.id === p.id && q.status_platnosci === p.status_platnosci && q.zadatek_data === p.zadatek_data));
+    record('admin', 'czynność', 'wydarzenia: formularz – dopisanie osoby i zapis; dotychczasowi uczestnicy zachowują status i daty wpłat',
+      po.length === 3 && zachowane && po[2]?.imie === 'Dopisany' && po[2]?.status_platnosci === 'nieoplacone',
+      { note: `przed ${przed.length}, po ${po.map(q => `${q.imie}/${q.status_platnosci}/${q.zadatek_data ? 'data' : '-'}`).join(', ')}` });
+
+    // 4. ekran zapisanego klubowicza i niezapisanego trenera
+    const pK = await otworz('klubowicz');
+    const tekstK = await pK.locator('div.space-y-4').filter({ has: pK.getByText(/Lista uczestników \(3\)/) }).last().innerText().catch(() => '');
+    await pK.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenia_uczestnicy.png') }).catch(() => {});
+    const pT = await otworz('trener');
+    const tekstT = await pT.locator('div.space-y-4').filter({ has: pT.getByText(/Lista uczestników \(3\)/) }).last().innerText().catch(() => '');
+    await pT.screenshot({ path: path.join(shotsDir, 'trener_wydarzenia_uczestnicy.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: ekran – zapisany klubowicz widzi pełne nazwiska i „(Ty)”, niezapisany trener tylko inicjały',
+      tekstK.includes('(Ty)') && tekstK.includes('Ręczny Robotowy') && tekstT.includes('Ręczny R.') && !tekstT.includes('Robotowy') && !tekstT.includes('(Ty)'),
+      { note: `klubowicz: ${tekstK.replace(/\s+/g, ' ').slice(0, 120)} | trener: ${tekstT.replace(/\s+/g, ' ').slice(0, 120)}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_uczestnicy_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: lista uczestników – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
   }
 }
 
@@ -6722,7 +6827,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6752,6 +6857,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_REJESTRACJA_KARNET) await flowRejestracjaBezDlugu(b, shotsDir);
     if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
+    if (process.env.ONLY_WYDARZENIA_UCZESTNICY) await flowWydarzeniaUczestnicy(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
@@ -6978,6 +7084,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetPrzedluzPortfelem(browser, shotsDir);
   await flowAdminOplataRaty(browser, shotsDir);
   await flowKarnetAutopay(browser, shotsDir);
+  await flowWydarzeniaUczestnicy(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);

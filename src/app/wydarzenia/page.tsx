@@ -9,12 +9,55 @@ export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
 
 interface Uczestnik {
-  id?: string | number;
+  id?: string | number; // numer konta klubowicza (brak – wpis ręczny)
+  rowId?: number; // wiersz w tabeli wydarzenia_uczestnicy
   imie: string;
   nazwisko: string;
   email?: string;
   status_platnosci?: PaymentStatus;
+  to_ja?: boolean;
+  cena?: number | null;
+  cena_opis?: string | null;
+  zadatek_data?: string | null;
+  calosc_data?: string | null;
 }
+
+// Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
+interface UczestnikWiersz {
+  id: number;
+  wydarzenie_id: number;
+  klient_id?: number | null;
+  imie: string;
+  nazwisko: string;
+  email?: string | null;
+  status_platnosci?: PaymentStatus | null;
+  to_ja?: boolean;
+  cena?: number | string | null;
+  cena_opis?: string | null;
+  zadatek_data?: string | null;
+  calosc_data?: string | null;
+}
+
+// Kolumny wydarzenia bez starej listy uczestników (pole „uczestnicy” zostaje w bazie tylko jako kopia zapasowa)
+const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od, data_do, zadatek, status, zadatek_do, reszta_do, " +
+  "plan_grafika_url, whatsapp_url, strefa_opis, zbiorka, google_maps_url, ekwipunek, pokaz_whatsapp, pokaz_zbiorka, " +
+  "pokaz_ekwipunek, pokaz_opis_strefy, pokaz_plan_grafika, plan_grafiki, pokaz_koszulki, koszulki_cena, koszulki_termin, " +
+  "koszulki_opis, koszulki_grafika_glowna, koszulki_grafiki, koszulki_zamowienia, pokaz_bonus_calosc, bonus_calosc_opis, " +
+  "bonus_calosc_od, bonus_calosc_do";
+
+const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
+  rowId: Number(r.id),
+  id: r.klient_id ?? undefined,
+  imie: r.imie || "",
+  nazwisko: r.nazwisko || "",
+  email: r.email || undefined,
+  status_platnosci: (r.status_platnosci || "nieoplacone") as PaymentStatus,
+  to_ja: !!r.to_ja,
+  cena: r.cena === null || r.cena === undefined ? null : Number(r.cena),
+  cena_opis: r.cena_opis ?? null,
+  zadatek_data: r.zadatek_data ?? null,
+  calosc_data: r.calosc_data ?? null
+});
 
 export interface ZamowienieKoszulki {
   id?: string | number;
@@ -380,12 +423,18 @@ export default function WydarzeniaPage() {
       // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
       // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
       const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
-      const [wydarzeniaRes, klienciRes, progiRes] = await Promise.all([
-        supabase.from("wydarzenia").select("*").order("data_od", { ascending: true }),
+      const [wydarzeniaRes, klienciRes, progiRes, uczestnicyRes] = await Promise.all([
+        supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true }),
         isAdminEmail(cleanEmail)
           ? supabase.from("klienci").select(KLIENCI_COLS)
           : supabase.from("klienci").select(KLIENCI_COLS).ilike("E-mail", exactEmailPattern(cleanEmail)).order("id", { ascending: true }).limit(1),
-        supabase.from("wydarzenia_progi_cenowe").select("*").order("data_do", { ascending: true }).order("kolejnosc", { ascending: true })
+        supabase.from("wydarzenia_progi_cenowe").select("*").order("data_do", { ascending: true }).order("kolejnosc", { ascending: true }),
+        // Lista uczestników: administrator – pełne dane z tabeli; pozostali – imię i nazwisko (albo inicjał) bez e-maili
+        isAdminEmail(cleanEmail)
+          ? supabase.from("wydarzenia_uczestnicy")
+              .select("id, wydarzenie_id, klient_id, imie, nazwisko, email, status_platnosci, cena, cena_opis, zadatek_data, calosc_data")
+              .order("kolejnosc", { ascending: true }).order("id", { ascending: true })
+          : supabase.rpc("wydarzenia_lista_uczestnikow")
       ]);
       setCurrentUserEmail(cleanEmail);
       
@@ -425,10 +474,13 @@ export default function WydarzeniaPage() {
       }
 
       const allProgi: ProgCenowy[] = (!progiRes.error && Array.isArray(progiRes.data)) ? progiRes.data : [];
+      if (uczestnicyRes.error) console.error("Błąd pobierania listy uczestników:", uczestnicyRes.error);
+      const wszyscyUczestnicy: UczestnikWiersz[] = (!uczestnicyRes.error && Array.isArray(uczestnicyRes.data)) ? uczestnicyRes.data as UczestnikWiersz[] : [];
 
       if (!wydarzeniaRes.error && wydarzeniaRes.data) {
-        const enrichedEvents: Wydarzenie[] = wydarzeniaRes.data.map((ev: Wydarzenie) => ({
+        const enrichedEvents: Wydarzenie[] = (wydarzeniaRes.data as unknown as Wydarzenie[]).map((ev: Wydarzenie) => ({
           ...ev,
+          uczestnicy: wszyscyUczestnicy.filter((u) => Number(u.wydarzenie_id) === Number(ev.id)).map(zWiersza),
           progi_cenowe: getSortedProgi(
             allProgi.filter((p) => Number(p.wydarzenie_id) === Number(ev.id))
           )
@@ -489,7 +541,7 @@ export default function WydarzeniaPage() {
     if (!w || !w.uczestnicy) return false;
     if (isAdmin) return true;
     if (!currentUserEmail) return false;
-    return w.uczestnicy.some(u => u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase());
+    return w.uczestnicy.some(u => u.to_ja || (u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase()));
   };
   
   const activeDiscountDetails = useMemo(() => {
@@ -857,10 +909,23 @@ export default function WydarzeniaPage() {
     setSelectedEvent({ ...selectedEvent, uczestnicy: updatedUczestnicy });
     setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, uczestnicy: updatedUczestnicy } : w));
 
-    const { error } = await supabase
-      .from("wydarzenia")
-      .update({ uczestnicy: updatedUczestnicy })
-      .eq("id", selectedEvent.id);
+    // Zmiana w tabeli uczestników; baza sama zapisuje datę wpłaty zadatku / całości
+    const { data: zmieniony, error } = target.rowId
+      ? await supabase
+          .from("wydarzenia_uczestnicy")
+          .update({ status_platnosci: nextStatus })
+          .eq("id", target.rowId)
+          .select("zadatek_data, calosc_data")
+          .single()
+      : { data: null, error: new Error("Brak wiersza uczestnika – odśwież stronę.") };
+
+    if (!error && zmieniony) {
+      const zDatami = updatedUczestnicy.map((u, idx) =>
+        idx === participantIndex ? { ...u, zadatek_data: zmieniony.zadatek_data, calosc_data: zmieniony.calosc_data } : u
+      );
+      setSelectedEvent({ ...selectedEvent, uczestnicy: zDatami });
+      setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, uczestnicy: zDatami } : w));
+    }
 
     if (error) {
       console.error("Błąd aktualizacji statusu płatności:", error);
@@ -1034,7 +1099,6 @@ export default function WydarzeniaPage() {
       opis: form.opis,
       grafika_url: form.grafika_url,
       status: form.status,
-      uczestnicy: form.uczestnicy,
 
       pokaz_bonus_calosc: form.pokaz_bonus_calosc,
       bonus_calosc_opis: form.pokaz_bonus_calosc ? (form.bonus_calosc_opis.trim() || null) : null,
@@ -1085,6 +1149,23 @@ export default function WydarzeniaPage() {
       }
 
       if (targetEventId) {
+        // Lista uczestników – w osobnej tabeli (kolejność jak w formularzu, usunięci kasowani, nowi dodawani)
+        const { error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+          p_wydarzenie_id: targetEventId,
+          p_lista: form.uczestnicy.map((u) => ({
+            rowId: u.rowId ?? null,
+            id: u.id ?? null,
+            imie: u.imie,
+            nazwisko: u.nazwisko || "",
+            email: u.email || null,
+            status_platnosci: u.status_platnosci || "nieoplacone"
+          }))
+        });
+        if (uczestnicyError) {
+          console.error("Błąd zapisu listy uczestników:", uczestnicyError);
+          alert(`Wydarzenie zapisane, ale lista uczestników nie: ${uczestnicyError.message}`);
+        }
+
         await supabase
           .from("wydarzenia_progi_cenowe")
           .delete()
@@ -1198,6 +1279,18 @@ export default function WydarzeniaPage() {
       `${k.imie} ${k.nazwisko} ${k.email || ""}`.toLowerCase().includes(search)
     );
   }, [klienciBaza, koszulkaKlientSearch]);
+
+  // Dla administratora: cena uczestnika i daty wpłat (zapisywane przez bazę przy zmianie statusu)
+  const opisWplatUczestnika = (u: Uczestnik) => {
+    const dzien = (d?: string | null) => d ? new Date(d).toLocaleDateString("pl-PL", { timeZone: "Europe/Warsaw" }) : "";
+    const czesci: string[] = [];
+    if (u.cena !== null && u.cena !== undefined) {
+      czesci.push(`cena ${u.cena.toLocaleString("pl-PL")} zł${u.cena_opis?.startsWith("cena sprzed zmiany") ? " (sprzed zmiany)" : ""}`);
+    }
+    if (u.zadatek_data) czesci.push(`zadatek ${dzien(u.zadatek_data)}`);
+    if (u.calosc_data) czesci.push(`całość ${dzien(u.calosc_data)}`);
+    return czesci.join(" · ");
+  };
 
   const getPaymentBadge = (status?: PaymentStatus) => {
     switch (status) {
@@ -1976,15 +2069,20 @@ export default function WydarzeniaPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(selectedEvent?.uczestnicy || []).map((u, idx) => {
                       const badge = getPaymentBadge(u.status_platnosci);
-                      const isMe = currentUserEmail && u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase();
+                      const isMe = u.to_ja || (currentUserEmail && u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase());
 
                       return (
                         <div key={idx} className="bg-sky-50/70 border border-sky-100/90 px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-all">
                           <div className="flex items-center gap-2 min-w-0 flex-1">
                             <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0"></span>
-                            <span className="text-xs font-bold text-sky-950 whitespace-normal leading-tight" title={formatUczestnikName(u, enrolledInSelected)}>
-                              {formatUczestnikName(u, enrolledInSelected)} {isMe && "(Ty)"}
-                            </span>
+                            <div className="min-w-0">
+                              <span className="text-xs font-bold text-sky-950 whitespace-normal leading-tight" title={formatUczestnikName(u, enrolledInSelected)}>
+                                {formatUczestnikName(u, enrolledInSelected)} {isMe && "(Ty)"}
+                              </span>
+                              {isAdmin && opisWplatUczestnika(u) && (
+                                <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
+                              )}
+                            </div>
                           </div>
 
                           {isAdmin ? (

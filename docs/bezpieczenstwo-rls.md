@@ -658,3 +658,18 @@ push do administratora. Zasady sprzedaży koszulek (niższa cena przy opłacie c
 przy przebudowie zapisów na wydarzenia. Sprawdzone na TEST (SQL): zamówienie, zła kwota, cudzy profil, opłacone
 zamówienie, termin minął, administrator zmienia, gość – odmowa. Robot: `ONLY_WYDARZENIA_ZAPIS` (6 sprawdzeń); tabele
 `wydarzenia*` dopisane do odczytów robota jako administrator. Cofnięcie: `supabase/rollback/20261231090000_wydarzenia_zapis_admin.sql`.
+
+**10.12.2026 – uczestnicy wydarzeń w osobnej tabeli (migracja `20261231100000_wydarzenia_uczestnicy`):**
+przed zmianą lista uczestników była polem JSON w wydarzeniu (bez ceny i dat wpłat), a każdy zalogowany pobierał je
+razem z adresami e-mail wszystkich uczestników. Teraz tabela `wydarzenia_uczestnicy` (wiersz = uczestnik: konto albo
+wpis ręczny, cena, zadatek, data wpłaty zadatku i całości – ustawiane przez bazę przy zmianie statusu, kolejność).
+Odczyt: administrator – wszystko, zalogowany – tylko swoje wiersze; lista do wyświetlenia przez
+`wydarzenia_lista_uczestnikow()` (bez e-maili; pełne nazwisko tylko dla zapisanych na dane wydarzenie, pozostali –
+inicjał; status płatności tylko przy własnym wpisie). Zmiany – tylko administrator (`wydarzenie_uczestnicy_zapisz`
+z formularza wydarzenia albo szybka zmiana statusu w tabeli). Przeniesienie: każda osoba z pola JSON → wiersz (ta sama
+kolejność i status, konto po numerze albo e-mailu), cena = cena wydarzenia z opisem „cena sprzed zmiany” (decyzja
+właściciela 10.12: w Świeradowie wszyscy zapłacili 1080 zł), bez dat wpłat. Przypomnienia o dopłacie
+(`wydarzenia_przypomnij_reszte`) czytają nową tabelę. Aplikacja nie czyta już pola `wydarzenia.uczestnicy` – zostaje
+jako kopia zapasowa (usunięcie osobno, po zgodzie właściciela; do tego czasu jest nadal widoczne przez API dla
+zalogowanych). Robot: `ONLY_WYDARZENIA_UCZESTNICY` (5 sprawdzeń, także ekran admina, klubowicza i trenera).
+Cofnięcie: `supabase/rollback/20261231100000_wydarzenia_uczestnicy.sql`.
