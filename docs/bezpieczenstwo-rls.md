@@ -792,3 +792,13 @@ zamówienia. Koszulki obozowe nie są łączone z zakładką Odzież (bez zmian 
 administratora – bez zmian. Robot: `ONLY_WYDARZENIA_ZAPIS` (odmowa przed zapisem, zamówienie po zapisie),
 `ONLY_WYDARZENIA_KOSZULKA_BONUS` (ekran niezapisanego trenera).
 Cofnięcie: `supabase/rollback/20261231180000_wydarzenia_koszulka_tylko_uczestnicy.sql`.
+
+**10.12.2026 – Wydarzenia krok 6: przypomnienie o dopłacie reszty z kwotą (migracja
+`20261231190000_wydarzenia_przypomnienia_kwota.sql`).** `wydarzenia_przypomnij_reszte` – harmonogram, pora (9:00–21:59),
+dni (5 i 2 przed `reszta_do`), dziennik `karnety_powiadomienia` (te same rodzaje i klucze) i push – bez zmian. Zmiana:
+jedno przypomnienie dla osoby, która płaci – za siebie i za swoje dodatkowe osoby (`platnik_id`), z kwotą do dopłaty
+(cena − wpłacono, razem; cena zawiera koszulkę z bonusu) i listą osób („Ty, Anna Kowalska”); osoba bez ceny – treść bez
+kwoty; pomijane osoby z całością i rezerwacje w toku. Uprawnienia bez zmian: funkcję uruchamia tylko harmonogram serwera
+(odmowa dla gościa, klubowicza, trenera i administratora z aplikacji – robot `ONLY_WYDARZENIA_PRZYPOMNIENIA`).
+Sprawdzone na TEST (podgląd i wysyłka, drugie uruchomienie nic nie wysyła).
+Cofnięcie: `supabase/rollback/20261231190000_wydarzenia_przypomnienia_kwota.sql`.
