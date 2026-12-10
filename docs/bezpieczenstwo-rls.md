@@ -736,3 +736,13 @@ z bieżącej puli. Sprawdzone na TEST (SQL, wycofane): przeniesienie 2 miejsc (0
 wygasła rezerwacja z minionej puli przechodzi dalej (suma 20), rozliczenie płatności z bieżącej puli, ostatnia pula
 bez następnej. Robot: `ONLY_WYDARZENIA_PRZENIESIENIE`.
 Cofnięcie: `supabase/rollback/20261231150000_wydarzenia_pule_przenoszenie.sql` (przeniesionych miejsc nie cofa).
+
+**10.12.2026 – Przedłużenie umowy: wiadomość o pierwszej płatności i kafelek na stronie głównej.** Migracja
+`20261231153000_umowy_przedluzenie_info_platnosc.sql`. Nowa `umowa_przedluzenie_info_platnosc` (bez dostępu dla
+użytkowników – woła ją tylko `umowa_podpisz`): po podpisaniu przedłużenia (albo nowej umowy przy przedłużeniu)
+wysyła klubowiczowi wiadomość na czacie – co zapłacić (prorata albo rata 1 / 12), ile i do kiedy (3 dni od podpisu).
+Bez wiadomości, gdy pierwsza płatność nie jest potrzebna (opłacona prorata, przedłużenie z wypowiedzeniem). Błąd
+wysyłki nie cofa podpisu. `umowa_podpisz` – poza tym bez zmian (uprawnienia jak w `20261225090000_umowy_wzory_v2.sql`).
+Strona główna klubowicza: czerwony kafelek „Zapłać za przedłużenie umowy” z kwotą i terminem (znika po zapłacie).
+Robot: `ONLY_PRZEDLUZENIE` (podpis → wiadomość i kafelek; po zapłacie proraty kafelek znika).
+Cofnięcie: `supabase/rollback/20261231153000_umowy_przedluzenie_info_platnosc.sql`.

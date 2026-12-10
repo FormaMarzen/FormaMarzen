@@ -4667,6 +4667,34 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
     await cK.close();
     record('klubowicz', 'czynność', 'przedłużenie umowy: „Przedłuż umowę” → komunikat „najpierw aktywuj bonus” → „AKTYWUJ BONUS” → podpis → do zapłaty prorata', okK, { note: noteK });
 
+    // 5b. po podpisie (przed zapłatą): wiadomość na czacie z kwotą i terminem + czerwony kafelek na stronie głównej
+    //     (migracja 20261231153000_umowy_przedluzenie_info_platnosc)
+    let okI = false, noteI = '';
+    const cI = await ctx();
+    try {
+      const [u] = await rest(`umowy?select=id,podpisano_at&klient_id=eq.${kid}&typ=eq.przedluzenie&status=eq.podpisana&order=id.desc&limit=1`, 'get', undefined, tokA) || [];
+      const termin = u && u.podpisano_at ? new Date(Date.parse(u.podpisano_at) + 3 * 86400000)
+        .toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '?';
+      const czat = await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&nadawca_id=eq.5000&created_at=gte.${encodeURIComponent(start)}&tresc=like.${encodeURIComponent('*Przedłużenie umowy*podpisane*')}&order=id.desc`, 'get', undefined, tokA) || [];
+      const wiad = (czat[0] && czat[0].tresc) || '';
+      const pi = await cI.newPage();
+      await login(pi, 'klubowicz');
+      await pi.goto(BASE_URL + '/');
+      const kaf = pi.locator('[data-testid="przedluzenie-zaplata-baner"]');
+      await kaf.waitFor({ timeout: 40000 });
+      await pi.waitForFunction(() => /Zapłać do/.test(document.querySelector('[data-testid="przedluzenie-zaplata-baner"]')?.textContent || ''), null, { timeout: 15000 }).catch(() => {});
+      const tekst = (await kaf.innerText()).replace(/\s+/g, ' ');
+      await kaf.scrollIntoViewIfNeeded().catch(() => {});
+      await pi.screenshot({ path: path.join(shotsDir, 'klubowicz_przedluzenie_kafelek_zaplata.png') }).catch(() => {});
+      const kwotaPL = prorataKwota.toFixed(2).replace('.', ',');
+      okI = czat.length === 1 && wiad.includes('prorata') && wiad.includes(prorataKwota.toFixed(2)) && wiad.includes(termin) && /przedłużenie wygaśnie/.test(wiad)
+        && /ZAPŁAĆ ZA PRZEDŁUŻENIE UMOWY/i.test(tekst) && tekst.includes(kwotaPL) && tekst.includes(termin) && /przedłużenie wygaśnie/.test(tekst)
+        && /Zapłać w zakładce Karnet/i.test(tekst);
+      noteI = `termin ${termin}; czat (${czat.length}): „${wiad.slice(0, 160)}”; kafelek: „${tekst.slice(0, 160)}”`;
+    } catch (e) { noteI += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
+    await cI.close();
+    record('klubowicz', 'czynność', 'przedłużenie umowy: po podpisie wiadomość na czacie i czerwony kafelek na stronie głównej – prorata, kwota i termin zapłaty (3 dni)', okI, { note: noteI });
+
     // 6. klubowicz: „OPŁAĆ PRORATĘ” z portfela → rata „Prorata” do końca miesiąca
     let okP = false, noteP = '';
     await postarz();
@@ -4688,9 +4716,13 @@ async function flowPrzedluzenieUmowy(browser, shotsDir) {
       const po = await stan();
       const k = (po.karnetyKlubowicza || []).find(x => x.id === umowa.id) || {};
       const [t] = await rest(`transakcje?select=kwota&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
-      okP = /Prorata/i.test(opis) && opis.includes(ddmm(prorataDo)) && k.rata === 'Prorata' && k.waznyDo === prorataDo && k.przedluzenie?.prorata_oplacona === true
+      await pp.goto(BASE_URL + '/');
+      await waitForApp(pp);
+      await pp.waitForTimeout(4000);
+      const kafelekPo = await pp.locator('[data-testid="przedluzenie-zaplata-baner"]').count();
+      okP = kafelekPo === 0 && /Prorata/i.test(opis) && opis.includes(ddmm(prorataDo)) && k.rata === 'Prorata' && k.waznyDo === prorataDo && k.przedluzenie?.prorata_oplacona === true
         && Number(po.portfel) === Math.round((1000 - prorataKwota) * 100) / 100 && !!t && Number(t.kwota) === -prorataKwota && po.umowa_oplacona_do === prorataDo;
-      noteP = `okno: „${opis.replace(/\s+/g, ' ').slice(0, 60)}”, rata ${k.rata} do ${k.waznyDo}, portfel ${po.portfel}, historia ${t && t.kwota}`;
+      noteP = `kafelek „Zapłać” po zapłacie: ${kafelekPo}, okno: „${opis.replace(/\s+/g, ' ').slice(0, 60)}”, rata ${k.rata} do ${k.waznyDo}, portfel ${po.portfel}, historia ${t && t.kwota}`;
     } catch (e) { noteP += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
     await cP.close();
     record('klubowicz', 'czynność', 'przedłużenie umowy: „OPŁAĆ PRORATĘ” z portfela – kwota z bazy, ważność do końca miesiąca', okP, { note: noteP });
