@@ -764,3 +764,21 @@ cudzych rezerwacji). Sprawdzone na TEST (SQL, wycofane): zapis 3 osób z przejś
 miejsc, brak nazwiska), kwoty przed bankiem, gotówka, potwierdzenie przez administratora, dopisanie później,
 anulowanie, wygasanie, rozliczenie płatności za grupę i płatności w starym formacie. Robot: `ONLY_WYDARZENIA_KILKA_OSOB`.
 Cofnięcie: `supabase/rollback/20261231160000_wydarzenia_zapis_kilku_osob.sql` (dodatkowe osoby zostają na liście jako zwykli uczestnicy).
+
+**10.12.2026 – Wydarzenia: koszulka w bonusie za opłatę całości (krok 5d).** Migracja
+`20261231170000_wydarzenia_koszulka_bonus.sql`. Kolumny: `wydarzenia.koszulka_bonus_cena` (cena koszulki w bonusie,
+ustawia administrator w formularzu wydarzenia) i `wydarzenia_uczestnicy.koszulka_rozmiar`, `koszulka_typ`,
+`koszulka_cena` (wybrana koszulka osoby). Wewnętrzna `wydarzenie_koszulka_bonus_cena` (bez dostępu dla użytkowników):
+cena na dziś, gdy bonus włączony, z ceną i w datach bonusu (czas polski). `wydarzenie_zapisz_osoby` ma nowy, opcjonalny
+parametr `p_koszulki` (stara 4-parametrowa wersja usunięta, ta sama ochrona: tylko zalogowany, własny profil): przy
+płatności całości (online albo gotówką) klubowicz zaznacza koszulkę dla siebie i każdej swojej osoby osobno, z rozmiarem
+(XS–3XL) i krojem (męska, damska, dziecięca, inna); cena koszulki doliczana jest do ceny osoby (kwota do zapłaty
+obejmuje koszulkę), odznaczenie ją odejmuje; nowej koszulki nie da się wybrać po końcu bonusu; przy wyborze zadatku
+niezapłacona koszulka znika. `wydarzenie_grupa_do_zaplaty` przekazuje koszulkę do płatności, `wydarzenie_zapis_rozlicz`
+odtwarza ją przy wygasłej rezerwacji, `wydarzenie_wplata_zaksieguj` podaje w wiadomości „(w tym koszulka M – 60.00 zł)”.
+`wydarzenia_lista_uczestnikow`: kolumny koszulki tylko dla własnego wpisu i własnych osób (inni – puste). Strona:
+moduł koszulek widoczny po otwarciu wydarzenia (nie tylko w strefie zapisanych); administrator widzi w tabeli koszulek
+także koszulki z bonusu („🎁 bonus za całość”, opłacone razem z całością). Strona działa też przed wgraniem migracji
+(pobiera wydarzenia bez nowej kolumny). Sprawdzone na TEST (SQL, wycofane) i robotem: `ONLY_WYDARZENIA_KOSZULKA_BONUS`.
+Cofnięcie: `supabase/rollback/20261231170000_wydarzenia_koszulka_bonus.sql` (cena koszulki niezapłaconej w całości
+odejmowana od ceny osoby, kolumny usunięte).
