@@ -3484,7 +3484,8 @@ function warszawaTeraz(plusMin = 0) {
 }
 function kluczeZajec(id, t) {
   const cid = `j_${id}`;
-  return [`${cid}_${t.d}/${t.m}`, `${cid}_${Number(t.d)}/${Number(t.m)}`, `${cid}_${t.y}-${t.m}-${t.d}`];
+  // bez powtórzeń: przy dniu i miesiącu z 2 cyframi (np. 10/12) zapis „05/09” i „5/9” to ten sam klucz
+  return [...new Set([`${cid}_${t.d}/${t.m}`, `${cid}_${Number(t.d)}/${Number(t.m)}`, `${cid}_${t.y}-${t.m}-${t.d}`])];
 }
 async function utworzZajeciaRobota(tokA, tytul, plusMin) {
   const t = warszawaTeraz(plusMin), dzis = warszawaTeraz(0);
@@ -3516,7 +3517,7 @@ async function flowGrafikDb() {
 
       const rA = await odwolaj(A, tokK);
       const nA = await nadp(A);
-      record('klubowicz', 'czynność', 'grafik: automatyczne odwołanie zajęć (za mało osób, po terminie)', rA === true && nA.length === 3 && nA.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `${JSON.stringify(rA).slice(0, 80)}, wierszy ${nA.length}` });
+      record('klubowicz', 'czynność', 'grafik: automatyczne odwołanie zajęć (za mało osób, po terminie)', rA === true && nA.length === A.klucze.length && nA.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `${JSON.stringify(rA).slice(0, 80)}, wierszy ${nA.length}` });
       const rA2 = await odwolaj(A, tokK);
       record('klubowicz', 'zabezpieczenie', 'grafik: odwołanie tylko raz', rA2 === false, { note: JSON.stringify(rA2).slice(0, 80) });
       const rB = await odwolaj(B, tokK), rC = await odwolaj(C, tokK), rD = await odwolaj(D, tokK), rE = await odwolaj(E, tokK);
@@ -3534,9 +3535,9 @@ async function flowGrafikDb() {
       await rest(`nadpisania_zajec?class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`, 'patch', { is_odwolane: false, trainer: 'Klubowicz' }, tokK);
       await rest(`nadpisania_zajec?class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`, 'delete', undefined, tokK);
       const nAPo = await nadp(A);
-      record('klubowicz', 'zabezpieczenie', 'grafik: klubowicz nie przywraca ani nie usuwa zmian zajęć', nAPo.length === 3 && nAPo.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `wierszy ${nAPo.length}` });
+      record('klubowicz', 'zabezpieczenie', 'grafik: klubowicz nie przywraca ani nie usuwa zmian zajęć', nAPo.length === A.klucze.length && nAPo.every(n => n.is_odwolane && n.trainer === 'Robot'), { note: `wierszy ${nAPo.length}` });
       const gA = await lista(`nadpisania_zajec?select=class_key,is_odwolane&class_key=in.(${A.klucze.map(k => `"${k}"`).join(',')})`);
-      record('gość', 'czynność', 'grafik: publiczny grafik widzi odwołane zajęcia', gA.length === 3 && gA.every(n => n.is_odwolane));
+      record('gość', 'czynność', 'grafik: publiczny grafik widzi odwołane zajęcia', gA.length === A.klucze.length && gA.every(n => n.is_odwolane));
       const iA = await dodaj('nadpisania_zajec', { class_key: E.klucze[0], start: '06:00', end: '07:00', trainer: 'Admin', limit: 5, is_odwolane: false, is_usuniete: false }, tokA);
       record('admin', 'czynność', 'grafik: administrator zmienia zajęcia', iA.status() < 300, { note: `${iA.status()}` });
     }
@@ -3619,7 +3620,7 @@ async function flowAutoOdwolanieUI(browser, shotsDir) {
       await page.waitForTimeout(1500);
     }
     await page.screenshot({ path: path.join(shotsDir, 'klubowicz_auto_odwolanie.png') }).catch(() => {});
-    record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', n.length === 3 && n.every(x => x.is_odwolane), { note: `wierszy ${n.length}` });
+    record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', n.length === z.klucze.length && n.every(x => x.is_odwolane), { note: `wierszy ${n.length}` });
   } catch (e) {
     record('klubowicz', 'czynność', 'grafik (ekran): automatyczne odwołanie zajęć bez kompletu', false, { note: e.message.slice(0, 120) });
   } finally {
@@ -3987,7 +3988,7 @@ async function flowAutomatyDb() {
     const tO = await lista(`transakcje?select=klient_id,opis&class_key=eq.${encodeURIComponent(O.klucze[0])}`);
     const gO = await lista(`booking_logs?select=id&action_type=eq.CLASS_AUTO_CANCELLED&rule_applied=eq.${encodeURIComponent('auto_cancel_guard_' + O.klucze[0])}`);
     record('klubowicz', 'czynność', 'automaty: odwołanie zajęć – grafik, wypisanie wszystkich, zwrot wejść, historia, powiadomienia',
-      rO && rO.ok === true && nO.length === 3 && nO.every(n => n.is_odwolane) && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(O)}`)).length === 0
+      rO && rO.ok === true && nO.length === O.klucze.length && nO.every(n => n.is_odwolane) && (await lista(`zapisy_zajec?select=id&class_key=in.${inK(O)}`)).length === 0
         && (await wejscia()).pozostaloWejsc === 7 && tO.length === 2 && tO.every(t => /^Automatyczne odwołanie zajęć: .*z powodu zbyt małej liczby osób \(1\/2\)\. Zwrócono 1 wejście\.$/.test(t.opis))
         && gO.length === 1 && rO.push[0].ids.length === 2,
       { note: `wynik ${JSON.stringify(rO).slice(0, 60)}, odwołań ${nO.length}, historia ${tO.length}, dziennik ${gO.length}` });
