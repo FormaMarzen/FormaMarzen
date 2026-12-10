@@ -711,11 +711,11 @@ export default function WydarzeniaPage() {
       };
 
       if (field === "liczba_miejsc") {
+        // zmiana liczby miejsc przesuwa o tyle samo liczbę wszystkich miejsc puli (sprzedane miejsca bez zmian)
         const numericVal = Math.max(0, Number(value) || 0);
-        const prevInitial = Number(current.miejsca_poczatkowe) || 0;
-        if (numericVal > prevInitial) {
-          nextItem.miejsca_poczatkowe = numericVal;
-        }
+        const prevPlaces = Math.max(0, Number(current.liczba_miejsc) || 0);
+        const prevInitial = Math.max(prevPlaces, Number(current.miejsca_poczatkowe) || 0);
+        nextItem.miejsca_poczatkowe = Math.max(numericVal, prevInitial + numericVal - prevPlaces);
       }
 
       updated[index] = nextItem;
