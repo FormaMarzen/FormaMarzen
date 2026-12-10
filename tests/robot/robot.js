@@ -3487,9 +3487,28 @@ function kluczeZajec(id, t) {
   // bez powtórzeń: przy dniu i miesiącu z 2 cyframi (np. 10/12) zapis „05/09” i „5/9” to ten sam klucz
   return [...new Set([`${cid}_${t.d}/${t.m}`, `${cid}_${Number(t.d)}/${Number(t.m)}`, `${cid}_${t.y}-${t.m}-${t.d}`])];
 }
-async function utworzZajeciaRobota(tokA, tytul, plusMin) {
-  const t = warszawaTeraz(plusMin), dzis = warszawaTeraz(0);
-  if (`${t.y}${t.m}${t.d}` !== `${dzis.y}${dzis.m}${dzis.d}`) return null; // nie przechodzimy przez północ
+// Zajęcia „za kilka godzin” wieczorem wypadałyby po północy. Gdy podano opcje:
+// – min: najpierw dziś o 23:59, jeśli do tej godziny zostało co najmniej `min` minut,
+// – innyDzien: inaczej najbliższy dzień roboczy o 18:00 (tylko testy samej bazy – automaty przyjmują datę zajęć).
+// Bez opcji (albo gdy się nie da) – null, a test zapisuje „pominięte (północ)”.
+function najblizszyDzienRoboczy() {
+  for (let i = 1; i <= 3; i++) {
+    const t = warszawaTeraz(i * 1440);
+    const dt = new Date(Date.UTC(Number(t.y), Number(t.m) - 1, Number(t.d))).getUTCDay();
+    if (dt >= 1 && dt <= 5) return { ...t, hm: '18:00' };
+  }
+  return null;
+}
+async function utworzZajeciaRobota(tokA, tytul, plusMin, { min = null, innyDzien = false } = {}) {
+  let t = warszawaTeraz(plusMin);
+  const dzis = warszawaTeraz(0);
+  if (`${t.y}${t.m}${t.d}` !== `${dzis.y}${dzis.m}${dzis.d}`) {
+    const [h, m] = dzis.hm.split(':').map(Number);
+    if (min != null && 23 * 60 + 59 - (h * 60 + m) >= min) t = { ...dzis, hm: '23:59' };
+    else if (min != null && innyDzien) t = najblizszyDzienRoboczy();
+    else t = null; // nie przechodzimy przez północ
+    if (!t) return null;
+  }
   const [z] = await rest('zajecia_jednorazowe', 'post', { title: tytul, start_time: t.hm, end_time: t.hm, trainer: 'Robot', limit_miejsc: 12, display_date: `${t.d}/${t.m}`, full_date_str: `${t.y}-${t.m}-${t.d}` }, tokA) || [];
   return z ? { id: z.id, klucze: kluczeZajec(z.id, t), t } : null;
 }
@@ -3503,7 +3522,7 @@ async function flowGrafikDb() {
   const ts = Date.now();
   const zajecia = [];
   const A = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} A`, 30); if (A) zajecia.push(A);
-  const B = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} B`, 240); if (B) zajecia.push(B);
+  const B = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} B`, 240, { min: 120, innyDzien: true }); if (B) zajecia.push(B);
   const C = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} C`, 30); if (C) zajecia.push(C);
   const D = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} D`, 30); if (D) zajecia.push(D);
   const E = await utworzZajeciaRobota(tokA, `Robotowe nic ${ts} E`, 30); if (E) zajecia.push(E);
@@ -3935,8 +3954,8 @@ async function flowAutomatyDb() {
   let wydarzenieId = null;
   try {
     const K = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts}`, 20);
-    const K2 = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts} B`, 240);
-    const P = await utworzZajeciaRobota(tokA, `ROBOT Awans ${ts}`, 240);
+    const K2 = await utworzZajeciaRobota(tokA, `ROBOT Krzesło ${ts} B`, 240, { min: 60, innyDzien: true });
+    const P = await utworzZajeciaRobota(tokA, `ROBOT Awans ${ts}`, 240, { min: 60, innyDzien: true });
     const O = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} O`, 30);
     const W = await utworzZajeciaRobota(tokA, `Brzuch ROBOT ${ts} W`, 30);
     for (const z of [K, K2, P, O, W]) if (z) zajecia.push(z);
@@ -4049,7 +4068,7 @@ async function flowAutomatyUI(browser, shotsDir) {
   const dzienTyg = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Warsaw', weekday: 'short' }).format(new Date());
   if (dzienTyg === 'Sat' || dzienTyg === 'Sun') { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (weekend – automaty działają pn–pt)', skipped: true }); return; }
   await rest(`zapisy_zajec?klient_id=eq.${kid}`, 'delete', undefined, tokA);
-  const z = await utworzZajeciaRobota(tokA, `ROBOT Awans UI ${Date.now()}`, 240);
+  const z = await utworzZajeciaRobota(tokA, `ROBOT Awans UI ${Date.now()}`, 240, { min: 60 });
   const zO = await utworzZajeciaRobota(tokA, `Brzuch ROBOT UI ${Date.now()}`, 30);
   if (!z || !zO || !anna) { record('klubowicz', 'czynność', 'automaty (ekran): awans z rezerwy po wypisie', true, { note: 'pominięte (północ)', skipped: true }); return; }
   const inK = x => `(${x.klucze.map(k => `"${k}"`).join(',')})`;
@@ -6729,7 +6748,7 @@ async function flowDostepyDodatkowe(browser, shotsDir) {
   if (['Sat', 'Sun'].includes(dzien)) { record('klubowicz', 'czynność', 'dostępy dodatkowe', true, { note: 'pominięte (weekend – grafik pon–pt)', skipped: true }); return; }
   const ts = Date.now();
   const tytul = `HYROX ROBOT ${ts}`;
-  const z = await utworzZajeciaRobota(tokA, tytul, 180);
+  const z = await utworzZajeciaRobota(tokA, tytul, 180, { min: 60 });
   if (!z) { record('klubowicz', 'czynność', 'dostępy dodatkowe', true, { note: 'pominięte (północ)', skipped: true }); return; }
   const dataZ = `${z.t.y}-${z.t.m}-${z.t.d}`;
   const inK = `(${z.klucze.map(k => `"${k}"`).join(',')})`;
