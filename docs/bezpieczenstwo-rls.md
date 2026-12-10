@@ -612,3 +612,21 @@ jako tekst), robot `ONLY_PRZEDLUZENIE` (12 sprawdzeń, w tym termin i odmowa wyw
 `ONLY_WYP_PRZEDLUZENIE`, `ONLY_UMOWY`, `ONLY_ZAKUP_UMOWY`, `ONLY_BONUS_PRORATA` bez błędów. Na produkcji w chwili
 wdrożenia jedyne podpisane przedłużenie ma opłaconą proratę – nikogo nie dotyczy od razu.
 Cofnięcie: `supabase/rollback/20261228090000_umowy_przedluzenie_3_dni.sql`.
+
+**10.12.2026 – czat: zasady dostępu (migracja `20261229090000_czat_zasady_dostepu`):** do tej pory zasada „Dostęp do
+wiadomości czatu” (wszyscy, `true`) pozwalała każdemu – także bez logowania – czytać, zmieniać i usuwać wszystkie
+wiadomości (także prywatne rozmowy z obsługą klubu), a grupy mógł zakładać, zmieniać i usuwać każdy. Teraz:
+`czat_wiadomosci` – niezalogowani nic; klubowicz czyta tylko wiadomości, które wysłał albo dostał, i wiadomości grup, do
+których należy (albo które założył); wysyła tylko jako siebie (w grupie – tylko jako jej członek); cudzą wiadomość może
+tylko oznaczyć jako przeczytaną albo dodać reakcję; przypina tylko administrator; nadawcy, odbiorcy i grupy nie da się
+zmienić (wyzwalacz `czat_wiadomosci_straznik`); usuwa nadawca albo administrator. Administrator widzi i zmienia wszystko.
+`czat_grupy` – lista grup dla zalogowanych; założyć grupę można tylko jako jej założyciel; założyciel i administrator
+zmieniają wszystko, pozostali tylko siebie: dołączenie do grupy publicznej (gdy nie są zablokowani), wyjście, wyciszenie,
+prośba o dołączenie (wyzwalacz `czat_grupy_straznik`); usuwa założyciel albo administrator. Funkcje pomocnicze:
+`czat_lista_id` (lista numerów z pola JSON – liczby albo teksty), `czat_czy_w_grupie` (członek albo założyciel).
+Zostaje na później: wiadomości „Forma Marzeń (System)” (5000) nadal wysyła przeglądarka zalogowanej osoby (rejestracja,
+polecenia, wyzwania, przypomnienia o wydarzeniach) – przeniesienie ich na serwer to osobny krok; załączniki w schowku
+`chat-attachments` są nadal pod publicznymi linkami. W aplikacji: przypomnienia o dopłacie za wydarzenie wysyła już tylko
+przeglądarka administratora (klubowicz nie widzi cudzych wiadomości, więc przypomnienie wychodziłoby wielokrotnie).
+Robot: nowy przepływ `ONLY_CZAT` (35 sprawdzeń: gość, klubowicz, trener, administrator, grupy), odczyty i sprzątanie
+czatu w innych przepływach – jako administrator. Cofnięcie: `supabase/rollback/20261229090000_czat_zasady_dostepu.sql`.

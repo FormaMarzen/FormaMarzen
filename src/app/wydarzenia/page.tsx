@@ -506,7 +506,11 @@ export default function WydarzeniaPage() {
           const refreshed = enrichedEvents.find((w: Wydarzenie) => w.id === selectedEvent.id);
           if (refreshed) setSelectedEvent(refreshed);
         }
-        sprawdzIwyslijPrzypomnieniaPlatnosci(enrichedEvents, mappedKlienci);
+        // Przypomnienia o dopłacie wysyła tylko przeglądarka administratora: czat jest prywatny,
+        // więc klubowicz nie widzi, czy przypomnienie do innej osoby już wyszło (byłyby duplikaty).
+        if (isAdminEmail(cleanEmail)) {
+          sprawdzIwyslijPrzypomnieniaPlatnosci(enrichedEvents, mappedKlienci);
+        }
       }
     } catch (err) {
       console.error("Błąd podczas pobierania danych:", err);
