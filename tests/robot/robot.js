@@ -57,7 +57,7 @@ function record(role, area, name, ok, details = {}) {
 }
 
 let api = null;
-const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje)($|[?/])/;
+const TABELE_TYLKO_ZALOGOWANI = /^(klienci|transakcje|zapisy_zajec|autopay_transakcje|czat_wiadomosci|czat_grupy)($|[?/])/;
 async function rest(pathAndQuery, method = 'get', body = undefined, token = undefined) {
   if (!api) {
     const { request } = require('playwright');
@@ -553,6 +553,149 @@ const SERVER_ONLY_TABLES = [
   { table: 'clothing_orders', row: null },
   { table: 'clothing_user_views', row: null },
 ];
+
+// Czat (migracja 20261229090000): gość nic; klubowicz – tylko swoje rozmowy i grupy, do których należy;
+// nie podszyje się pod innego nadawcę, nie zmieni cudzej treści, nie usunie cudzej wiadomości;
+// do grupy publicznej dołącza sam, do zamkniętej – tylko przez prośbę. Wszystko jest sprzątane na końcu.
+async function flowCzat() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const [tr] = (await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokA)) || [];
+  const tid = tr ? tr.id : null;
+  if (!tid) { record('trener', 'zabezpieczenie', 'czat: profil trenera do testu', false, { note: 'brak profilu trenera' }); return; }
+  const zmien = async (q, data, token) => {
+    const res = await api.patch(`${TEST_URL}/rest/v1/${q}`, {
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), Prefer: 'return=representation' }, data,
+    });
+    const body = await res.json().catch(() => null);
+    return Array.isArray(body) && body.length > 0;
+  };
+  const usun = async (q, token) => {
+    const res = await api.delete(`${TEST_URL}/rest/v1/${q}`, { headers: { Authorization: `Bearer ${token}`, Prefer: 'return=representation' } });
+    const body = await res.json().catch(() => null);
+    return Array.isArray(body) && body.length > 0;
+  };
+  const dodaj = async (tabela, wiersz, token) => {
+    const r = await rest(tabela, 'post', wiersz, token);
+    return Array.isArray(r) && r[0] ? r[0] : null;
+  };
+  const s = stamp();
+  const wiad = [], grupy = [];
+  try {
+    // trener pisze do klubowicza i do administracji (5000)
+    const doK = await dodaj('czat_wiadomosci', { nadawca_id: tid, nadawca_nazwa: 'Trener (robot)', odbiorca_id: kid, tresc: `${s} trener do klubowicza`, przeczytana: false }, tokT);
+    const doA = await dodaj('czat_wiadomosci', { nadawca_id: tid, nadawca_nazwa: 'Trener (robot)', odbiorca_id: 5000, tresc: `${s} trener do administracji`, przeczytana: false }, tokT);
+    if (doK) wiad.push(doK.id); if (doA) wiad.push(doA.id);
+    record('trener', 'czynność', 'czat: wiadomość jako siebie', Boolean(doK && doA), { note: doK && doA ? '' : 'nie zapisano' });
+
+    // gość
+    const goscCzyta = await rest(`czat_wiadomosci?select=id&tresc=like.${encodeURIComponent(s)}*`, 'get', undefined, TEST_ANON);
+    const goscWidzi = Array.isArray(goscCzyta) && goscCzyta.length > 0;
+    record('gość', 'zabezpieczenie', 'czat: brak odczytu wiadomości', !goscWidzi, { note: goscWidzi ? 'GOŚĆ WIDZI WIADOMOŚCI' : '' });
+    const goscPisze = await dodaj('czat_wiadomosci', { nadawca_id: 5000, odbiorca_id: kid, tresc: `${s} gość` }, TEST_ANON);
+    if (goscPisze) wiad.push(goscPisze.id);
+    record('gość', 'zabezpieczenie', 'czat: wysłanie zablokowane', !goscPisze, { note: goscPisze ? 'BAZA POZWOLIŁA' : '' });
+    const goscGrupy = await rest('czat_grupy?select=id&limit=1', 'get', undefined, TEST_ANON);
+    record('gość', 'zabezpieczenie', 'czat: brak listy grup', !(Array.isArray(goscGrupy) && goscGrupy.length > 0), { note: '' });
+    const goscUsuwa = doK ? await usun(`czat_wiadomosci?id=eq.${doK.id}`, TEST_ANON) : false;
+    record('gość', 'zabezpieczenie', 'czat: usunięcie zablokowane', !goscUsuwa, { note: goscUsuwa ? 'BAZA POZWOLIŁA' : '' });
+
+    // klubowicz: odczyt tylko swoich
+    const kWidzi = (await rest(`czat_wiadomosci?select=id&tresc=like.${encodeURIComponent(s)}*`, 'get', undefined, tokK)) || [];
+    const ids = Array.isArray(kWidzi) ? kWidzi.map(w => w.id) : [];
+    const okOdczyt = doK && doA && ids.includes(doK.id) && !ids.includes(doA.id);
+    record('klubowicz', 'zabezpieczenie', 'czat: widzi swoją rozmowę, nie widzi cudzej', Boolean(okOdczyt), { note: okOdczyt ? '' : `widzi ${ids.length}` });
+
+    // podszywanie się i własna wiadomość
+    const podszyty = await dodaj('czat_wiadomosci', { nadawca_id: tid, nadawca_nazwa: 'Trener', odbiorca_id: 5000, tresc: `${s} podszyty` }, tokK);
+    if (podszyty) wiad.push(podszyty.id);
+    record('klubowicz', 'zabezpieczenie', 'czat: nie wyśle jako inna osoba', !podszyty, { note: podszyty ? 'BAZA POZWOLIŁA' : '' });
+    const moja = await dodaj('czat_wiadomosci', { nadawca_id: kid, nadawca_nazwa: 'Klubowicz (robot)', odbiorca_id: tid, tresc: `${s} klubowicz do trenera`, przeczytana: false }, tokK);
+    if (moja) wiad.push(moja.id);
+    record('klubowicz', 'czynność', 'czat: wysyła wiadomość jako siebie', Boolean(moja), { note: moja ? '' : 'nie zapisano' });
+
+    // zmiany
+    if (doK) {
+      const tresc = await zmien(`czat_wiadomosci?id=eq.${doK.id}`, { tresc: 'zmienione przez klubowicza' }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie zmieni treści cudzej wiadomości', !tresc, { note: tresc ? 'BAZA POZWOLIŁA' : '' });
+      const przecz = await zmien(`czat_wiadomosci?id=eq.${doK.id}`, { przeczytana: true, przeczytana_at: new Date().toISOString() }, tokK);
+      record('klubowicz', 'czynność', 'czat: oznacza otrzymaną wiadomość jako przeczytaną', przecz);
+      const reakcja = await zmien(`czat_wiadomosci?id=eq.${doK.id}`, { reakcje: { '❤️': [String(kid)] } }, tokK);
+      record('klubowicz', 'czynność', 'czat: reakcja na otrzymaną wiadomość', reakcja);
+      const przypnij = await zmien(`czat_wiadomosci?id=eq.${doK.id}`, { przypinana: true }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: przypinanie tylko dla administratora', !przypnij, { note: przypnij ? 'BAZA POZWOLIŁA' : '' });
+      const usuwa = await usun(`czat_wiadomosci?id=eq.${doK.id}`, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie usunie cudzej wiadomości', !usuwa, { note: usuwa ? 'BAZA POZWOLIŁA' : '' });
+    }
+    if (doA) {
+      const cudza = await zmien(`czat_wiadomosci?id=eq.${doA.id}`, { przeczytana: true }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie zmieni wiadomości z cudzej rozmowy', !cudza, { note: cudza ? 'BAZA POZWOLIŁA' : '' });
+    }
+    if (moja) {
+      const przekieruj = await zmien(`czat_wiadomosci?id=eq.${moja.id}`, { odbiorca_id: 5000 }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie zmieni odbiorcy wiadomości', !przekieruj, { note: przekieruj ? 'BAZA POZWOLIŁA' : '' });
+      const edycja = await zmien(`czat_wiadomosci?id=eq.${moja.id}`, { tresc: `${s} klubowicz do trenera (poprawione)` }, tokK);
+      record('klubowicz', 'czynność', 'czat: poprawia treść swojej wiadomości', edycja);
+      const usuwaSwoja = await usun(`czat_wiadomosci?id=eq.${moja.id}`, tokK);
+      record('klubowicz', 'czynność', 'czat: usuwa swoją wiadomość', usuwaSwoja);
+    }
+    const adminWidzi = (await rest(`czat_wiadomosci?select=id&tresc=like.${encodeURIComponent(s)}*`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'czat: administrator widzi wszystkie rozmowy', Array.isArray(adminWidzi) && adminWidzi.length >= 2, { note: `widzi ${Array.isArray(adminWidzi) ? adminWidzi.length : '?'}` });
+
+    // grupy: publiczna i zamknięta założone przez trenera
+    const pub = await dodaj('czat_grupy', { nazwa: `${s} publiczna`, tworca_id: tid, czlonkowie_ids: [String(tid)], typ: 'publiczna', kategoria: 'Robot' }, tokT);
+    const zam = await dodaj('czat_grupy', { nazwa: `${s} zamknięta`, tworca_id: tid, czlonkowie_ids: [String(tid)], typ: 'zamknieta', kategoria: 'Robot' }, tokT);
+    if (pub) grupy.push(pub.id); if (zam) grupy.push(zam.id);
+    record('trener', 'czynność', 'czat: zakłada grupy (publiczną i zamkniętą)', Boolean(pub && zam), { note: pub && zam ? '' : 'nie zapisano' });
+    const obcaGrupa = await dodaj('czat_grupy', { nazwa: `${s} cudza`, tworca_id: tid, czlonkowie_ids: [String(kid)], typ: 'publiczna' }, tokK);
+    if (obcaGrupa) grupy.push(obcaGrupa.id);
+    record('klubowicz', 'zabezpieczenie', 'czat: nie założy grupy jako inna osoba', !obcaGrupa, { note: obcaGrupa ? 'BAZA POZWOLIŁA' : '' });
+    if (pub && zam) {
+      const wZam = await dodaj('czat_wiadomosci', { nadawca_id: tid, nadawca_nazwa: 'Trener (robot)', grupa_id: zam.id, tresc: `${s} w grupie zamkniętej` }, tokT);
+      if (wZam) wiad.push(wZam.id);
+      const kZam = (await rest(`czat_wiadomosci?select=id&grupa_id=eq.${zam.id}`, 'get', undefined, tokK)) || [];
+      record('klubowicz', 'zabezpieczenie', 'czat: nie widzi wiadomości grupy, do której nie należy', Boolean(wZam) && Array.isArray(kZam) && kZam.length === 0, { note: '' });
+      const kPiszeZam = await dodaj('czat_wiadomosci', { nadawca_id: kid, grupa_id: zam.id, tresc: `${s} klubowicz w cudzej grupie` }, tokK);
+      if (kPiszeZam) wiad.push(kPiszeZam.id);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie pisze w grupie, do której nie należy', !kPiszeZam, { note: kPiszeZam ? 'BAZA POZWOLIŁA' : '' });
+      const dolaczZam = await zmien(`czat_grupy?id=eq.${zam.id}`, { czlonkowie_ids: [String(tid), String(kid)] }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: sam nie dołączy do grupy zamkniętej', !dolaczZam, { note: dolaczZam ? 'BAZA POZWOLIŁA' : '' });
+      const prosba = await zmien(`czat_grupy?id=eq.${zam.id}`, { prosby_ids: [String(kid)] }, tokK);
+      record('klubowicz', 'czynność', 'czat: prośba o dołączenie do grupy zamkniętej', prosba);
+      const akcept = await zmien(`czat_grupy?id=eq.${zam.id}`, { czlonkowie_ids: [String(tid), String(kid)], prosby_ids: [] }, tokT);
+      record('trener', 'czynność', 'czat: założyciel przyjmuje prośbę', akcept);
+      const kZamPo = (await rest(`czat_wiadomosci?select=id&grupa_id=eq.${zam.id}`, 'get', undefined, tokK)) || [];
+      record('klubowicz', 'czynność', 'czat: po przyjęciu widzi wiadomości grupy', Array.isArray(kZamPo) && kZamPo.length === 1, { note: '' });
+
+      const dolaczPub = await zmien(`czat_grupy?id=eq.${pub.id}`, { czlonkowie_ids: [Number(tid), Number(kid)] }, tokK);
+      record('klubowicz', 'czynność', 'czat: dołącza do grupy publicznej', dolaczPub);
+      const wPub = await dodaj('czat_wiadomosci', { nadawca_id: kid, nadawca_nazwa: 'Klubowicz (robot)', grupa_id: pub.id, tresc: `${s} w grupie publicznej` }, tokK);
+      if (wPub) wiad.push(wPub.id);
+      record('klubowicz', 'czynność', 'czat: pisze w grupie, do której należy', Boolean(wPub));
+      const dopiszInnego = await zmien(`czat_grupy?id=eq.${pub.id}`, { czlonkowie_ids: [String(tid), String(kid), '5000'] }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie dopisze innej osoby do grupy', !dopiszInnego, { note: dopiszInnego ? 'BAZA POZWOLIŁA' : '' });
+      const usunTrenera = await zmien(`czat_grupy?id=eq.${pub.id}`, { czlonkowie_ids: [String(kid)] }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie usunie innej osoby z grupy', !usunTrenera, { note: usunTrenera ? 'BAZA POZWOLIŁA' : '' });
+      const nazwa = await zmien(`czat_grupy?id=eq.${pub.id}`, { nazwa: 'zmienione przez klubowicza' }, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie zmieni nazwy cudzej grupy', !nazwa, { note: nazwa ? 'BAZA POZWOLIŁA' : '' });
+      const wycisz = await zmien(`czat_grupy?id=eq.${pub.id}`, { wyciszeni_ids: [String(kid)] }, tokK);
+      record('klubowicz', 'czynność', 'czat: wycisza grupę dla siebie', wycisz);
+      const usunGrupe = await usun(`czat_grupy?id=eq.${pub.id}`, tokK);
+      record('klubowicz', 'zabezpieczenie', 'czat: nie usunie cudzej grupy', !usunGrupe, { note: usunGrupe ? 'BAZA POZWOLIŁA' : '' });
+      const wyjdz = await zmien(`czat_grupy?id=eq.${pub.id}`, { czlonkowie_ids: [Number(tid)] }, tokK);
+      record('klubowicz', 'czynność', 'czat: wychodzi z grupy', wyjdz);
+      const ban = await zmien(`czat_grupy?id=eq.${pub.id}`, { zbanowani_ids: [String(kid)] }, tokT);
+      const poBanie = ban ? await zmien(`czat_grupy?id=eq.${pub.id}`, { czlonkowie_ids: [Number(tid), Number(kid)] }, tokK) : true;
+      record('klubowicz', 'zabezpieczenie', 'czat: zablokowany nie dołączy ponownie', ban && !poBanie, { note: ban ? (poBanie ? 'BAZA POZWOLIŁA' : '') : 'trener nie zablokował' });
+    }
+  } finally {
+    for (const id of wiad) await rest(`czat_wiadomosci?id=eq.${id}`, 'delete', undefined, tokA);
+    for (const id of grupy) {
+      await rest(`czat_wiadomosci?grupa_id=eq.${id}`, 'delete', undefined, tokA);
+      await rest(`czat_grupy?id=eq.${id}`, 'delete', undefined, tokA);
+    }
+  }
+}
 
 // RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
 // Przepis „cudzy” dodaje administrator, „własny” – klubowicz. Wszystko jest sprzątane na końcu.
@@ -6586,6 +6729,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_CZAT) {
+    await flowCzat();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_UMOWY) {
     await flowUmowyNieoplacone();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6598,6 +6746,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await flowKlienciTylkoSwoje();
     await flowObserwacjaKlienci();
     await flowRecipes();
+    await flowCzat();
     await flowNotificationsDb();
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
@@ -6669,6 +6818,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKlienciTylkoSwoje();
   await flowObserwacjaKlienci();
   await flowRecipes();
+  await flowCzat();
   await flowNotificationsDb();
   await flowRedukcjaDb();
   await flowOdziezSklepDb();
