@@ -470,6 +470,10 @@ export default function RootLayout({
         supabase.from('klienci').select('*').range(0, 4999)
       ]);
 
+      // Nieudane pobranie (np. chwilowy brak internetu) – wykrzyknik zostaje bez zmian. Bez listy zatwierdzonych
+      // bonusów wszyscy wyglądaliby na niezatwierdzonych i wykrzyknik zapalałby się na chwilę bez powodu.
+      if (rulesRes.error || catalogRes.error || clientsRes.error || !rulesRes.data) return;
+
       if (rulesRes.data?.bonus_program_active === false) {
         setHasUnreadBonus(false);
         localStorage.removeItem('bonus_has_notification');
@@ -493,7 +497,7 @@ export default function RootLayout({
 
       const allVerifiedKeys = new Set([...verifiedTiers.map(String), ...localVerified.map(String)]);
 
-      let karnetyData = catalogRes.data;
+      let karnetyData: Record<string, unknown>[] | null = catalogRes.data;
       if (!karnetyData || karnetyData.length === 0) {
         const fallback = await supabase.from('karnety').select('*').order('id', { ascending: true });
         karnetyData = fallback.data;
