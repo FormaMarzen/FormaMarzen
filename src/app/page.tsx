@@ -13,6 +13,7 @@ import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import UmowaDoPodpisuBaner from '@/components/UmowaDoPodpisuBaner';
+import SprzedazWydarzeniaBaner from '@/components/SprzedazWydarzeniaBaner';
 import UmowyNiesprawdzone from '@/components/UmowyNiesprawdzone';
 import PrzedluzenieUmowyBaner from '@/components/PrzedluzenieUmowyBaner';
 import WyborRodzajuPortfela from '@/components/WyborRodzajuPortfela';
@@ -5673,6 +5674,9 @@ export default function DashboardPage() {
           <p className="text-xs font-bold tracking-wide text-white">{toastMessage.text}</p>
         </div>
       )}
+
+      {/* SPRZEDAŻ MIEJSC NA WYDARZENIE Z PULAMI (OBÓZ): 14 DNI PRZED STARTEM I W CZASIE SPRZEDAŻY – WSZYSCY ZALOGOWANI */}
+      <SprzedazWydarzeniaBaner supabase={supabase} zalogowany={!!currentUser?.id || appRole === 'admin'} />
 
       {/* OBECNOŚCI: ZAJĘCIA Z NIESPRAWDZONĄ OBECNOŚCIĄ (ADMIN – WSZYSTKIE, TRENER – SWOJE; OSTATNIE 14 DNI) */}
       {(appRole === 'admin' || appRole === 'trener') && niesprawdzoneObecnosci.length > 0 && (
