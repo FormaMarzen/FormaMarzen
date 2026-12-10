@@ -27,6 +27,9 @@ interface Uczestnik {
   gotowka_kwota?: number | null; // kwota zadeklarowana do zapłaty gotówką
   platnik_id?: number | null; // dodatkowa osoba: klubowicz, który ją zapisał i za nią płaci
   platnik_ja?: boolean; // dodatkowa osoba zapisana przeze mnie (płacę za nią)
+  koszulka_rozmiar?: string | null; // koszulka w bonusie za całość (cena doliczona do ceny osoby)
+  koszulka_typ?: string | null;
+  koszulka_cena?: number | null;
 }
 
 // Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
@@ -50,6 +53,9 @@ interface UczestnikWiersz {
   gotowka_kwota?: number | string | null;
   platnik_id?: number | null;
   platnik_ja?: boolean;
+  koszulka_rozmiar?: string | null;
+  koszulka_typ?: string | null;
+  koszulka_cena?: number | string | null;
 }
 
 // Kolumny wydarzenia bez starej listy uczestników (pole „uczestnicy” zostaje w bazie tylko jako kopia zapasowa)
@@ -58,6 +64,8 @@ const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od
   "pokaz_ekwipunek, pokaz_opis_strefy, pokaz_plan_grafika, plan_grafiki, pokaz_koszulki, koszulki_cena, koszulki_termin, " +
   "koszulki_opis, koszulki_grafika_glowna, koszulki_grafiki, koszulki_zamowienia, pokaz_bonus_calosc, bonus_calosc_opis, " +
   "bonus_calosc_od, bonus_calosc_do";
+// + cena koszulki w bonusie (kolumna z 10.12.2026; gdy baza jej jeszcze nie ma – pobieramy bez niej)
+const WYDARZENIA_COLS_KOSZULKA = WYDARZENIA_COLS + ", koszulka_bonus_cena";
 
 const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   rowId: Number(r.id),
@@ -77,7 +85,10 @@ const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   zrodlo: r.zrodlo ?? null,
   gotowka_kwota: r.gotowka_kwota === null || r.gotowka_kwota === undefined ? null : Number(r.gotowka_kwota),
   platnik_id: r.platnik_id ?? null,
-  platnik_ja: !!r.platnik_ja
+  platnik_ja: !!r.platnik_ja,
+  koszulka_rozmiar: r.koszulka_rozmiar ?? null,
+  koszulka_typ: r.koszulka_typ ?? null,
+  koszulka_cena: r.koszulka_cena === null || r.koszulka_cena === undefined ? null : Number(r.koszulka_cena)
 });
 
 export interface OsobaDodatkowa {
@@ -177,6 +188,7 @@ interface Wydarzenie {
   bonus_calosc_opis?: string | null;
   bonus_calosc_od?: string | null;
   bonus_calosc_do?: string | null;
+  koszulka_bonus_cena?: number | string | null; // cena koszulki przy opłacie całości (bonus)
   
   pokaz_whatsapp?: boolean;
   whatsapp_url?: string | null;
@@ -303,8 +315,24 @@ export const formatCenaZl = (cena?: number | null): string => (cena == null ? ""
 
 export type BonusCaloscStatus = "hidden" | "upcoming" | "active" | "expired";
 
+// Koszulka w bonusie za całość: rozmiary i kroje (jak sprawdza baza)
+export const ROZMIARY_KOSZULEK = ["XS", "S", "M", "L", "XL", "XXL", "3XL"];
+export const KROJE_KOSZULEK = ["męska", "damska", "dziecięca", "inna"];
+export type WyborKoszulki = { rozmiar: string; typ: string };
+
+// Cena koszulki w bonusie na dziś (0, gdy bonus wyłączony, bez ceny albo poza datami) – jak liczy baza
+export const cenaKoszulkiBonus = (w?: Wydarzenie | null, todayStr?: string): number => {
+  if (!w || !w.pokaz_bonus_calosc) return 0;
+  const cena = Number(w.koszulka_bonus_cena);
+  if (!(cena > 0)) return 0;
+  const today = todayStr || dzisWarszawa();
+  if (w.bonus_calosc_od && w.bonus_calosc_od > today) return 0;
+  if (w.bonus_calosc_do && w.bonus_calosc_do < today) return 0;
+  return Math.round(cena * 100) / 100;
+};
+
 export const getBonusCaloscStatus = (w?: Wydarzenie | null, todayStr?: string): BonusCaloscStatus => {
-  if (!w || !w.pokaz_bonus_calosc || !w.bonus_calosc_opis || !w.bonus_calosc_opis.trim()) {
+  if (!w || !w.pokaz_bonus_calosc || ((!w.bonus_calosc_opis || !w.bonus_calosc_opis.trim()) && !(Number(w.koszulka_bonus_cena) > 0))) {
     return "hidden";
   }
   const today = todayStr || new Date().toISOString().split("T")[0];
@@ -333,6 +361,8 @@ export default function WydarzeniaPage() {
   const [isProcessingAutopay, setIsProcessingAutopay] = useState(false);
   // dodatkowe osoby zapisywane przez klubowicza (imię i nazwisko każdej)
   const [osobyDodatkowe, setOsobyDodatkowe] = useState<OsobaDodatkowa[]>([]);
+  // wybór koszulki w bonusie: klucz "ja" | "u:<id zapisu>" | "n:<numer nowej osoby>"; null = bez koszulki
+  const [koszulkiWybor, setKoszulkiWybor] = useState<Record<string, WyborKoszulki | null>>({});
   const [wydarzenia, setWydarzenia] = useState<Wydarzenie[]>([]);
   const [klienciBaza, setKlienciBaza] = useState<KlientBaza[]>([]);
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
@@ -369,6 +399,7 @@ export default function WydarzeniaPage() {
     bonus_calosc_opis: "",
     bonus_calosc_od: "",
     bonus_calosc_do: "",
+    koszulka_bonus_cena: "",
     
     pokaz_whatsapp: false,
     whatsapp_url: "",
@@ -536,8 +567,8 @@ export default function WydarzeniaPage() {
       // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
       // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
       const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
-      const [wydarzeniaRes, klienciRes, progiRes, uczestnicyRes, cenyDniaRes] = await Promise.all([
-        supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true }),
+      const [wydarzeniaPierwsze, klienciRes, progiRes, uczestnicyRes, cenyDniaRes] = await Promise.all([
+        supabase.from("wydarzenia").select(WYDARZENIA_COLS_KOSZULKA).order("data_od", { ascending: true }),
         isAdminEmail(cleanEmail)
           ? supabase.from("klienci").select(KLIENCI_COLS)
           : supabase.from("klienci").select(KLIENCI_COLS).ilike("E-mail", exactEmailPattern(cleanEmail)).order("id", { ascending: true }).limit(1),
@@ -551,6 +582,10 @@ export default function WydarzeniaPage() {
         // cena dziś i jutro (liczona w bazie według czasu polskiego)
         supabase.rpc("wydarzenia_ceny_dnia")
       ]);
+      // baza bez kolumny koszulka_bonus_cena (przed wgraniem zmiany) – wydarzenia jak dotąd
+      const wydarzeniaRes = wydarzeniaPierwsze.error && wydarzeniaPierwsze.error.code === "42703"
+        ? await supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true })
+        : wydarzeniaPierwsze;
       setCurrentUserEmail(cleanEmail);
       
       const adminRole = cleanEmail === "maciejklaput@gmail.com" || cleanEmail === "maciejklaput@icloud.com";
@@ -665,6 +700,76 @@ export default function WydarzeniaPage() {
     if (!w || !w.uczestnicy || isAdmin) return null;
     return w.uczestnicy.find(u => u.to_ja || (!!currentUserEmail && !!u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase())) || null;
   };
+
+  // Koszulka w bonusie za całość: osoby, za które płacę całość teraz (ja, moje osoby jeszcze nieopłacone w całości, nowe osoby)
+  type OsobaKoszulki = { klucz: string; etykieta: string; u: Uczestnik | null };
+  const czyDoZaplatyCalosci = (u: Uczestnik): boolean =>
+    u.status_platnosci !== "calosc" && (u.cena == null || u.cena > (u.wplacono ?? 0));
+  const osobyDoKoszulki = (): OsobaKoszulki[] => {
+    if (!selectedEvent || isAdmin) return [];
+    const ja = mojWpis(selectedEvent);
+    const lista: OsobaKoszulki[] = [];
+    if (!ja || czyDoZaplatyCalosci(ja)) lista.push({ klucz: "ja", etykieta: "Ty", u: ja });
+    (selectedEvent.uczestnicy || []).filter(u => u.platnik_ja && u.rowId && czyDoZaplatyCalosci(u)).forEach(u => {
+      lista.push({ klucz: `u:${u.rowId}`, etykieta: `${u.imie} ${u.nazwisko}`.trim(), u });
+    });
+    osobyDodatkowe.forEach((o, i) => {
+      lista.push({ klucz: `n:${i}`, etykieta: `${o.imie} ${o.nazwisko}`.trim() || `Osoba ${i + 1}`, u: null });
+    });
+    return lista;
+  };
+  // wybór osoby: zmieniony teraz albo zapisany wcześniej w bazie
+  const wyborKoszulkiOsoby = (o: OsobaKoszulki): WyborKoszulki | null => {
+    if (koszulkiWybor[o.klucz] !== undefined) return koszulkiWybor[o.klucz];
+    return o.u?.koszulka_rozmiar ? { rozmiar: o.u.koszulka_rozmiar, typ: o.u.koszulka_typ || "" } : null;
+  };
+  // lista dla bazy (null – bonus nieaktywny, nic nie zmieniamy; false – brak rozmiaru albo kroju)
+  const koszulkiDoWyslania = (liczbaNowych: number): { kto?: string; uczestnik_id?: number; nowa?: number; rozmiar: string; typ: string }[] | null | false => {
+    if (cenaKoszulkiBonus(selectedEvent, dzisiajStr) <= 0) return null;
+    const wynik: { kto?: string; uczestnik_id?: number; nowa?: number; rozmiar: string; typ: string }[] = [];
+    for (const o of osobyDoKoszulki()) {
+      const nowa = o.klucz.startsWith("n:") ? Number(o.klucz.slice(2)) : null;
+      if (nowa !== null && nowa >= liczbaNowych) continue;
+      const w = wyborKoszulkiOsoby(o);
+      if (!w) continue;
+      if (!w.rozmiar || !w.typ) return false;
+      const kto = o.klucz === "ja" ? { kto: "ja" } : nowa !== null ? { nowa } : { uczestnik_id: Number(o.klucz.slice(2)) };
+      wynik.push({ ...kto, rozmiar: w.rozmiar, typ: w.typ });
+    }
+    return wynik;
+  };
+  // pytanie przed płatnością całości (bonus z koszulką): kto bez koszulki – „na pewno?”, kto z koszulką – sprawdzenie rozmiaru
+  const potwierdzKoszulki = (liczbaNowych: number): boolean => {
+    const cena = cenaKoszulkiBonus(selectedEvent, dzisiajStr);
+    if (cena <= 0) return true;
+    const osoby = osobyDoKoszulki().filter(o => !o.klucz.startsWith("n:") || Number(o.klucz.slice(2)) < liczbaNowych);
+    if (osoby.length === 0) return true;
+    const zKoszulka = osoby.map(o => ({ o, w: wyborKoszulkiOsoby(o) })).filter(x => x.w);
+    const bez = osoby.filter(o => !wyborKoszulkiOsoby(o));
+    const czesci: string[] = [`🎁 Koszulka w bonusie za całość – ${formatCenaZl(cena)} za sztukę.`];
+    if (zKoszulka.length > 0) {
+      czesci.push(`Sprawdź, czy rozmiary są prawidłowe:\n${zKoszulka.map(x => `• ${x.o.etykieta} – ${x.w!.rozmiar} (${x.w!.typ})`).join("\n")}\nPo zapłacie zmianę rozmiaru trzeba zgłosić w klubie.`);
+    }
+    if (bez.length > 0) {
+      czesci.push(`Bez koszulki: ${bez.map(o => o.etykieta).join(", ")}.\nCzy na pewno ${bez.length > 1 ? "te osoby nie chcą" : bez[0].klucz === "ja" ? "nie chcesz" : "ta osoba nie chce"} koszulki? Później koszulka nie będzie już w cenie bonusu.`);
+    }
+    czesci.push("OK – przechodzę dalej. Anuluj – wracam do wyboru koszulek.");
+    return confirm(czesci.join("\n\n"));
+  };
+  // zmiana kwoty całości przez wybór koszulek (nowe koszulki +cena, odznaczone – minus ich cena)
+  const doplataKoszulek = (liczbaNowych: number): number => {
+    const cena = cenaKoszulkiBonus(selectedEvent, dzisiajStr);
+    if (cena <= 0) return 0;
+    let suma = 0;
+    for (const o of osobyDoKoszulki()) {
+      if (o.klucz.startsWith("n:") && Number(o.klucz.slice(2)) >= liczbaNowych) continue;
+      const w = wyborKoszulkiOsoby(o);
+      const byla = o.u?.koszulka_cena ?? null;
+      if (w && byla == null) suma += cena;
+      if (!w && byla != null) suma -= byla;
+    }
+    return Math.round(suma * 100) / 100;
+  };
   
   const activeDiscountDetails = useMemo(() => {
     if (!currentUserDiscount || !currentUserDiscount.amount) return null;
@@ -715,10 +820,16 @@ export default function WydarzeniaPage() {
   }, [selectedEvent, currentUserEmail]);
 
   const koszulkiSizeBreakdown = useMemo(() => {
-    if (!selectedEvent?.koszulki_zamowienia) return [];
+    if (!selectedEvent) return [];
     const counts: Record<string, number> = {};
-    selectedEvent.koszulki_zamowienia.forEach(z => {
+    (selectedEvent.koszulki_zamowienia || []).forEach(z => {
       const key = z.rozmiar ? z.rozmiar.toUpperCase() : 'B/D';
+      counts[key] = (counts[key] || 0) + 1;
+    });
+    // + koszulki w bonusie za całość (zapisane przy uczestnikach)
+    (selectedEvent.uczestnicy || []).forEach(u => {
+      if (!u.koszulka_rozmiar) return;
+      const key = u.koszulka_rozmiar.toUpperCase();
       counts[key] = (counts[key] || 0) + 1;
     });
     return Object.entries(counts).sort((a, b) => a[0].localeCompare(b[0]));
@@ -789,6 +900,7 @@ export default function WydarzeniaPage() {
       bonus_calosc_opis: "",
       bonus_calosc_od: "",
       bonus_calosc_do: "",
+      koszulka_bonus_cena: "",
       pokaz_whatsapp: false, 
       whatsapp_url: "", 
       pokaz_zbiorka: false, 
@@ -845,6 +957,7 @@ export default function WydarzeniaPage() {
       bonus_calosc_opis: w.bonus_calosc_opis || "",
       bonus_calosc_od: w.bonus_calosc_od || "",
       bonus_calosc_do: w.bonus_calosc_do || "",
+      koszulka_bonus_cena: w.koszulka_bonus_cena != null && Number(w.koszulka_bonus_cena) > 0 ? String(Number(w.koszulka_bonus_cena)) : "",
       
       pokaz_whatsapp: !!w.pokaz_whatsapp,
       whatsapp_url: w.whatsapp_url || "",
@@ -1259,6 +1372,12 @@ export default function WydarzeniaPage() {
       alert("Podaj imię i nazwisko każdej dodatkowej osoby.");
       return;
     }
+    const koszulki = rodzaj === "calosc" ? koszulkiDoWyslania(lista.length) : null;
+    if (koszulki === false) {
+      alert("Wybierz rozmiar i krój koszulki dla każdej zaznaczonej osoby.");
+      return;
+    }
+    if (koszulki && !potwierdzKoszulki(lista.length)) return;
     setIsProcessingAutopay(true);
     let doBanku = false;
     try {
@@ -1266,10 +1385,12 @@ export default function WydarzeniaPage() {
         p_wydarzenie_id: selectedEvent.id,
         p_rodzaj: rodzaj,
         p_osoby: lista,
-        p_sposob: sposob
+        p_sposob: sposob,
+        ...(koszulki ? { p_koszulki: koszulki } : {})
       });
       if (error && error.code === "PGRST202") {
-        // baza jeszcze bez zapisu kilku osób – zapis tylko siebie jak dotąd
+        // baza jeszcze bez zapisu kilku osób (albo bez koszulki w bonusie) – zapis tylko siebie jak dotąd
+        if (koszulki) throw new Error("Koszulka w bonusie będzie dostępna za kilka minut – odśwież stronę później.");
         if (lista.length > 0) throw new Error("Zapis kilku osób będzie dostępny za kilka minut – odśwież stronę później.");
         ({ data, error } = await supabase.rpc(sposob === "gotowka" ? "wydarzenie_zapisz_sie_gotowka" : "wydarzenie_zapisz_sie", {
           p_wydarzenie_id: selectedEvent.id,
@@ -1286,6 +1407,7 @@ export default function WydarzeniaPage() {
       const kwota = Number(data.kwota);
       const info = data.info ? String(data.info) : "";
       setOsobyDodatkowe([]);
+      setKoszulkiWybor({});
 
       if (sposob === "online") {
         if (liczba > 1 || info) {
@@ -1329,15 +1451,23 @@ export default function WydarzeniaPage() {
   // Dopłata reszty do całości (po wpłacie zadatku) – za siebie i swoje osoby jedną kwotą
   const handleDoplacReszte = async (u: Uczestnik) => {
     if (!selectedEvent || isProcessingAutopay || !u.rowId || !currentUserId) return;
+    const koszulki = koszulkiDoWyslania(0);
+    if (koszulki === false) {
+      alert("Wybierz rozmiar i krój koszulki dla każdej zaznaczonej osoby.");
+      return;
+    }
+    if (koszulki && !potwierdzKoszulki(0)) return;
     setIsProcessingAutopay(true);
     try {
       const { data, error } = await supabase.rpc("wydarzenie_zapisz_osoby", {
         p_wydarzenie_id: selectedEvent.id,
         p_rodzaj: "calosc",
         p_osoby: [],
-        p_sposob: "online"
+        p_sposob: "online",
+        ...(koszulki ? { p_koszulki: koszulki } : {})
       });
       if (error && error.code === "PGRST202") {
+        if (koszulki) throw new Error("Koszulka w bonusie będzie dostępna za kilka minut – odśwież stronę później.");
         // baza jeszcze bez zapisu kilku osób – dopłata za siebie jak dotąd
         const reszta = Math.round(((u.cena ?? 0) - (u.wplacono ?? 0)) * 100) / 100;
         if (reszta <= 0) throw new Error("Wszystko jest już opłacone.");
@@ -1404,6 +1534,10 @@ export default function WydarzeniaPage() {
       bonus_calosc_opis: form.pokaz_bonus_calosc ? (form.bonus_calosc_opis.trim() || null) : null,
       bonus_calosc_od: form.pokaz_bonus_calosc ? (form.bonus_calosc_od || null) : null,
       bonus_calosc_do: form.pokaz_bonus_calosc ? (form.bonus_calosc_do || null) : null,
+      // cena koszulki w bonusie – wysyłana tylko, gdy ustawiona albo była ustawiona (baza sprzed zmiany nie ma tej kolumny)
+      ...(form.koszulka_bonus_cena.trim() !== "" || (editingId && wydarzenia.find(w => w.id === editingId)?.koszulka_bonus_cena != null)
+        ? { koszulka_bonus_cena: form.pokaz_bonus_calosc && Number(form.koszulka_bonus_cena.replace(",", ".")) > 0 ? Math.round(Number(form.koszulka_bonus_cena.replace(",", ".")) * 100) / 100 : null }
+        : {}),
       
       pokaz_whatsapp: form.pokaz_whatsapp,
       whatsapp_url: form.pokaz_whatsapp ? form.whatsapp_url : null,
@@ -1670,6 +1804,7 @@ export default function WydarzeniaPage() {
     markEventAsSeen(w.id);
     setSelectedEvent(w);
     setOsobyDodatkowe([]);
+    setKoszulkiWybor({});
     setIsViewModalOpen(true);
   };
 
@@ -1983,6 +2118,56 @@ export default function WydarzeniaPage() {
   const cenaOsobyDodatkowej = parsePrice(effectiveSelectedCena);
   const szacunekZadatek = zadatekDoZapisu * (1 + osobyDodatkowe.length);
   const szacunekCalosc = cenaDoZapisu + cenaOsobyDodatkowej * osobyDodatkowe.length;
+  // koszulka w bonusie za całość: cena na dziś i kwoty całości z wybranymi koszulkami
+  const cenaKoszulkiDzis = !isAdmin ? cenaKoszulkiBonus(selectedEvent, dzisiajStr) : 0;
+  const caloscGrupyZK = Math.round((caloscGrupy + doplataKoszulek(0)) * 100) / 100;
+  const szacunekCaloscZK = Math.round((szacunekCalosc + doplataKoszulek(osobyDodatkowe.length)) * 100) / 100;
+  const dopiszCaloscZK = Math.round((caloscGrupy + cenaOsobyDodatkowej * osobyDodatkowe.length + doplataKoszulek(osobyDodatkowe.length)) * 100) / 100;
+
+  // Wybór koszulki w bonusie (tylko przy płatności całości): kto chce koszulkę, rozmiar i krój
+  const renderKoszulkiWybor = () => {
+    const lista = osobyDoKoszulki();
+    if (cenaKoszulkiDzis <= 0 || lista.length === 0) return null;
+    return (
+      <div data-koszulka-bonus className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl space-y-2">
+        <div className="text-[11px] font-black text-emerald-800 uppercase tracking-wider">
+          🎁 Koszulka w bonusie – {formatCenaZl(cenaKoszulkiDzis)} za sztukę
+        </div>
+        <p className="text-[11px] text-emerald-900/80 font-medium">
+          Tylko przy płatności całości. Zaznacz, kto chce koszulkę, i wybierz rozmiar – cena doliczy się do kwoty (przy zadatku koszulka nie jest doliczana).
+        </p>
+        {lista.map(o => {
+          const w = wyborKoszulkiOsoby(o);
+          return (
+            <div key={o.klucz} data-koszulka-osoba={o.klucz} className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-800 min-w-0 flex-1 cursor-pointer">
+                <input type="checkbox" data-koszulka-chce checked={!!w} disabled={isProcessingAutopay}
+                  onChange={(e) => { const chce = e.target.checked; setKoszulkiWybor(prev => ({ ...prev, [o.klucz]: chce ? (w || { rozmiar: "", typ: "" }) : null })); }}
+                  className="w-4 h-4 accent-emerald-600 shrink-0" />
+                <span className="break-words">{o.etykieta}</span>
+              </label>
+              {w && (
+                <>
+                  <select data-koszulka-rozmiar value={w.rozmiar} disabled={isProcessingAutopay}
+                    onChange={(e) => { const v = e.target.value; setKoszulkiWybor(prev => ({ ...prev, [o.klucz]: { ...w, rozmiar: v } })); }}
+                    className="border border-emerald-300 bg-white rounded-lg px-2 py-1.5 text-xs font-bold text-slate-800">
+                    <option value="">Rozmiar</option>
+                    {ROZMIARY_KOSZULEK.map(r => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                  <select data-koszulka-typ value={w.typ} disabled={isProcessingAutopay}
+                    onChange={(e) => { const v = e.target.value; setKoszulkiWybor(prev => ({ ...prev, [o.klucz]: { ...w, typ: v } })); }}
+                    className="border border-emerald-300 bg-white rounded-lg px-2 py-1.5 text-xs font-bold text-slate-800">
+                    <option value="">Krój</option>
+                    {KROJE_KOSZULEK.map(t => <option key={t} value={t}>{t}</option>)}
+                  </select>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   // Formularz dodatkowych osób (imię i nazwisko każdej, najwyżej 10 naraz)
   const renderOsobyForm = () => (
@@ -1996,7 +2181,18 @@ export default function WydarzeniaPage() {
             onChange={(e) => { const v = e.target.value; setOsobyDodatkowe(prev => prev.map((x, j) => j === i ? { ...x, nazwisko: v } : x)); }}
             className="flex-1 min-w-0 border border-slate-300 rounded-lg px-2.5 py-2 text-sm font-medium" />
           <button type="button" aria-label="Usuń osobę" title="Usuń osobę"
-            onClick={() => setOsobyDodatkowe(prev => prev.filter((_, j) => j !== i))}
+            onClick={() => {
+              setOsobyDodatkowe(prev => prev.filter((_, j) => j !== i));
+              setKoszulkiWybor(prev => {
+                const nowy: Record<string, WyborKoszulki | null> = {};
+                Object.entries(prev).forEach(([k, v]) => {
+                  if (!k.startsWith("n:")) { nowy[k] = v; return; }
+                  const j = Number(k.slice(2));
+                  if (j < i) nowy[k] = v; else if (j > i) nowy[`n:${j - 1}`] = v;
+                });
+                return nowy;
+              });
+            }}
             className="shrink-0 w-8 h-8 rounded-lg border border-rose-200 text-rose-600 font-black hover:bg-rose-50">✕</button>
         </div>
       ))}
@@ -2016,7 +2212,7 @@ export default function WydarzeniaPage() {
       <div className="text-[11px] font-black text-slate-500 uppercase tracking-wider">Osoby zapisane przez Ciebie (płacisz za nie)</div>
       {mojeOsoby.map((u, i) => (
         <div key={u.rowId ?? i} className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
-          <span className="min-w-0 break-words">{u.imie} {u.nazwisko}</span>
+          <span className="min-w-0 break-words">{u.imie} {u.nazwisko}{u.koszulka_rozmiar ? <span className="text-emerald-700"> · 👕 {u.koszulka_rozmiar}{u.koszulka_typ ? ` ${u.koszulka_typ}` : ""}</span> : null}</span>
           <span className="shrink-0 text-slate-600">
             {u.cena != null ? `${formatCenaZl(u.cena)} · ` : ""}
             {czyRezerwacjaGotowka(u) ? "czeka na gotówkę" : czyRezerwacja(u) ? "rezerwacja" : u.status_platnosci === "calosc" ? "opłacone" : u.status_platnosci === "zadatek" ? "zadatek opłacony" : "nieopłacone"}
@@ -2026,14 +2222,20 @@ export default function WydarzeniaPage() {
     </div>
   ) : null;
   const selectedBonusStatus = getBonusCaloscStatus(selectedEvent, dzisiajStr);
+  // koszulki w bonusie za całość: wszystkie (administrator) i moje oraz moich osób (klubowicz)
+  const koszulkiBonusWszystkie = isAdmin ? (selectedEvent?.uczestnicy || []).filter(u => !!u.koszulka_rozmiar) : [];
+  const mojeKoszulkiBonus = !isAdmin
+    ? [mojWpisSelected, ...mojeOsoby].filter((u): u is Uczestnik => !!u && !!u.koszulka_rozmiar)
+    : [];
+  const pokazModulKoszulek = !!selectedEvent && (!!selectedEvent.pokaz_koszulki || Number(selectedEvent.koszulka_bonus_cena) > 0
+    || koszulkiBonusWszystkie.length > 0 || mojeKoszulkiBonus.length > 0);
 
   const hasAnyParticipantModule = selectedEvent && (
     (selectedEvent.pokaz_whatsapp && selectedEvent.whatsapp_url) ||
     (selectedEvent.pokaz_zbiorka && selectedEvent.zbiorka) ||
     (selectedEvent.pokaz_ekwipunek && selectedEvent.ekwipunek) ||
     (selectedEvent.pokaz_opis_strefy && selectedEvent.strefa_opis) ||
-    (selectedEvent.pokaz_plan_grafika && selectedEvent.plan_grafiki && selectedEvent.plan_grafiki.length > 0) ||
-    (selectedEvent.pokaz_koszulki && (selectedEvent.koszulki_grafika_glowna || selectedEvent.koszulki_cena || (selectedEvent.koszulki_grafiki && selectedEvent.koszulki_grafiki.length > 0)))
+    (selectedEvent.pokaz_plan_grafika && selectedEvent.plan_grafiki && selectedEvent.plan_grafiki.length > 0)
   );
 
   return (
@@ -2293,7 +2495,7 @@ export default function WydarzeniaPage() {
               </div>
 
               {/* BONUS ZA OPŁACENIE CAŁOŚCI Z GÓRY */}
-              {(selectedBonusStatus === "active" || selectedBonusStatus === "upcoming" || (isAdmin && selectedEvent?.pokaz_bonus_calosc && selectedEvent?.bonus_calosc_opis)) && (
+              {(selectedBonusStatus === "active" || selectedBonusStatus === "upcoming" || (isAdmin && selectedBonusStatus === "expired")) && (
                 <div
                   className={`p-5 sm:p-6 rounded-2xl sm:rounded-3xl border-2 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 ${
                     selectedBonusStatus === "active"
@@ -2330,9 +2532,18 @@ export default function WydarzeniaPage() {
                         )}
                       </div>
 
-                      <div className="text-sm sm:text-base font-black text-sky-950 leading-snug whitespace-pre-wrap">
-                        {selectedEvent.bonus_calosc_opis}
-                      </div>
+                      {selectedEvent.bonus_calosc_opis && selectedEvent.bonus_calosc_opis.trim() && (
+                        <div className="text-sm sm:text-base font-black text-sky-950 leading-snug whitespace-pre-wrap">
+                          {selectedEvent.bonus_calosc_opis}
+                        </div>
+                      )}
+                      {Number(selectedEvent.koszulka_bonus_cena) > 0 && (
+                        <div data-bonus-koszulka-cena className="text-sm font-black text-emerald-900">
+                          👕 Koszulka wyjazdowa za {formatCenaZl(Number(selectedEvent.koszulka_bonus_cena))}
+                          {parsePrice(selectedEvent.koszulki_cena) > Number(selectedEvent.koszulka_bonus_cena) ? <span className="font-bold text-slate-500"> zamiast <s>{formatCenaZl(parsePrice(selectedEvent.koszulki_cena))}</s></span> : null}
+                          <span className="block text-xs font-medium text-emerald-900/80">Do wyboru przy płatności całości – zaznaczasz, kto chce koszulkę, i od razu wybierasz rozmiar. Cena doliczy się do kwoty za wyjazd.</span>
+                        </div>
+                      )}
 
                       <p className="text-xs text-slate-600 font-medium">
                         Opłać pełną kwotę za wydarzenie we wskazanym terminie, aby odebrać powyższy benefit.
@@ -2531,6 +2742,7 @@ export default function WydarzeniaPage() {
                         </div>
                       )}
                       {renderMojeOsoby()}
+                      {renderKoszulkiWybor()}
                       <div className="flex flex-col sm:flex-row gap-2">
                         {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && (
                           <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("zadatek", "online")}
@@ -2540,7 +2752,7 @@ export default function WydarzeniaPage() {
                         )}
                         <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("calosc", "online")}
                           className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
-                          Zapłać całość{caloscGrupy > 0 ? ` ${formatCenaZl(caloscGrupy)}` : ""}
+                          Zapłać całość{caloscGrupyZK > 0 ? ` ${formatCenaZl(caloscGrupyZK)}` : ""}
                         </button>
                       </div>
                       <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
@@ -2552,7 +2764,7 @@ export default function WydarzeniaPage() {
                         )}
                         <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("calosc", "gotowka")}
                           className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
-                          💵 Całość gotówką{caloscGrupy > 0 ? ` ${formatCenaZl(caloscGrupy)}` : ""}
+                          💵 Całość gotówką{caloscGrupyZK > 0 ? ` ${formatCenaZl(caloscGrupyZK)}` : ""}
                         </button>
                       </div>
                       <button type="button" disabled={isProcessingAutopay} onClick={handleAnulujRezerwacje}
@@ -2579,6 +2791,7 @@ export default function WydarzeniaPage() {
                             {mojeOsobyCzekaja[0]?.rezerwacja_do ? <> – miejsca trzymamy do <strong className="font-black">{formatTerminPL(mojeOsobyCzekaja[0].rezerwacja_do)}</strong></> : null}.
                             {mojeOsobyCzekaja.some(u => czyRezerwacjaGotowka(u)) && gotowkaGrupy > 0 ? <> Gotówką w klubie: <strong className="font-black">{formatCenaZl(gotowkaGrupy)}</strong>.</> : null}
                           </div>
+                          {renderKoszulkiWybor()}
                           <div className="flex flex-col sm:flex-row gap-2">
                             {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && (
                               <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("zadatek", "online")}
@@ -2588,7 +2801,7 @@ export default function WydarzeniaPage() {
                             )}
                             <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("calosc", "online")}
                               className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
-                              Zapłać całość za wszystkich {formatCenaZl(caloscGrupy)}
+                              Zapłać całość za wszystkich {formatCenaZl(caloscGrupyZK)}
                             </button>
                           </div>
                           <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
@@ -2600,7 +2813,7 @@ export default function WydarzeniaPage() {
                             )}
                             <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("calosc", "gotowka")}
                               className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
-                              💵 Całość gotówką {formatCenaZl(caloscGrupy)}
+                              💵 Całość gotówką {formatCenaZl(caloscGrupyZK)}
                             </button>
                           </div>
                           <button type="button" disabled={isProcessingAutopay} onClick={handleAnulujRezerwacje}
@@ -2610,10 +2823,11 @@ export default function WydarzeniaPage() {
                         </div>
                       ) : (
                         <>
+                          {renderKoszulkiWybor()}
                           {caloscGrupy > 0 && (
                             <button type="button" disabled={isProcessingAutopay} onClick={() => handleDoplacReszte(mojWpisSelected)}
                               className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
-                              Dopłać resztę {formatCenaZl(caloscGrupy)}
+                              Dopłać resztę {formatCenaZl(caloscGrupyZK)}
                             </button>
                           )}
                           {moznaDopisacOsoby && (
@@ -2633,7 +2847,7 @@ export default function WydarzeniaPage() {
                                     )}
                                     <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("calosc")}
                                       className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
-                                      Dopisz i zapłać całość za wszystkich{cenaOsobyDodatkowej > 0 ? ` (ok. ${formatCenaZl(caloscGrupy + cenaOsobyDodatkowej * osobyDodatkowe.length)})` : ""}
+                                      Dopisz i zapłać całość za wszystkich{cenaOsobyDodatkowej > 0 ? ` (ok. ${formatCenaZl(dopiszCaloscZK)})` : ""}
                                     </button>
                                   </div>
                                   <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
@@ -2679,6 +2893,7 @@ export default function WydarzeniaPage() {
                           {renderOsobyForm()}
                         </div>
                       )}
+                      {renderKoszulkiWybor()}
                       <div className="flex flex-col sm:flex-row gap-2">
                         {zadatekDoZapisu > 0 && (cenaDoZapisu <= 0 || zadatekDoZapisu < cenaDoZapisu) && (
                           <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("zadatek")}
@@ -2688,7 +2903,7 @@ export default function WydarzeniaPage() {
                         )}
                         <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("calosc")}
                           className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
-                          {isProcessingAutopay ? "Przetwarzanie..." : `Zapłać całość${osobyDodatkowe.length > 0 ? ` za ${1 + osobyDodatkowe.length} os.` : ""}${cenaDoZapisu > 0 ? ` ${osobyDodatkowe.length > 0 ? "ok. " : ""}${formatCenaZl(szacunekCalosc)}` : ""}`}
+                          {isProcessingAutopay ? "Przetwarzanie..." : `Zapłać całość${osobyDodatkowe.length > 0 ? ` za ${1 + osobyDodatkowe.length} os.` : ""}${cenaDoZapisu > 0 ? ` ${osobyDodatkowe.length > 0 ? "ok. " : ""}${formatCenaZl(szacunekCaloscZK)}` : ""}`}
                         </button>
                       </div>
                       <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
@@ -2700,7 +2915,7 @@ export default function WydarzeniaPage() {
                         )}
                         <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszGotowka("calosc")}
                           className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
-                          💵 Całość gotówką{cenaDoZapisu > 0 ? ` ${osobyDodatkowe.length > 0 ? "ok. " : ""}${formatCenaZl(szacunekCalosc)}` : ""}
+                          💵 Całość gotówką{cenaDoZapisu > 0 ? ` ${osobyDodatkowe.length > 0 ? "ok. " : ""}${formatCenaZl(szacunekCaloscZK)}` : ""}
                         </button>
                       </div>
                       <p className="text-[11px] text-slate-500 font-medium">Płatność online (Autopay) albo gotówką w klubie (potwierdza administrator). Cenę ostatecznie wylicza system w chwili zapisu{osobyDodatkowe.length > 0 ? " – gdy w bieżącej puli zabraknie miejsc, część osób dostanie cenę następnej puli (zobaczysz to przed płatnością)" : ""}.</p>
@@ -2771,6 +2986,11 @@ export default function WydarzeniaPage() {
                                   ➕ zapisał(a): {platnik ? `${platnik.imie} ${platnik.nazwisko}`.trim() : `klubowicz nr ${u.platnik_id}`} (płaci)
                                 </div>
                               )}
+                              {(isAdmin || isMe || u.platnik_ja) && u.koszulka_rozmiar && (
+                                <div data-uczestnik-koszulka className="text-[10px] text-emerald-700 font-bold leading-tight mt-0.5">
+                                  👕 {u.koszulka_rozmiar}{u.koszulka_typ ? ` ${u.koszulka_typ}` : ""} (bonus{u.koszulka_cena != null ? ` ${formatCenaZl(u.koszulka_cena)}` : ""})
+                                </div>
+                              )}
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
                               )}
@@ -2810,6 +3030,256 @@ export default function WydarzeniaPage() {
                       );
                     })}
                   </div>
+                </div>
+              )}
+
+              {/* Moduł Koszulki Treningowe – widoczny dla wszystkich po otwarciu wydarzenia (zamówienia + koszulki w bonusie za całość) */}
+              {pokazModulKoszulek && (
+                <div className="bg-white p-5 sm:p-7 rounded-2xl sm:rounded-3xl border-2 border-indigo-200 shadow-sm space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-indigo-50 pb-4">
+                    <div className="flex items-center gap-3">
+                      <span className="text-3xl shrink-0">👕</span>
+                      <div>
+                        <h4 className="text-sm sm:text-base font-black text-indigo-950 uppercase tracking-tight">
+                          Oficjalna koszulka treningowa
+                        </h4>
+                        <p className="text-xs text-slate-500 font-medium">Pamiątkowa koszulka klubowa dedykowana na to wydarzenie</p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 flex-wrap">
+                      {Number(selectedEvent?.koszulka_bonus_cena) > 0 && (
+                        <div className="bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl text-center">
+                          <div className="text-[9px] font-bold text-emerald-600 uppercase tracking-wider">W bonusie za całość</div>
+                          <div className="font-black text-emerald-950 text-xs">{formatCenaZl(Number(selectedEvent?.koszulka_bonus_cena))}</div>
+                        </div>
+                      )}
+                      {selectedEvent?.pokaz_koszulki && selectedEvent?.koszulki_cena && (
+                        <div className="bg-indigo-50 border border-indigo-100 px-3 py-1.5 rounded-xl text-center">
+                          <div className="text-[9px] font-bold text-indigo-500 uppercase tracking-wider">Cena koszulki</div>
+                          <div className="font-black text-indigo-950 text-xs">{selectedEvent.koszulki_cena}</div>
+                        </div>
+                      )}
+                      {selectedEvent?.pokaz_koszulki && selectedEvent?.koszulki_termin && (
+                        <div className="bg-rose-50 border border-rose-100 px-3 py-1.5 rounded-xl text-center">
+                          <div className="text-[9px] font-bold text-rose-500 uppercase tracking-wider">Zapisy i płatność do</div>
+                          <div className="font-black text-rose-950 text-xs">{formatDatePL(selectedEvent.koszulki_termin)}</div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Koszulki w bonusie za całość – moje i moich osób */}
+                  {!isAdmin && mojeKoszulkiBonus.length > 0 && (
+                    <div data-moje-koszulki-bonus className="bg-emerald-50/80 border-2 border-emerald-300 p-4 rounded-2xl space-y-2">
+                      <div className="text-[10px] font-black uppercase text-emerald-800">🎁 Koszulki w bonusie za całość</div>
+                      {mojeKoszulkiBonus.map((u, i) => (
+                        <div key={u.rowId ?? i} className="flex flex-wrap items-center justify-between gap-2 text-sm font-black text-emerald-950">
+                          <span className="min-w-0 break-words">{u.platnik_ja ? `${u.imie} ${u.nazwisko}` : "Ty"}: <span className="uppercase">{u.koszulka_rozmiar}</span>{u.koszulka_typ ? ` (${u.koszulka_typ})` : ""}</span>
+                          <span className={`px-2.5 py-1 rounded-xl text-xs font-black border ${u.status_platnosci === "calosc" ? "bg-emerald-100 text-emerald-800 border-emerald-200" : "bg-amber-50 text-amber-900 border-amber-200"}`}>
+                            {u.status_platnosci === "calosc" ? "🟢 Opłacona z całością" : `🟡 Do zapłaty z całością${u.koszulka_cena != null ? ` (${formatCenaZl(u.koszulka_cena)})` : ""}`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Informacja o zamówieniu dla zalogowanego klubowicza LUB przycisk zamówienia */}
+                  {!isAdmin && selectedEvent?.pokaz_koszulki && (
+                    userKoszulkaZamowienie ? (
+                      <div className="bg-indigo-50/80 border-2 border-indigo-300 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                        <div className="flex items-center gap-3">
+                          <span className="text-2xl">🏷️</span>
+                          <div>
+                            <div className="text-[10px] font-black uppercase text-indigo-800">Twoje zamówienie koszulki</div>
+                            <div className="font-black text-indigo-950 text-sm">
+                              Rozmiar: <span className="text-indigo-600 uppercase font-black">{userKoszulkaZamowienie.rozmiar}</span> {userKoszulkaZamowienie.typ && `(${userKoszulkaZamowienie.typ})`}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-bold text-slate-500">Status wpłaty:</span>
+                          <span className={`px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1 ${getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).bg}`}>
+                            <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).icon}</span>
+                            <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).text}</span>
+                          </span>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-gradient-to-br from-indigo-900 to-sky-950 text-white p-5 rounded-2xl shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                        <div>
+                          <div className="font-black text-sm uppercase tracking-wide text-amber-400">
+                            Zamów swoją koszulkę treningową
+                          </div>
+                          <div className="text-xs text-sky-100/80 mt-0.5">
+                            {koszulkiExpired 
+                              ? "Termin zapisów na koszulkę minął."
+                              : "Wybierz rozmiar, wariant i opłać zamówienie online (Autopay)."
+                            }
+                          </div>
+                        </div>
+                        {!koszulkiExpired ? (
+                          <button
+                            onClick={() => setIsMemberKoszulkaModalOpen(true)}
+                            className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-5 py-2.5 rounded-xl uppercase tracking-wider shadow transition-all cursor-pointer shrink-0"
+                          >
+                            Zamów koszulkę ➔
+                          </button>
+                        ) : (
+                          <span className="bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold px-3 py-1.5 rounded-xl uppercase shrink-0">
+                            Zapisy zamknięte
+                          </span>
+                        )}
+                      </div>
+                    )
+                  )}
+
+                  {/* Lista zamówień koszulek dla Administratora */}
+                  {isAdmin && (
+                    <div className="bg-white p-5 sm:p-7 rounded-2xl sm:rounded-3xl shadow-sm border border-indigo-100 space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-50 pb-3">
+                        <div>
+                          <h4 className="font-black text-xs sm:text-sm text-sky-950 uppercase tracking-widest flex items-center gap-2">
+                            <span>👕</span> Zamówienia koszulek ({(selectedEvent?.koszulki_zamowienia || []).length + koszulkiBonusWszystkie.length})
+                          </h4>
+                          <p className="text-[11px] text-slate-400 font-medium mt-0.5">
+                            💡 Kliknij w status płatności, aby go szybko przełączyć. Koszulki „🎁 bonus” są opłacane razem z całością wyjazdu. (Klubowicze widzą tylko swoje zamówienie)
+                          </p>
+                        </div>
+                        
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {koszulkiSizeBreakdown.map(([rozmiar, count]) => (
+                            <span key={rozmiar} className="px-2 py-0.5 bg-indigo-50 border border-indigo-200 rounded-md text-[10px] font-black text-indigo-900 shadow-2xs">
+                              {rozmiar}: {count}
+                            </span>
+                          ))}
+                          <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-900 border border-emerald-200 rounded-md text-[10px] font-black">
+                            Opłacone: {(selectedEvent?.koszulki_zamowienia || []).filter(z => z.status_platnosci === "calosc").length + koszulkiBonusWszystkie.filter(u => u.status_platnosci === "calosc").length} / {(selectedEvent?.koszulki_zamowienia || []).length + koszulkiBonusWszystkie.length}
+                          </span>
+                        </div>
+                      </div>
+
+                      {(selectedEvent?.koszulki_zamowienia || []).length + koszulkiBonusWszystkie.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {koszulkiBonusWszystkie.map((u, i) => (
+                            <div key={`b${u.rowId ?? i}`} data-koszulka-bonus-wiersz
+                              className="bg-emerald-50/70 border border-emerald-100 px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 min-w-0 flex-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
+                                <span className="text-xs font-bold text-sky-950 whitespace-normal leading-tight">
+                                  {u.imie} {u.nazwisko}
+                                  <span className="block text-[10px] font-black text-emerald-700">🎁 bonus za całość{u.koszulka_cena != null ? ` – ${formatCenaZl(u.koszulka_cena)}` : ""}</span>
+                                </span>
+                              </div>
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                <span className="bg-indigo-100/90 text-indigo-950 border border-indigo-200 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shadow-2xs">
+                                  {u.koszulka_rozmiar} {u.koszulka_typ && `• ${u.koszulka_typ}`}
+                                </span>
+                                <span className={`px-2.5 py-1 rounded-lg text-[10px] font-black border flex items-center gap-1 ${u.status_platnosci === "calosc" ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-amber-50 text-amber-900 border-amber-200"}`}>
+                                  <span className="text-[9px]">{u.status_platnosci === "calosc" ? "🟢" : "🟡"}</span>
+                                  <span>{u.status_platnosci === "calosc" ? "Opłacone" : "Do wpłaty z całością"}</span>
+                                </span>
+                              </div>
+                            </div>
+                          ))}
+                          {(selectedEvent?.koszulki_zamowienia || []).map((z, zIdx) => {
+                            const isPaid = z.status_platnosci === "calosc";
+                            return (
+                              <div 
+                                key={zIdx} 
+                                className="bg-sky-50/70 border border-sky-100/90 px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 transition-all"
+                              >
+                                <div className="flex items-center gap-2 min-w-0 flex-1">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span>
+                                  <span className="text-xs font-bold text-sky-950 whitespace-normal leading-tight">
+                                    {z.imie} {z.nazwisko}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-col items-end gap-1 shrink-0">
+                                  <span className="bg-indigo-100/90 text-indigo-950 border border-indigo-200 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shadow-2xs">
+                                    {z.rozmiar} {z.typ && `• ${z.typ}`}
+                                  </span>
+
+                                  <button
+                                    onClick={() => handleQuickKoszulkaPaymentToggle(zIdx)}
+                                    title="Kliknij, aby przełączyć: Do wpłaty ➔ Opłacone"
+                                    className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer flex items-center gap-1 shadow-xs hover:scale-105 ${
+                                      isPaid 
+                                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' 
+                                        : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                                    }`}
+                                  >
+                                    <span className="text-[9px]">{isPaid ? "🟢" : "🟡"}</span>
+                                    <span>{isPaid ? "Opłacone" : "Do wpłaty"}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-slate-400 italic py-3 text-center">
+                          Brak złożonych zamówień na koszulki.
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedEvent?.koszulki_opis && (
+                    <div className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed bg-slate-50 p-4 rounded-2xl border border-slate-100 font-medium break-words">
+                      {selectedEvent.koszulki_opis}
+                    </div>
+                  )}
+
+                  {selectedEvent?.koszulki_grafika_glowna && (
+                    <div className="space-y-2">
+                      <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider block">Wizualizacja koszulki</span>
+                      <div 
+                        onClick={() => setPreviewImage(selectedEvent.koszulki_grafika_glowna!)} 
+                        className="bg-slate-50 rounded-2xl overflow-hidden border border-indigo-100 p-2 max-w-md mx-auto shadow-sm cursor-zoom-in group relative"
+                      >
+                        <img 
+                          src={selectedEvent.koszulki_grafika_glowna} 
+                          alt="Koszulka treningowa" 
+                          className="w-full h-auto object-contain max-h-[350px] rounded-xl group-hover:opacity-95 transition-opacity" 
+                          loading="lazy" 
+                        />
+                        <div className="absolute inset-2 rounded-xl bg-indigo-950/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold gap-1.5 backdrop-blur-[2px]">
+                          <span>🔍</span> Kliknij, aby powiększyć
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {(selectedEvent?.koszulki_grafiki || []).length > 0 && (
+                    <div className="space-y-2 pt-2 border-t border-indigo-50">
+                      <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider block">
+                        📐 Tabela rozmiarów & Warianty ({(selectedEvent?.koszulki_grafiki || []).length})
+                      </span>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {(selectedEvent?.koszulki_grafiki || []).map((imgUrl, idx) => (
+                          <div 
+                            key={idx} 
+                            onClick={() => setPreviewImage(imgUrl)} 
+                            className="bg-slate-50 rounded-2xl overflow-hidden border border-slate-200 p-2 cursor-zoom-in group relative shadow-sm"
+                          >
+                            <img 
+                              src={imgUrl} 
+                              alt={`Tabela rozmiarów ${idx + 1}`} 
+                              className="w-full h-auto object-contain max-h-[300px] rounded-xl group-hover:opacity-95 transition-opacity" 
+                              loading="lazy" 
+                            />
+                            <div className="absolute inset-2 rounded-xl bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold gap-1.5 backdrop-blur-[2px]">
+                              <span>🔍</span> Kliknij, aby powiększyć
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+
                 </div>
               )}
 
@@ -2925,214 +3395,10 @@ export default function WydarzeniaPage() {
                     </div>
                   )}
 
-                  {/* Moduł Koszulki Treningowe */}
-                  {selectedEvent?.pokaz_koszulki && (
-                    <div className="bg-white p-5 sm:p-7 rounded-2xl sm:rounded-3xl border-2 border-indigo-200 shadow-sm space-y-6">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-indigo-50 pb-4">
-                        <div className="flex items-center gap-3">
-                          <span className="text-3xl shrink-0">👕</span>
-                          <div>
-                            <h4 className="text-sm sm:text-base font-black text-indigo-950 uppercase tracking-tight">
-                              Oficjalna koszulka treningowa
-                            </h4>
-                            <p className="text-xs text-slate-500 font-medium">Pamiątkowa koszulka klubowa dedykowana na to wydarzenie</p>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-2 flex-wrap">
-                          {selectedEvent?.koszulki_cena && (
-                            <div className="bg-indigo-50 border border-indigo-100 px-3 py-1.5 rounded-xl text-center">
-                              <div className="text-[9px] font-bold text-indigo-500 uppercase tracking-wider">Cena koszulki</div>
-                              <div className="font-black text-indigo-950 text-xs">{selectedEvent.koszulki_cena}</div>
-                            </div>
-                          )}
-                          {selectedEvent?.koszulki_termin && (
-                            <div className="bg-rose-50 border border-rose-100 px-3 py-1.5 rounded-xl text-center">
-                              <div className="text-[9px] font-bold text-rose-500 uppercase tracking-wider">Zapisy i płatność do</div>
-                              <div className="font-black text-rose-950 text-xs">{formatDatePL(selectedEvent.koszulki_termin)}</div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Informacja o zamówieniu dla zalogowanego klubowicza LUB przycisk zamówienia */}
-                      {!isAdmin && (
-                        userKoszulkaZamowienie ? (
-                          <div className="bg-indigo-50/80 border-2 border-indigo-300 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
-                            <div className="flex items-center gap-3">
-                              <span className="text-2xl">🏷️</span>
-                              <div>
-                                <div className="text-[10px] font-black uppercase text-indigo-800">Twoje zamówienie koszulki</div>
-                                <div className="font-black text-indigo-950 text-sm">
-                                  Rozmiar: <span className="text-indigo-600 uppercase font-black">{userKoszulkaZamowienie.rozmiar}</span> {userKoszulkaZamowienie.typ && `(${userKoszulkaZamowienie.typ})`}
-                                </div>
-                              </div>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="text-xs font-bold text-slate-500">Status wpłaty:</span>
-                              <span className={`px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1 ${getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).bg}`}>
-                                <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).icon}</span>
-                                <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).text}</span>
-                              </span>
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="bg-gradient-to-br from-indigo-900 to-sky-950 text-white p-5 rounded-2xl shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                            <div>
-                              <div className="font-black text-sm uppercase tracking-wide text-amber-400">
-                                Zamów swoją koszulkę treningową
-                              </div>
-                              <div className="text-xs text-sky-100/80 mt-0.5">
-                                {koszulkiExpired 
-                                  ? "Termin zapisów na koszulkę minął."
-                                  : "Wybierz rozmiar, wariant i opłać zamówienie online (Autopay)."
-                                }
-                              </div>
-                            </div>
-                            {!koszulkiExpired ? (
-                              <button
-                                onClick={() => setIsMemberKoszulkaModalOpen(true)}
-                                className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-5 py-2.5 rounded-xl uppercase tracking-wider shadow transition-all cursor-pointer shrink-0"
-                              >
-                                Zamów koszulkę ➔
-                              </button>
-                            ) : (
-                              <span className="bg-rose-500/20 text-rose-300 border border-rose-500/40 text-xs font-bold px-3 py-1.5 rounded-xl uppercase shrink-0">
-                                Zapisy zamknięte
-                              </span>
-                            )}
-                          </div>
-                        )
-                      )}
-
-                      {/* Lista zamówień koszulek dla Administratora */}
-                      {isAdmin && (
-                        <div className="bg-white p-5 sm:p-7 rounded-2xl sm:rounded-3xl shadow-sm border border-indigo-100 space-y-4">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-indigo-50 pb-3">
-                            <div>
-                              <h4 className="font-black text-xs sm:text-sm text-sky-950 uppercase tracking-widest flex items-center gap-2">
-                                <span>👕</span> Zamówienia koszulek ({(selectedEvent?.koszulki_zamowienia || []).length})
-                              </h4>
-                              <p className="text-[11px] text-slate-400 font-medium mt-0.5">
-                                💡 Kliknij w status płatności, aby go szybko przełączyć. (Klubowicze widzą tylko swoje zamówienie)
-                              </p>
-                            </div>
-                            
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              {koszulkiSizeBreakdown.map(([rozmiar, count]) => (
-                                <span key={rozmiar} className="px-2 py-0.5 bg-indigo-50 border border-indigo-200 rounded-md text-[10px] font-black text-indigo-900 shadow-2xs">
-                                  {rozmiar}: {count}
-                                </span>
-                              ))}
-                              <span className="px-2.5 py-0.5 bg-emerald-50 text-emerald-900 border border-emerald-200 rounded-md text-[10px] font-black">
-                                Opłacone: {(selectedEvent?.koszulki_zamowienia || []).filter(z => z.status_platnosci === "calosc").length} / {(selectedEvent?.koszulki_zamowienia || []).length}
-                              </span>
-                            </div>
-                          </div>
-
-                          {(selectedEvent?.koszulki_zamowienia || []).length > 0 ? (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              {(selectedEvent?.koszulki_zamowienia || []).map((z, zIdx) => {
-                                const isPaid = z.status_platnosci === "calosc";
-                                return (
-                                  <div 
-                                    key={zIdx} 
-                                    className="bg-sky-50/70 border border-sky-100/90 px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 transition-all"
-                                  >
-                                    <div className="flex items-center gap-2 min-w-0 flex-1">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 shrink-0"></span>
-                                      <span className="text-xs font-bold text-sky-950 whitespace-normal leading-tight">
-                                        {z.imie} {z.nazwisko}
-                                      </span>
-                                    </div>
-
-                                    <div className="flex flex-col items-end gap-1 shrink-0">
-                                      <span className="bg-indigo-100/90 text-indigo-950 border border-indigo-200 px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider shadow-2xs">
-                                        {z.rozmiar} {z.typ && `• ${z.typ}`}
-                                      </span>
-
-                                      <button
-                                        onClick={() => handleQuickKoszulkaPaymentToggle(zIdx)}
-                                        title="Kliknij, aby przełączyć: Do wpłaty ➔ Opłacone"
-                                        className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer flex items-center gap-1 shadow-xs hover:scale-105 ${
-                                          isPaid 
-                                            ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100' 
-                                            : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
-                                        }`}
-                                      >
-                                        <span className="text-[9px]">{isPaid ? "🟢" : "🟡"}</span>
-                                        <span>{isPaid ? "Opłacone" : "Do wpłaty"}</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="text-xs text-slate-400 italic py-3 text-center">
-                              Brak złożonych zamówień na koszulki.
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {selectedEvent?.koszulki_opis && (
-                        <div className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed bg-slate-50 p-4 rounded-2xl border border-slate-100 font-medium break-words">
-                          {selectedEvent.koszulki_opis}
-                        </div>
-                      )}
-
-                      {selectedEvent?.koszulki_grafika_glowna && (
-                        <div className="space-y-2">
-                          <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider block">Wizualizacja koszulki</span>
-                          <div 
-                            onClick={() => setPreviewImage(selectedEvent.koszulki_grafika_glowna!)} 
-                            className="bg-slate-50 rounded-2xl overflow-hidden border border-indigo-100 p-2 max-w-md mx-auto shadow-sm cursor-zoom-in group relative"
-                          >
-                            <img 
-                              src={selectedEvent.koszulki_grafika_glowna} 
-                              alt="Koszulka treningowa" 
-                              className="w-full h-auto object-contain max-h-[350px] rounded-xl group-hover:opacity-95 transition-opacity" 
-                              loading="lazy" 
-                            />
-                            <div className="absolute inset-2 rounded-xl bg-indigo-950/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold gap-1.5 backdrop-blur-[2px]">
-                              <span>🔍</span> Kliknij, aby powiększyć
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {(selectedEvent?.koszulki_grafiki || []).length > 0 && (
-                        <div className="space-y-2 pt-2 border-t border-indigo-50">
-                          <span className="text-[11px] font-bold text-indigo-900 uppercase tracking-wider block">
-                            📐 Tabela rozmiarów & Warianty ({(selectedEvent?.koszulki_grafiki || []).length})
-                          </span>
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            {(selectedEvent?.koszulki_grafiki || []).map((imgUrl, idx) => (
-                              <div 
-                                key={idx} 
-                                onClick={() => setPreviewImage(imgUrl)} 
-                                className="bg-slate-50 rounded-2xl overflow-hidden border border-slate-200 p-2 cursor-zoom-in group relative shadow-sm"
-                              >
-                                <img 
-                                  src={imgUrl} 
-                                  alt={`Tabela rozmiarów ${idx + 1}`} 
-                                  className="w-full h-auto object-contain max-h-[300px] rounded-xl group-hover:opacity-95 transition-opacity" 
-                                  loading="lazy" 
-                                />
-                                <div className="absolute inset-2 rounded-xl bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-xs font-bold gap-1.5 backdrop-blur-[2px]">
-                                  <span>🔍</span> Kliknij, aby powiększyć
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
 
                 </div>
               )}
+
 
             </div>
           </div>
@@ -3570,6 +3836,25 @@ export default function WydarzeniaPage() {
                         />
                       </div>
                     </div>
+
+                    <div className="space-y-1">
+                      <label className="font-bold text-slate-700 text-[11px] block uppercase">
+                        👕 Koszulka przy płatności całości – cena w zł (opcjonalnie)
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="1"
+                        data-koszulka-bonus-cena
+                        value={form.koszulka_bonus_cena}
+                        onChange={(e) => setForm({ ...form, koszulka_bonus_cena: e.target.value })}
+                        placeholder="np. 60"
+                        className="w-full sm:w-48 bg-white border border-emerald-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-emerald-500"
+                      />
+                      <p className="text-[11px] text-emerald-900/80 font-medium">
+                        Klubowicz płacący całość w terminie bonusu może zaznaczyć koszulkę (dla siebie i każdej swojej osoby) i od razu wybrać rozmiar – ta kwota doliczy się do ceny wyjazdu, a koszulka trafi do tabeli koszulek.
+                      </p>
+                    </div>
                   </div>
                 )}
               </div>
@@ -3727,171 +4012,7 @@ export default function WydarzeniaPage() {
                   <p className="text-[11px] sm:text-xs text-amber-800 mt-0.5">Zaznacz checkboxy przy modułach, które mają być aktywne dla tego wydarzenia.</p>
                 </div>
 
-                {/* 1. WHATSAPP */}
-                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={form.pokaz_whatsapp} 
-                      onChange={(e) => setForm({...form, pokaz_whatsapp: e.target.checked})} 
-                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
-                    />
-                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">💬 Grupa WhatsApp</span>
-                  </label>
-
-                  {form.pokaz_whatsapp && (
-                    <div className="pl-0 sm:pl-7 space-y-1">
-                      <label className="font-bold text-slate-600 text-[11px] block uppercase">Link z zaproszeniem do grupy WhatsApp</label>
-                      <input 
-                        type="url" 
-                        value={form.whatsapp_url} 
-                        onChange={(e) => setForm({...form, whatsapp_url: e.target.value})} 
-                        placeholder="https://chat.whatsapp.com/..." 
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. MIEJSCE ZBIÓRKI I GOOGLE MAPS */}
-                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={form.pokaz_zbiorka} 
-                      onChange={(e) => setForm({...form, pokaz_zbiorka: e.target.checked})} 
-                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
-                    />
-                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">📍 Miejsce zbiórki & Nawigacja Google Maps</span>
-                  </label>
-
-                  {form.pokaz_zbiorka && (
-                    <div className="pl-0 sm:pl-7 space-y-3">
-                      <div className="space-y-1">
-                        <label className="font-bold text-slate-600 text-[11px] block uppercase">Opis miejsca i czas zbiórki</label>
-                        <input 
-                          type="text" 
-                          value={form.zbiorka} 
-                          onChange={(e) => setForm({...form, zbiorka: e.target.value})} 
-                          placeholder="np. Parking pod klubem, godz. 06:30" 
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="font-bold text-slate-600 text-[11px] block uppercase">Dokładny link do lokalizacji na Google Maps (opcjonalnie)</label>
-                        <input 
-                          type="url" 
-                          value={form.google_maps_url} 
-                          onChange={(e) => setForm({...form, google_maps_url: e.target.value})} 
-                          placeholder="https://maps.app.goo.gl/... lub https://google.com/maps/..." 
-                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 3. EKWIPUNEK */}
-                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={form.pokaz_ekwipunek} 
-                      onChange={(e) => setForm({...form, pokaz_ekwipunek: e.target.checked})} 
-                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
-                    />
-                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">🎒 Co zabrać ze sobą (Ekwipunek / Checklista)</span>
-                  </label>
-
-                  {form.pokaz_ekwipunek && (
-                    <div className="pl-0 sm:pl-7 space-y-1">
-                      <textarea 
-                        value={form.ekwipunek} 
-                        onChange={(e) => setForm({...form, ekwipunek: e.target.value})} 
-                        placeholder="- Buty do biegania w terenie&#10;- Strój kąpielowy i klapki&#10;- Wygodny strój sportowy"
-                        rows={3} 
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500 resize-none" 
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* 4. SZCZEGÓŁOWY PLAN */}
-                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={form.pokaz_opis_strefy} 
-                      onChange={(e) => setForm({...form, pokaz_opis_strefy: e.target.checked})} 
-                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
-                    />
-                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">📋 Szczegółowy plan wyjazdu & wytyczne</span>
-                  </label>
-
-                  {form.pokaz_opis_strefy && (
-                    <div className="pl-0 sm:pl-7 space-y-1">
-                      <textarea 
-                        value={form.strefa_opis} 
-                        onChange={(e) => setForm({...form, strefa_opis: e.target.value})} 
-                        placeholder="Harmonogram poszczególnych dni, wytyczne, podział pokoi..." 
-                        rows={3} 
-                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500 resize-none" 
-                      />
-                    </div>
-                  )}
-                </div>
-
-                {/* 5. WIELE OBRAZKÓW PLANU WYJAZDU */}
-                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
-                  <label className="flex items-center gap-3 cursor-pointer">
-                    <input 
-                      type="checkbox" 
-                      checked={form.pokaz_plan_grafika} 
-                      onChange={(e) => setForm({...form, pokaz_plan_grafika: e.target.checked})} 
-                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
-                    />
-                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">🗺️ Wiele grafik / plakatów planu wyjazdu</span>
-                  </label>
-
-                  {form.pokaz_plan_grafika && (
-                    <div className="pl-0 sm:pl-7 space-y-3">
-                      <input 
-                        type="file" 
-                        ref={planFileInputRef} 
-                        onChange={handlePlanImagesUpload} 
-                        accept="image/*" 
-                        multiple 
-                        className="hidden" 
-                      />
-                      <button 
-                        type="button" 
-                        onClick={() => planFileInputRef.current?.click()} 
-                        className="w-full py-3 bg-amber-50 hover:bg-amber-100 border-2 border-dashed border-amber-300 rounded-xl font-bold text-xs text-amber-900 transition-colors cursor-pointer flex items-center justify-center gap-2"
-                      >
-                        <span>📁</span> Wybierz i dodaj zdjęcia planu (możesz zaznaczyć kilka)
-                      </button>
-
-                      {form.plan_grafiki.length > 0 && (
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
-                          {form.plan_grafiki.map((imgUrl, index) => (
-                            <div key={index} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50 h-24 group">
-                              <img src={imgUrl} alt={`Plan ${index + 1}`} className="w-full h-full object-cover" loading="lazy" />
-                              <button 
-                                type="button" 
-                                onClick={() => handleRemovePlanImage(index)} 
-                                className="absolute top-1 right-1 bg-rose-600 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs font-black shadow-md cursor-pointer hover:bg-rose-700 transition-colors"
-                              >
-                                ✕
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {/* 6. KOSZULKI TRENINGOWE & ZAMÓWIENIA */}
+                {/* 0. KOSZULKI TRENINGOWE & ZAMÓWIENIA */}
                 <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-indigo-200 space-y-4">
                   <label className="flex items-center gap-3 cursor-pointer">
                     <input 
@@ -4144,6 +4265,170 @@ export default function WydarzeniaPage() {
                         )}
                       </div>
 
+                    </div>
+                  )}
+                </div>
+
+                {/* 1. WHATSAPP */}
+                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={form.pokaz_whatsapp} 
+                      onChange={(e) => setForm({...form, pokaz_whatsapp: e.target.checked})} 
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
+                    />
+                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">💬 Grupa WhatsApp</span>
+                  </label>
+
+                  {form.pokaz_whatsapp && (
+                    <div className="pl-0 sm:pl-7 space-y-1">
+                      <label className="font-bold text-slate-600 text-[11px] block uppercase">Link z zaproszeniem do grupy WhatsApp</label>
+                      <input 
+                        type="url" 
+                        value={form.whatsapp_url} 
+                        onChange={(e) => setForm({...form, whatsapp_url: e.target.value})} 
+                        placeholder="https://chat.whatsapp.com/..." 
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* 2. MIEJSCE ZBIÓRKI I GOOGLE MAPS */}
+                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={form.pokaz_zbiorka} 
+                      onChange={(e) => setForm({...form, pokaz_zbiorka: e.target.checked})} 
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
+                    />
+                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">📍 Miejsce zbiórki & Nawigacja Google Maps</span>
+                  </label>
+
+                  {form.pokaz_zbiorka && (
+                    <div className="pl-0 sm:pl-7 space-y-3">
+                      <div className="space-y-1">
+                        <label className="font-bold text-slate-600 text-[11px] block uppercase">Opis miejsca i czas zbiórki</label>
+                        <input 
+                          type="text" 
+                          value={form.zbiorka} 
+                          onChange={(e) => setForm({...form, zbiorka: e.target.value})} 
+                          placeholder="np. Parking pod klubem, godz. 06:30" 
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="font-bold text-slate-600 text-[11px] block uppercase">Dokładny link do lokalizacji na Google Maps (opcjonalnie)</label>
+                        <input 
+                          type="url" 
+                          value={form.google_maps_url} 
+                          onChange={(e) => setForm({...form, google_maps_url: e.target.value})} 
+                          placeholder="https://maps.app.goo.gl/... lub https://google.com/maps/..." 
+                          className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-amber-500" 
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* 3. EKWIPUNEK */}
+                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={form.pokaz_ekwipunek} 
+                      onChange={(e) => setForm({...form, pokaz_ekwipunek: e.target.checked})} 
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
+                    />
+                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">🎒 Co zabrać ze sobą (Ekwipunek / Checklista)</span>
+                  </label>
+
+                  {form.pokaz_ekwipunek && (
+                    <div className="pl-0 sm:pl-7 space-y-1">
+                      <textarea 
+                        value={form.ekwipunek} 
+                        onChange={(e) => setForm({...form, ekwipunek: e.target.value})} 
+                        placeholder="- Buty do biegania w terenie&#10;- Strój kąpielowy i klapki&#10;- Wygodny strój sportowy"
+                        rows={3} 
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500 resize-none" 
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* 4. SZCZEGÓŁOWY PLAN */}
+                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={form.pokaz_opis_strefy} 
+                      onChange={(e) => setForm({...form, pokaz_opis_strefy: e.target.checked})} 
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
+                    />
+                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">📋 Szczegółowy plan wyjazdu & wytyczne</span>
+                  </label>
+
+                  {form.pokaz_opis_strefy && (
+                    <div className="pl-0 sm:pl-7 space-y-1">
+                      <textarea 
+                        value={form.strefa_opis} 
+                        onChange={(e) => setForm({...form, strefa_opis: e.target.value})} 
+                        placeholder="Harmonogram poszczególnych dni, wytyczne, podział pokoi..." 
+                        rows={3} 
+                        className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-amber-500 resize-none" 
+                      />
+                    </div>
+                  )}
+                </div>
+
+                {/* 5. WIELE OBRAZKÓW PLANU WYJAZDU */}
+                <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-amber-200 space-y-3">
+                  <label className="flex items-center gap-3 cursor-pointer">
+                    <input 
+                      type="checkbox" 
+                      checked={form.pokaz_plan_grafika} 
+                      onChange={(e) => setForm({...form, pokaz_plan_grafika: e.target.checked})} 
+                      className="w-4 h-4 rounded text-amber-600 focus:ring-amber-500 cursor-pointer shrink-0" 
+                    />
+                    <span className="font-black text-xs text-slate-800 uppercase tracking-wider">🗺️ Wiele grafik / plakatów planu wyjazdu</span>
+                  </label>
+
+                  {form.pokaz_plan_grafika && (
+                    <div className="pl-0 sm:pl-7 space-y-3">
+                      <input 
+                        type="file" 
+                        ref={planFileInputRef} 
+                        onChange={handlePlanImagesUpload} 
+                        accept="image/*" 
+                        multiple 
+                        className="hidden" 
+                      />
+                      <button 
+                        type="button" 
+                        onClick={() => planFileInputRef.current?.click()} 
+                        className="w-full py-3 bg-amber-50 hover:bg-amber-100 border-2 border-dashed border-amber-300 rounded-xl font-bold text-xs text-amber-900 transition-colors cursor-pointer flex items-center justify-center gap-2"
+                      >
+                        <span>📁</span> Wybierz i dodaj zdjęcia planu (możesz zaznaczyć kilka)
+                      </button>
+
+                      {form.plan_grafiki.length > 0 && (
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2">
+                          {form.plan_grafiki.map((imgUrl, index) => (
+                            <div key={index} className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-50 h-24 group">
+                              <img src={imgUrl} alt={`Plan ${index + 1}`} className="w-full h-full object-cover" loading="lazy" />
+                              <button 
+                                type="button" 
+                                onClick={() => handleRemovePlanImage(index)} 
+                                className="absolute top-1 right-1 bg-rose-600 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs font-black shadow-md cursor-pointer hover:bg-rose-700 transition-colors"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
