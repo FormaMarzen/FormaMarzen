@@ -4,6 +4,9 @@ import React, { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "../raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
+import UmowaObozuPodpis from '@/components/UmowaObozuPodpis';
+import { zapiszPlik } from '@/lib/umowaPdf';
+import { KOLUMNY_UMOWY_OBOZU, pdfUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
 
 export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
@@ -66,6 +69,8 @@ const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od
   "bonus_calosc_od, bonus_calosc_do";
 // + cena koszulki w bonusie (kolumna z 10.12.2026; gdy baza jej jeszcze nie ma – pobieramy bez niej)
 const WYDARZENIA_COLS_KOSZULKA = WYDARZENIA_COLS + ", koszulka_bonus_cena";
+// + wzór umowy obozu (kolumna z 10.12.2026, krok B; gdy baza jej jeszcze nie ma – pobieramy bez niej)
+const WYDARZENIA_COLS_UMOWA = WYDARZENIA_COLS_KOSZULKA + ", umowa_wzor_id";
 
 const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   rowId: Number(r.id),
@@ -189,6 +194,7 @@ interface Wydarzenie {
   bonus_calosc_od?: string | null;
   bonus_calosc_do?: string | null;
   koszulka_bonus_cena?: number | string | null; // cena koszulki przy opłacie całości (bonus)
+  umowa_wzor_id?: number | null; // wzór umowy obozu – podpis przy zapisie, przed zapłatą (krok B)
   
   pokaz_whatsapp?: boolean;
   whatsapp_url?: string | null;
@@ -364,6 +370,11 @@ export default function WydarzeniaPage() {
   // wybór koszulki w bonusie: klucz "ja" | "u:<id zapisu>" | "n:<numer nowej osoby>"; null = bez koszulki
   const [koszulkiWybor, setKoszulkiWybor] = useState<Record<string, WyborKoszulki | null>>({});
   const [wydarzenia, setWydarzenia] = useState<Wydarzenie[]>([]);
+  // umowy obozów: klubowicz – swoje, administrator – wszystkie (czekające na podpis i podpisane)
+  const [umowyObozu, setUmowyObozu] = useState<UmowaObozu[]>([]);
+  const [wzoryUmowObozu, setWzoryUmowObozu] = useState<{ id: number; tytul: string }[]>([]);
+  // okno umowy obozu: co zrobić po podpisie (online – zapłata, gotówka – informacja)
+  const [oknoUmowyObozu, setOknoUmowyObozu] = useState<{ dalejTekst?: string; dalejInfo?: string; onDalej?: () => void } | null>(null);
   const [klienciBaza, setKlienciBaza] = useState<KlientBaza[]>([]);
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
   const [readVersion, setReadVersion] = useState(0);
@@ -400,6 +411,7 @@ export default function WydarzeniaPage() {
     bonus_calosc_od: "",
     bonus_calosc_do: "",
     koszulka_bonus_cena: "",
+    umowa_wzor_id: "",
     
     pokaz_whatsapp: false,
     whatsapp_url: "",
@@ -567,8 +579,8 @@ export default function WydarzeniaPage() {
       // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
       // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
       const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
-      const [wydarzeniaPierwsze, klienciRes, progiRes, uczestnicyRes, cenyDniaRes] = await Promise.all([
-        supabase.from("wydarzenia").select(WYDARZENIA_COLS_KOSZULKA).order("data_od", { ascending: true }),
+      const [wydarzeniaPierwsze, klienciRes, progiRes, uczestnicyRes, cenyDniaRes, umowyObozuRes] = await Promise.all([
+        supabase.from("wydarzenia").select(WYDARZENIA_COLS_UMOWA).order("data_od", { ascending: true }),
         isAdminEmail(cleanEmail)
           ? supabase.from("klienci").select(KLIENCI_COLS)
           : supabase.from("klienci").select(KLIENCI_COLS).ilike("E-mail", exactEmailPattern(cleanEmail)).order("id", { ascending: true }).limit(1),
@@ -580,12 +592,23 @@ export default function WydarzeniaPage() {
               .order("kolejnosc", { ascending: true }).order("id", { ascending: true })
           : supabase.rpc("wydarzenia_lista_uczestnikow"),
         // cena dziś i jutro (liczona w bazie według czasu polskiego)
-        supabase.rpc("wydarzenia_ceny_dnia")
+        supabase.rpc("wydarzenia_ceny_dnia"),
+        // umowy obozów (baza pokazuje klubowiczowi tylko jego umowy, administratorowi wszystkie)
+        supabase.from("wydarzenia_umowy").select(KOLUMNY_UMOWY_OBOZU).in("status", ["do_podpisu", "podpisana"])
       ]);
-      // baza bez kolumny koszulka_bonus_cena (przed wgraniem zmiany) – wydarzenia jak dotąd
-      const wydarzeniaRes = wydarzeniaPierwsze.error && wydarzeniaPierwsze.error.code === "42703"
-        ? await supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true })
-        : wydarzeniaPierwsze;
+      // baza bez nowych kolumn (przed wgraniem zmiany) – wydarzenia bez nich, jak dotąd
+      let wydarzeniaRes = wydarzeniaPierwsze;
+      if (wydarzeniaRes.error && wydarzeniaRes.error.code === "42703") {
+        wydarzeniaRes = await supabase.from("wydarzenia").select(WYDARZENIA_COLS_KOSZULKA).order("data_od", { ascending: true });
+      }
+      if (wydarzeniaRes.error && wydarzeniaRes.error.code === "42703") {
+        wydarzeniaRes = await supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true });
+      }
+      setUmowyObozu(!umowyObozuRes.error && Array.isArray(umowyObozuRes.data) ? umowyObozuRes.data as unknown as UmowaObozu[] : []);
+      if (isAdminEmail(cleanEmail)) {
+        const { data: wzory } = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true });
+        setWzoryUmowObozu(Array.isArray(wzory) ? wzory as { id: number; tytul: string }[] : []);
+      }
       setCurrentUserEmail(cleanEmail);
       
       const adminRole = cleanEmail === "maciejklaput@gmail.com" || cleanEmail === "maciejklaput@icloud.com";
@@ -901,6 +924,7 @@ export default function WydarzeniaPage() {
       bonus_calosc_od: "",
       bonus_calosc_do: "",
       koszulka_bonus_cena: "",
+      umowa_wzor_id: "",
       pokaz_whatsapp: false, 
       whatsapp_url: "", 
       pokaz_zbiorka: false, 
@@ -958,6 +982,7 @@ export default function WydarzeniaPage() {
       bonus_calosc_od: w.bonus_calosc_od || "",
       bonus_calosc_do: w.bonus_calosc_do || "",
       koszulka_bonus_cena: w.koszulka_bonus_cena != null && Number(w.koszulka_bonus_cena) > 0 ? String(Number(w.koszulka_bonus_cena)) : "",
+      umowa_wzor_id: w.umowa_wzor_id != null ? String(w.umowa_wzor_id) : "",
       
       pokaz_whatsapp: !!w.pokaz_whatsapp,
       whatsapp_url: w.whatsapp_url || "",
@@ -1408,32 +1433,68 @@ export default function WydarzeniaPage() {
       const info = data.info ? String(data.info) : "";
       setOsobyDodatkowe([]);
       setKoszulkiWybor({});
-
-      if (sposob === "online") {
-        if (liczba > 1 || info) {
-          const ok = confirm(`Do zapłaty za ${liczba} os.: ${formatCenaZl(kwota)} (${rodzaj === "zadatek" ? "zadatek" : "całość"}).${info ? `\n${info}` : ""}\n\nPrzejść do płatności?`);
-          if (!ok) return; // miejsca czekają 30 minut – można zapłacić albo anulować rezerwację
-        }
-        doBanku = true;
-        await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), data.rodzaj === "zadatek" ? "zadatek" : "calosc", kwota);
-        return;
-      }
-
       const kwotaTxt = formatCenaZl(kwota);
       const termin = data.rezerwacja_do ? ` do ${formatTerminPL(String(data.rezerwacja_do))}` : "";
-      if (data.nowy) {
-        authFetch('/api/push/send', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            sendToAdmins: true,
-            title: '💵 Zapis z płatnością gotówką',
-            body: `${data.imie || ""} ${data.nazwisko || ""}${liczba > 1 ? ` (${liczba} os.)` : ""} – „${data.tytul || selectedEvent.tytul}”: ${kwotaTxt} (${data.rodzaj === "zadatek" ? "zadatek" : "całość"})${termin}.`,
-            url: '/wydarzenia'
-          })
-        }).catch(() => {});
+      const tytulWydarzenia = String(data.tytul || selectedEvent.tytul || "");
+
+      // dalej po rezerwacji (i po podpisaniu umowy): online – bank, gotówka – informacja; true = przejście do banku
+      const dalej = async (): Promise<boolean> => {
+        if (sposob === "online") {
+          if (liczba > 1 || info) {
+            const ok = confirm(`Do zapłaty za ${liczba} os.: ${kwotaTxt} (${rodzaj === "zadatek" ? "zadatek" : "całość"}).${info ? `\n${info}` : ""}\n\nPrzejść do płatności?`);
+            if (!ok) return false; // miejsca czekają 30 minut – można zapłacić albo anulować rezerwację
+          }
+          await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), data.rodzaj === "zadatek" ? "zadatek" : "calosc", kwota);
+          return true;
+        }
+        if (data.nowy) {
+          authFetch('/api/push/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              sendToAdmins: true,
+              title: '💵 Zapis z płatnością gotówką',
+              body: `${data.imie || ""} ${data.nazwisko || ""}${liczba > 1 ? ` (${liczba} os.)` : ""} – „${tytulWydarzenia}”: ${kwotaTxt} (${data.rodzaj === "zadatek" ? "zadatek" : "całość"})${termin}.`,
+              url: '/wydarzenia'
+            })
+          }).catch(() => {});
+        }
+        alert(`${liczba > 1 ? `Miejsca zarezerwowane (${liczba} os.)` : "Miejsce zarezerwowane"}. Zapłać gotówką w klubie ${kwotaTxt}${termin}. Bez wpłaty w tym terminie ${liczba > 1 ? "miejsca wrócą" : "miejsce wróci"} do puli.${info ? `\n${info}` : ""}`);
+        return false;
+      };
+
+      // umowa obozu (krok B): po rezerwacji miejsca, a przed zapłatą – okno umowy; po podpisie dalej
+      if (selectedEvent.umowa_wzor_id) {
+        const { data: um, error: umBlad } = await supabase.rpc("wydarzenie_umowa_przygotuj", { p_wydarzenie_id: selectedEvent.id });
+        if (umBlad && umBlad.code !== "PGRST202") throw new Error(umBlad.message);
+        if (!umBlad && um && !um.ok) throw new Error(um.powod || "Nie udało się przygotować umowy.");
+        if (!umBlad && um?.ok && um.wymagana && !um.podpisana) {
+          setOknoUmowyObozu({
+            dalejTekst: sposob === "online" ? `Przejdź do zapłaty ${kwotaTxt}` : "Gotowe",
+            dalejInfo: sposob === "online"
+              ? `Krok 2 z 2: zapłać ${rodzaj === "zadatek" ? "zadatek" : "całość"} online – ${kwotaTxt}${liczba > 1 ? ` (za ${liczba} os.)` : ""}. Miejsce trzymamy${termin}.`
+              : `Krok 2 z 2: zapłać gotówką w klubie ${kwotaTxt}${liczba > 1 ? ` (za ${liczba} os.)` : ""}${termin}. Bez wpłaty w tym terminie umowa wygasa, a miejsce wraca do puli.`,
+            onDalej: async () => {
+              setOknoUmowyObozu(null);
+              setIsProcessingAutopay(true);
+              let bank = false;
+              try {
+                bank = await dalej();
+              } catch (err) {
+                alert(err instanceof Error ? err.message : String(err));
+              } finally {
+                if (!bank) {
+                  setIsProcessingAutopay(false);
+                  await fetchData();
+                }
+              }
+            }
+          });
+          return;
+        }
       }
-      alert(`${liczba > 1 ? `Miejsca zarezerwowane (${liczba} os.)` : "Miejsce zarezerwowane"}. Zapłać gotówką w klubie ${kwotaTxt}${termin}. Bez wpłaty w tym terminie ${liczba > 1 ? "miejsca wrócą" : "miejsce wróci"} do puli.${info ? `\n${info}` : ""}`);
+
+      doBanku = await dalej();
     } catch (err) {
       console.error("Błąd zapisu na wydarzenie:", err);
       alert(err instanceof Error ? err.message : String(err));
@@ -1537,6 +1598,10 @@ export default function WydarzeniaPage() {
       // cena koszulki w bonusie – wysyłana tylko, gdy ustawiona albo była ustawiona (baza sprzed zmiany nie ma tej kolumny)
       ...(form.koszulka_bonus_cena.trim() !== "" || (editingId && wydarzenia.find(w => w.id === editingId)?.koszulka_bonus_cena != null)
         ? { koszulka_bonus_cena: form.pokaz_bonus_calosc && Number(form.koszulka_bonus_cena.replace(",", ".")) > 0 ? Math.round(Number(form.koszulka_bonus_cena.replace(",", ".")) * 100) / 100 : null }
+        : {}),
+      // wzór umowy obozu – wysyłany tylko, gdy wybrany albo był wybrany (baza sprzed zmiany nie ma tej kolumny)
+      ...(form.umowa_wzor_id !== "" || (editingId && wydarzenia.find(w => w.id === editingId)?.umowa_wzor_id != null)
+        ? { umowa_wzor_id: form.umowa_wzor_id !== "" ? Number(form.umowa_wzor_id) : null }
         : {}),
       
       pokaz_whatsapp: form.pokaz_whatsapp,
@@ -2089,6 +2154,21 @@ export default function WydarzeniaPage() {
   const enrolledInSelected = isUserZapisany(selectedEvent);
   const mojWpisSelected = mojWpis(selectedEvent);
   const mojaRezerwacja = czyRezerwacja(mojWpisSelected) ? mojWpisSelected : null;
+  // umowa obozu (krok B): moja podpisana umowa przy tym zapisie
+  const mojaUmowaObozu = mojWpisSelected?.rowId
+    ? umowyObozu.find(m => Number(m.uczestnik_id) === Number(mojWpisSelected.rowId) && m.status === "podpisana") || null
+    : null;
+  const pobierzUmoweObozu = async (id: number) => {
+    try {
+      // pełny wiersz (treść i dane podpisu) – pobierany dopiero do PDF
+      const { data, error } = await supabase.from("wydarzenia_umowy").select("*").eq("id", id).single();
+      if (error || !data) throw new Error(error?.message || "Nie znaleziono umowy.");
+      const { nazwa, blob } = await pdfUmowyObozu(data as UmowaObozu);
+      zapiszPlik(nazwa, blob);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Nie udało się przygotować PDF.");
+    }
+  };
   const minutyRezerwacji = mojaRezerwacja?.rezerwacja_do
     ? Math.max(0, Math.ceil((new Date(mojaRezerwacja.rezerwacja_do).getTime() - nowTimestamp) / 60000))
     : null;
@@ -2741,6 +2821,28 @@ export default function WydarzeniaPage() {
                           )}
                         </div>
                       )}
+                      {selectedEvent?.umowa_wzor_id && (mojaUmowaObozu ? (
+                        <div data-umowa-obozu-moja className="bg-sky-50 border border-sky-200 p-3 rounded-xl text-xs font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2">
+                          <span>📄 Umowa podpisana ✓</span>
+                          <button type="button" onClick={() => pobierzUmoweObozu(mojaUmowaObozu.id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-800 hover:bg-sky-900 text-white text-[11px] font-black">Pobierz PDF</button>
+                        </div>
+                      ) : (
+                        <div data-umowa-obozu-podpisz className="bg-sky-50 border border-sky-300 p-3 rounded-xl text-xs font-bold text-sky-950 space-y-2">
+                          <div>📄 Przed zapłatą podpisz umowę obozu w aplikacji (dane, treść, zgody). Bez podpisanej umowy nie przyjmiemy zadatku ani całości.</div>
+                          <button type="button" disabled={isProcessingAutopay}
+                            onClick={() => setOknoUmowyObozu({
+                              dalejTekst: "Gotowe",
+                              dalejInfo: czyRezerwacjaGotowka(mojaRezerwacja)
+                                ? "Teraz zapłać gotówką w klubie (kwota i termin powyżej)."
+                                : "Teraz zapłać zadatek albo całość przyciskiem przy wydarzeniu.",
+                              onDalej: () => { setOknoUmowyObozu(null); fetchData(); }
+                            })}
+                            className="w-full sm:w-auto px-3 py-2 rounded-xl bg-sky-800 hover:bg-sky-900 text-white text-xs font-black disabled:opacity-60">
+                            ✍️ Podpisz umowę
+                          </button>
+                        </div>
+                      ))}
                       {renderMojeOsoby()}
                       {renderKoszulkiWybor()}
                       <div className="flex flex-col sm:flex-row gap-2">
@@ -2783,6 +2885,13 @@ export default function WydarzeniaPage() {
                             {selectedEvent?.reszta_do ? ` do ${formatDatePL(selectedEvent.reszta_do)}` : ""} – online albo gotówką w klubie.</span>
                         )}
                       </div>
+                      {mojaUmowaObozu && (
+                        <div data-umowa-obozu-moja className="bg-sky-50 border border-sky-200 p-3 rounded-xl text-xs font-bold text-sky-950 flex flex-wrap items-center justify-between gap-2">
+                          <span>📄 Twoja umowa – podpisana {new Date(mojaUmowaObozu.podpisano_at || mojaUmowaObozu.utworzono_at).toLocaleDateString("pl-PL", { timeZone: "Europe/Warsaw" })}</span>
+                          <button type="button" onClick={() => pobierzUmoweObozu(mojaUmowaObozu.id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-800 hover:bg-sky-900 text-white text-[11px] font-black">Pobierz PDF</button>
+                        </div>
+                      )}
                       {renderMojeOsoby()}
                       {mojeOsobyCzekaja.length > 0 ? (
                         <div data-osoby-czekaja className="space-y-2">
@@ -2991,6 +3100,21 @@ export default function WydarzeniaPage() {
                                   👕 {u.koszulka_rozmiar}{u.koszulka_typ ? ` ${u.koszulka_typ}` : ""} (bonus{u.koszulka_cena != null ? ` ${formatCenaZl(u.koszulka_cena)}` : ""})
                                 </div>
                               )}
+                              {isAdmin && selectedEvent?.umowa_wzor_id && u.rowId && u.id != null && (() => {
+                                const um = umowyObozu.find(m => Number(m.uczestnik_id) === Number(u.rowId));
+                                if (um?.status === "podpisana") {
+                                  return (
+                                    <button type="button" data-umowa-obozu-admin="podpisana" onClick={() => pobierzUmoweObozu(um.id)}
+                                      className="mt-0.5 text-[10px] font-black text-sky-800 underline leading-tight">📄 umowa podpisana (PDF)</button>
+                                  );
+                                }
+                                if ((u.wplacono ?? 0) > 0 || (u.zrodlo !== "online" && u.zrodlo !== "gotowka")) return null;
+                                return (
+                                  <div data-umowa-obozu-admin="brak" className="text-[10px] text-rose-700 font-black leading-tight mt-0.5">
+                                    📄 umowa niepodpisana – wpłatę przyjmiesz po podpisie
+                                  </div>
+                                );
+                              })()}
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
                               )}
@@ -3484,6 +3608,18 @@ export default function WydarzeniaPage() {
       )}
 
       {/* PEŁNOEKRANOWY LIGHTBOX / ZOOM OBRAZKA */}
+      {oknoUmowyObozu && selectedEvent && (
+        <UmowaObozuPodpis
+          supabase={supabase}
+          wydarzenieId={selectedEvent.id}
+          tytul={selectedEvent.tytul}
+          dalejTekst={oknoUmowyObozu.dalejTekst}
+          dalejInfo={oknoUmowyObozu.dalejInfo}
+          onZamknij={() => { setOknoUmowyObozu(null); fetchData(); }}
+          onDalej={() => oknoUmowyObozu.onDalej?.()}
+        />
+      )}
+
       {previewImage && (
         <div 
           onClick={() => setPreviewImage(null)} 
@@ -3862,6 +3998,28 @@ export default function WydarzeniaPage() {
                   </div>
                 )}
               </div>
+
+              {/* UMOWA OBOZU (krok B): podpis w aplikacji przy zapisie, przed zapłatą */}
+              {wzoryUmowObozu.length > 0 && (
+                <div className="space-y-1 bg-sky-50 border border-sky-200 rounded-2xl p-4">
+                  <label className="font-bold text-slate-700 text-xs block uppercase">📄 Umowa przy zapisie</label>
+                  <select
+                    data-umowa-wzor
+                    value={form.umowa_wzor_id}
+                    onChange={(e) => setForm({ ...form, umowa_wzor_id: e.target.value })}
+                    className="w-full bg-white border border-sky-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-sky-500"
+                  >
+                    <option value="">Bez umowy (zapis jak dotąd)</option>
+                    {wzoryUmowObozu.map(w => (
+                      <option key={w.id} value={String(w.id)}>{w.tytul}</option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-sky-900/80 font-medium">
+                    Z umową: klubowicz po rezerwacji miejsca podpisuje umowę w aplikacji (dane, treść, zgody) i dopiero potem płaci zadatek albo całość – online albo gotówką w klubie.
+                    Cenę, zadatek i dane uczestnika wpisuje system.
+                  </p>
+                </div>
+              )}
 
               {/* OPIS OGÓLNY */}
               <div className="space-y-1">

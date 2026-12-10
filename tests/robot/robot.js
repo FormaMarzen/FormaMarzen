@@ -1234,6 +1234,177 @@ async function flowWydarzeniaGotowka(browser, shotsDir) {
   }
 }
 
+// Wydarzenia krok B (10.12.2026): umowa obozu podpisywana w aplikacji przy zapisie – po rezerwacji miejsca, przed zapłatą.
+// Wydarzenie testowe z wzorem umowy: „Zapłać zadatek” otwiera umowę (bank nie startuje), zabezpieczenia w bazie
+// (bez podpisu nie ma płatności online ani gotówki), podpis → PDF → zapłata, gotówka po podpisie, zmiana ceny przed
+// wpłatą = nowa umowa, wygaśnięcie rezerwacji = umowa wygasła, administrator widzi „umowa podpisana”.
+async function flowWydarzeniaUmowaObozu(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const blad = r => (r && r.message) || '';
+  const [wzor] = (await rest(`wydarzenia_umowy_wzory?select=id,tytul&order=id&limit=1`, 'get', undefined, tokA)) || [];
+  const wzoryK = await rest(`wydarzenia_umowy_wzory?select=id`, 'get', undefined, tokK);
+  if (!wzor) { record('admin', 'czynność', 'wydarzenia: umowa obozu – brak wzoru umowy w bazie', false); return; }
+  const tytul = `${stamp()} obóz z umową`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test umowy obozu', umowa_wzor_id: wzor.id }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: umowa obozu – dodanie wydarzenia testowego z umową', false); return; }
+  const [kl] = (await rest(`klienci?select=id,"Urodziny"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const stareUrodziny = kl ? kl.Urodziny : null;
+  const UR = '1990-09-05';
+  const P1 = robotPesel(UR, 1000 + (Date.now() % 8000));
+  const D1 = robotDowod('OBZ', String(10000 + (Date.now() % 89999)));
+  const wiersz = async () => ((await rest(`wydarzenia_uczestnicy?select=id,klient_id,status_platnosci,rezerwacja_do,cena,zadatek,wplacono,zrodlo&wydarzenie_id=eq.${wid}&klient_id=eq.${kid}`, 'get', undefined, tokA)) || [])[0];
+  const umowy = async () => (await rest(`wydarzenia_umowy?select=id,uczestnik_id,status,cena,zadatek,tresc,tresc_sha256,podpis_email,zgoda_umowa,zgoda_zadatek,oswiadczenie_dane_prawdziwe,dane_uczestnika&wydarzenie_id=eq.${wid}&order=id`, 'get', undefined, tokA)) || [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+  try {
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR }, tokA);
+    await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 3, miejsca_poczatkowe: 3, kolejnosc: 1 }, tokA);
+    const cenaDnia = Number((await rest('rpc/wydarzenie_cena_dnia', 'post', { p_wydarzenie_id: wid }, tokK))?.cena);
+    const slownie = await rest('rpc/kwota_slownie', 'post', { p_kwota: cenaDnia }, tokK);
+
+    // 1. klubowicz: „Zapłać zadatek” – miejsce zarezerwowane, otwiera się umowa (bank NIE startuje), treść wypełniona
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    const inity = [];
+    const pushe = [];
+    page.on('response', async r => { if (r.url().endsWith('/api/autopay/init')) inity.push({ status: r.status(), body: await r.json().catch(() => null) }); });
+    page.on('request', r => { if (r.url().includes('/api/push/send') && r.method() === 'POST') pushe.push(r.postData() || ''); });
+    await page.route(/autopay\.(example|eu)/, route => route.fulfill({ status: 200, body: 'STOP – bramka platnosci (test)' }));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    const sekcja = page.locator('[data-zapis-online]');
+    await sekcja.waitFor({ timeout: 15000 });
+    await sekcja.getByRole('button', { name: /Zapłać zadatek 400 PLN/ }).click({ timeout: 10000 });
+    const okno = page.locator('[data-testid="umowa-obozu"]');
+    await okno.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => (document.querySelector('[data-testid="umowa-obozu-tresc"]')?.textContent || '').includes('UMOWA O UCZESTNICTWO'), null, { timeout: 15000 });
+    const tresc1 = await okno.locator('[data-testid="umowa-obozu-tresc"]').innerText();
+    const zablokowany = await okno.locator('[data-testid="umowa-obozu-podpisz"]').isDisabled();
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_umowa_obozu_okno.png') }).catch(() => {});
+    const r1 = await wiersz();
+    const [u1] = await umowy();
+    const zl = n => n.toFixed(2).replace('.', ',');
+    record('klubowicz', 'czynność', `wydarzenia: umowa obozu – „Zapłać zadatek” rezerwuje miejsce i otwiera umowę (bez banku); w treści cena ${cenaDnia} zł słownie, zadatek 400 zł słownie, reszta, strony umowy`,
+      inity.length === 0 && r1?.status_platnosci === 'nieoplacone' && !!r1?.rezerwacja_do && u1?.status === 'do_podpisu' && u1?.uczestnik_id === r1?.id
+        && Number(u1?.cena) === cenaDnia && Number(u1?.zadatek) === 400 && zablokowany
+        && tresc1.includes(`wynosi ${zl(cenaDnia)} zł brutto (słownie: ${slownie})`) && tresc1.includes('400,00 zł (słownie: czterysta złotych 00/100)')
+        && tresc1.includes(`w kwocie ${zl(cenaDnia - 400)} zł`) && tresc1.includes('SWEET HOUSE') && tresc1.includes('PESEL: ……………')
+        && tresc1.includes('Uczestnik, który wpłacił całą cenę') && !/wpłącił|zlogszenia|Zam§/.test(tresc1),
+      { note: `init ${inity.length} | wiersz ${JSON.stringify(r1)} | umowa ${JSON.stringify(u1 && { s: u1.status, c: u1.cena, z: u1.zadatek })} | słownie „${slownie}” | blokada ${zablokowany}` });
+
+    // 2. zabezpieczenia: bez podpisu nie ma płatności online ani gotówki; umowę widzi tylko klubowicz i admin; wzory tylko admin
+    const platnosc = await rest('rpc/wydarzenie_platnosc_przygotuj', 'post', { p_uczestnik_id: r1?.id, p_rodzaj: 'zadatek', p_kwota: 400 }, tokK);
+    const gotowka = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: r1?.id, p_kwota: 400 }, tokA);
+    const widziT = await rest(`wydarzenia_umowy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokT);
+    const widziK = await rest(`wydarzenia_umowy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK);
+    const wprost = await rest('wydarzenia_umowy', 'post', { wydarzenie_id: wid, klient_id: kid, wzor_id: wzor.id, cena: 1, status: 'podpisana' }, tokK);
+    const podpisT = await rest('rpc/wydarzenie_umowa_podpisz', 'post', { p_umowa_id: u1?.id, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, tokT);
+    const bezDanych = await rest('rpc/wydarzenie_umowa_podpisz', 'post', { p_umowa_id: u1?.id, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: umowa obozu – bez podpisu baza nie przygotuje płatności online i nie przyjmie gotówki; umowę widzi tylko klubowicz i administrator, podpisuje tylko on, bez danych do umowy – odmowa',
+      platnosc?.ok === false && /podpisz umowę/.test(platnosc?.powod || '') && gotowka?.ok === false && /nie podpisała/.test(gotowka?.powod || '')
+        && Array.isArray(widziT) && widziT.length === 0 && Array.isArray(widziK) && widziK.length === 1 && !(Array.isArray(wprost) && wprost.length)
+        && /sam klubowicz/.test(blad(podpisT)) && /dane do umowy/.test(blad(bezDanych)) && Array.isArray(wzoryK) && wzoryK.length === 0,
+      { note: `płatność ${JSON.stringify(platnosc).slice(0, 80)} | gotówka ${(gotowka?.powod || '').slice(0, 40)} | trener ${Array.isArray(widziT) ? widziT.length : '?'} | wprost ${Array.isArray(wprost) && wprost.length ? 'PRZYJĘTE' : 'odmowa'} | podpis trenera ${blad(podpisT).slice(0, 30)} | bez danych ${blad(bezDanych).slice(0, 30)} | wzory klubowicz ${JSON.stringify(wzoryK).slice(0, 40)}` });
+
+    // 3. klubowicz w oknie: dane → treść z danymi → 3 zgody → podpis → PDF → „Przejdź do zapłaty” → bank 400 zł
+    await okno.locator('[data-testid="dane-umowy-pesel"]').fill(P1);
+    await okno.locator('[data-testid="dane-umowy-dowod"]').fill(D1);
+    await okno.locator('[data-testid="dane-umowy-adres"]').fill('ul. Obozowa 3');
+    await okno.locator('[data-testid="dane-umowy-kod"]').fill('72-600');
+    await okno.locator('[data-testid="dane-umowy-miejscowosc"]').fill('Świnoujście');
+    await okno.locator('[data-testid="dane-umowy-zapisz"]').click();
+    await okno.locator('[data-testid="dane-umowy-dowod-wartosc"]').waitFor({ timeout: 10000 });
+    await page.waitForFunction(p => (document.querySelector('[data-testid="umowa-obozu-tresc"]')?.textContent || '').includes('PESEL: ' + p), P1, { timeout: 10000 });
+    await okno.locator('[data-testid="umowa-obozu-zgoda-umowa"]').check();
+    await okno.locator('[data-testid="umowa-obozu-zgoda-zadatek"]').check();
+    const dwieZgody = await okno.locator('[data-testid="umowa-obozu-podpisz"]').isDisabled();
+    await okno.locator('[data-testid="umowa-obozu-zgoda-dane"]').check();
+    await okno.locator('[data-testid="umowa-obozu-podpisz"]').click();
+    await okno.locator('[data-testid="umowa-obozu-gotowe"]').waitFor({ timeout: 15000 });
+    const info = await okno.locator('[data-testid="umowa-obozu-dalej-info"]').innerText().catch(() => '');
+    const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), okno.locator('[data-testid="umowa-obozu-pdf"]').click()]);
+    const plik = path.join(shotsDir, 'umowa_obozu_robot.pdf');
+    await dl.saveAs(plik);
+    const pdfOk = fs.readFileSync(plik).subarray(0, 5).toString() === '%PDF-' && fs.statSync(plik).size > 5000;
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_umowa_obozu_podpisana.png') }).catch(() => {});
+    const [u3] = await umowy();
+    await okno.locator('[data-testid="umowa-obozu-dalej"]').click();
+    for (let i = 0; i < 30 && !inity.length; i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(1500);
+    const ap = (await rest(`autopay_transakcje?select=order_id,amount,status&user_id=eq.${kid}&type=eq.wydarzenie_zapis&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    const pushUmowa = pushe.map(b => { try { return JSON.parse(b); } catch { return null; } })
+      .find(b => b && b.sendToAdmins === true && b.payload && b.payload.title === '✍️ Podpisana umowa obozu');
+    record('klubowicz', 'czynność', 'wydarzenia: umowa obozu – dane (z kodem i miejscowością), 3 zgody, „Zawieram umowę z obowiązkiem zapłaty”, PDF, potem „Przejdź do zapłaty” – płatność Autopay 400 zł; push do administratora',
+      dwieZgody && u3?.status === 'podpisana' && u3?.podpis_email === ACCOUNTS.klubowicz.email && (u3?.tresc || '').includes(`PESEL: ${P1}`)
+        && (u3?.tresc || '').includes(D1) && (u3?.tresc || '').includes('ul. Obozowa 3, 72-600 Świnoujście') && /^[0-9a-f]{64}$/.test(u3?.tresc_sha256 || '')
+        && u3?.zgoda_umowa && u3?.zgoda_zadatek && u3?.oswiadczenie_dane_prawdziwe && pdfOk && /zapłać zadatek online – 400 PLN/.test(info)
+        && inity[0]?.status === 200 && Number(ap[0]?.amount) === 400 && ap[0]?.status === 'pending' && !!pushUmowa,
+      { note: `umowa ${u3?.status} | info „${info.slice(0, 80)}” | PDF ${pdfOk} | init ${JSON.stringify(inity[0] && { s: inity[0].status, e: inity[0].body?.error })} | płatność ${JSON.stringify(ap[0] && { a: ap[0].amount, s: ap[0].status })} | push ${!!pushUmowa}` });
+    await page.close().catch(() => {});
+
+    // 4. rezerwacja wygasa bez wpłaty – umowa wygasła (§ 2 ust. 2), miejsce wraca
+    await rest(`wydarzenia_uczestnicy?id=eq.${r1?.id}`, 'patch', { rezerwacja_do: new Date(Date.now() - 60000).toISOString() }, tokA);
+    await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const [u4] = await umowy();
+    record('klubowicz', 'czynność', 'wydarzenia: umowa obozu – rezerwacja minęła bez wpłaty, zapis znika, a podpisana umowa ma status „wygasła”',
+      !(await wiersz()) && u4?.status === 'wygasla', { note: `umowa ${u4?.status}` });
+
+    // 5. gotówka: zapis „Zadatek gotówką”, podpis; zmiana ceny przed wpłatą = nowa umowa do podpisu; po podpisie administrator przyjmuje 400 zł
+    const zg = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [], p_sposob: 'gotowka' }, tokK);
+    const pr1 = await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const pod1 = await rest('rpc/wydarzenie_umowa_podpisz', 'post', { p_umowa_id: pr1?.umowa?.id, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, tokK);
+    await rest(`wydarzenia_uczestnicy?id=eq.${zg?.uczestnik_id}`, 'patch', { cena: cenaDnia + 50 }, tokA);
+    const goPoZmianie = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: zg?.uczestnik_id, p_kwota: 400 }, tokA);
+    const pr2 = await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const pod2 = await rest('rpc/wydarzenie_umowa_podpisz', 'post', { p_umowa_id: pr2?.umowa?.id, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, tokK);
+    const go = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: zg?.uczestnik_id, p_kwota: 400 }, tokA);
+    const r5 = await wiersz();
+    const lista5 = await umowy();
+    const reszta = await rest('rpc/wydarzenie_platnosc_przygotuj', 'post', { p_uczestnik_id: zg?.uczestnik_id, p_rodzaj: 'calosc', p_kwota: cenaDnia + 50 - 400 }, tokK);
+    record('admin', 'czynność', 'wydarzenia: umowa obozu – gotówka po podpisie: zmiana ceny przed wpłatą wymaga nowej umowy (stara „zastąpiona”), po podpisie administrator przyjmuje zadatek 400 zł, dopłata reszty bez nowej umowy',
+      zg?.ok === true && pr1?.ok && pr1?.podpisana === false && pod1?.status === 'podpisana' && goPoZmianie?.ok === false && /nie podpisała/.test(goPoZmianie?.powod || '')
+        && pr2?.podpisana === false && Number(pr2?.umowa?.cena) === cenaDnia + 50 && pod2?.status === 'podpisana' && go?.ok === true
+        && r5?.status_platnosci === 'zadatek' && Number(r5?.wplacono) === 400
+        && lista5.filter(u => u.uczestnik_id === zg?.uczestnik_id).map(u => u.status).join(',') === 'zastapiona,podpisana' && reszta?.ok === true,
+      { note: `zapis ${JSON.stringify(zg).slice(0, 60)} | po zmianie ${(goPoZmianie?.powod || 'PRZYJĘTE').slice(0, 30)} | statusy ${lista5.map(u => u.status).join(',')} | gotówka ${JSON.stringify(go).slice(0, 60)} | reszta ${JSON.stringify(reszta).slice(0, 60)}` });
+
+    // 6. administrator: przy osobie „umowa podpisana (PDF)”; w formularzu wydarzenia wybór umowy
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl2 => dl2.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    const znak = pA.locator('[data-umowa-obozu-admin="podpisana"]').first();
+    await znak.waitFor({ timeout: 15000 });
+    const [dlA] = await Promise.all([pA.waitForEvent('download', { timeout: 60000 }), znak.click()]);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_umowa_obozu_lista.png') }).catch(() => {});
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    const wybor = pA.locator('[data-umowa-wzor]');
+    await wybor.waitFor({ timeout: 10000 });
+    const wybrany = await wybor.inputValue();
+    record('admin', 'czynność', 'wydarzenia: umowa obozu – administrator widzi przy osobie „umowa podpisana (PDF)” i pobiera PDF; w edycji wydarzenia wybrany wzór umowy',
+      /\.pdf$/.test(dlA.suggestedFilename()) && wybrany === String(wzor.id), { note: `PDF ${dlA.suggestedFilename()} | wybór ${wybrany}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_umowa_obozu_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: umowa obozu – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`autopay_transakcje?type=eq.wydarzenie_zapis&user_id=eq.${kid}&status=eq.pending`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: stareUrodziny }, tokA);
+  }
+}
+
 // Wydarzenia krok 5a (10.12.2026): zapis online klubowicza – rezerwacja miejsca na 30 minut, płatność Autopay
 // (zadatek albo całość), anulowanie, wygasanie rezerwacji, formularz administratora nie kasuje zapisów online.
 // Rozliczenie płatności (klucz serwera) sprawdzane w bazie TEST zapytaniami SQL – robot nie ma klucza serwera.
@@ -7712,7 +7883,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7748,6 +7919,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_UMOWA) await flowWydarzeniaUmowaObozu(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KILKA_OSOB) await flowWydarzeniaKilkaOsob(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS) await flowWydarzeniaKoszulkaBonus(b, shotsDir);
     if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);
