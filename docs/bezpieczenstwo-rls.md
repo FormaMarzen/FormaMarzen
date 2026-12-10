@@ -802,3 +802,11 @@ kwoty; pomijane osoby z całością i rezerwacje w toku. Uprawnienia bez zmian: 
 (odmowa dla gościa, klubowicza, trenera i administratora z aplikacji – robot `ONLY_WYDARZENIA_PRZYPOMNIENIA`).
 Sprawdzone na TEST (podgląd i wysyłka, drugie uruchomienie nic nie wysyła).
 Cofnięcie: `supabase/rollback/20261231190000_wydarzenia_przypomnienia_kwota.sql`.
+
+**10.12.2026 – Wydarzenia krok A: usunięcie starej listy uczestników (migracja
+`20261231200000_wydarzenia_usun_stara_liste.sql`).** Kolumna `wydarzenia.uczestnicy` (JSON) usunięta – od kroku 3
+uczestnicy są tylko w tabeli `wydarzenia_uczestnicy`, a aplikacja i funkcje w bazie nie używały już tej kolumny.
+Zabezpieczenie w migracji: przerywa się (bez zmian), jeśli ktoś ze starej listy nie ma wiersza w nowej tabeli (to samo
+imię i nazwisko w tym samym wydarzeniu). Produkcja przed zmianą: dane tylko w jednym wydarzeniu (Świeradów, 20 osób) –
+wszystkie 20 w nowej tabeli z tym samym statusem płatności. Uprawnienia bez zmian.
+Cofnięcie: `supabase/rollback/20261231200000_wydarzenia_usun_stara_liste.sql` (odtwarza kolumnę i wypełnia ją z nowej tabeli).

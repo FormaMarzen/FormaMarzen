@@ -58,7 +58,7 @@ interface UczestnikWiersz {
   koszulka_cena?: number | string | null;
 }
 
-// Kolumny wydarzenia bez starej listy uczestników (pole „uczestnicy” zostaje w bazie tylko jako kopia zapasowa)
+// Kolumny wydarzenia (uczestnicy są w tabeli wydarzenia_uczestnicy; stara kolumna „uczestnicy” usunięta 10.12.2026)
 const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od, data_do, zadatek, status, zadatek_do, reszta_do, " +
   "plan_grafika_url, whatsapp_url, strefa_opis, zbiorka, google_maps_url, ekwipunek, pokaz_whatsapp, pokaz_zbiorka, " +
   "pokaz_ekwipunek, pokaz_opis_strefy, pokaz_plan_grafika, plan_grafiki, pokaz_koszulki, koszulki_cena, koszulki_termin, " +
