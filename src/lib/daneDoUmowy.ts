@@ -1,4 +1,4 @@
-// Dane do umowy (PESEL, numer dowodu osobistego, adres) – te same sprawdzenia co w bazie
+// Dane do umowy (PESEL, numer dowodu osobistego, adres: ulica, kod pocztowy, miejscowość) – te same sprawdzenia co w bazie
 // (supabase/migrations/20261217090000_dane_do_umowy.sql). Tu tylko po to, żeby od razu podpowiedzieć literówkę;
 // ostatecznie sprawdza i zapisuje baza (funkcja dane_do_umowy_zapisz).
 
@@ -6,7 +6,9 @@ export type DaneDoUmowy = {
   klient_id: number;
   pesel: string;
   nr_dowodu: string;
-  adres: string;
+  adres: string; // ulica i numer
+  kod_pocztowy?: string | null;
+  miejscowosc?: string | null;
   sprawdzone_at: string | null;
   sprawdzone_przez: string | null;
   zmieniono_at: string | null;
@@ -16,6 +18,20 @@ export type DaneDoUmowy = {
 export const oczyscPesel = (v: string) => String(v || '').replace(/\s/g, '');
 export const oczyscDowod = (v: string) => String(v || '').replace(/[\s-]/g, '').toUpperCase();
 export const oczyscAdres = (v: string) => String(v || '').trim().replace(/\s+/g, ' ');
+/** Kod pocztowy: „72600” i „72 - 600” → „72-600”. */
+export const oczyscKod = (v: string) => {
+  const s = String(v || '').replace(/\s/g, '');
+  return /^\d{5}$/.test(s) ? `${s.slice(0, 2)}-${s.slice(2)}` : s;
+};
+export const kodPoprawny = (v: string) => /^\d{2}-\d{3}$/.test(oczyscKod(v));
+
+/** Czy dane mają pełny adres (kod pocztowy i miejscowość – od 10.12.2026 obowiązkowe). */
+export const daneKompletne = (d: DaneDoUmowy | null | undefined) =>
+  !!d && !!String(d.kod_pocztowy || '').trim() && !!String(d.miejscowosc || '').trim();
+
+/** Pełny adres do wyświetlenia: „ul. Przykładowa 1, 72-600 Świnoujście”. */
+export const adresPelny = (d: DaneDoUmowy | null | undefined) =>
+  !d ? '' : [d.adres, [d.kod_pocztowy, d.miejscowosc].filter(Boolean).join(' ')].filter(x => String(x || '').trim()).join(', ');
 
 /** Data urodzenia zapisana w PESEL-u (RRRR-MM-DD) albo null, gdy numer jej nie zawiera. */
 export function peselDataUrodzenia(pesel: string): string | null {
@@ -60,7 +76,8 @@ export function dowodPoprawny(numer: string): boolean {
 const naPolska = (iso: string) => `${iso.slice(8, 10)}.${iso.slice(5, 7)}.${iso.slice(0, 4)}`;
 
 /** Pierwszy problem z danymi (po polsku) albo null, gdy wszystko wygląda dobrze. */
-export function bladDanychDoUmowy(pesel: string, dowod: string, adres: string, urodziny?: string | null): string | null {
+export function bladDanychDoUmowy(pesel: string, dowod: string, adres: string, urodziny?: string | null,
+  kod?: string, miejscowosc?: string): string | null {
   if (!peselPoprawny(pesel)) return 'Nieprawidłowy numer PESEL – sprawdź, czy nie ma literówki.';
   const zPesel = peselDataUrodzenia(pesel) as string;
   const ur = String(urodziny || '').trim().slice(0, 10);
@@ -69,7 +86,10 @@ export function bladDanychDoUmowy(pesel: string, dowod: string, adres: string, u
   }
   if (!dowodPoprawny(dowod)) return 'Nieprawidłowy numer dowodu osobistego (3 litery i 6 cyfr, np. ABC123456) – sprawdź, czy nie ma literówki.';
   const a = oczyscAdres(adres);
-  if (a.length < 5 || a.length > 200) return 'Podaj pełny adres zamieszkania (ulica i numer, kod pocztowy, miejscowość).';
+  if (a.length < 3 || a.length > 200) return 'Podaj ulicę i numer domu (albo samą miejscowość i numer, jeśli nie ma ulicy).';
+  if (!kodPoprawny(kod || '')) return 'Podaj kod pocztowy w formacie 00-000 (np. 72-600).';
+  const m = oczyscAdres(miejscowosc || '');
+  if (m.length < 2 || m.length > 80) return 'Podaj miejscowość zamieszkania.';
   return null;
 }
 

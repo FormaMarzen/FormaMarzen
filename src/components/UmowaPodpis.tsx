@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import DaneDoUmowy from './DaneDoUmowy';
-import type { DaneDoUmowy as Dane } from '@/lib/daneDoUmowy';
+import { daneKompletne, type DaneDoUmowy as Dane } from '@/lib/daneDoUmowy';
 import {
   NAZWA_RODZAJU,
   NAZWA_TYPU,
@@ -72,7 +72,7 @@ export default function UmowaPodpis({ supabase, umowa, urodziny, onZamknij, onPo
   }, [wczytajTresc]);
 
   const podpisana = u.status === 'podpisana';
-  const mozna = czekaNaPodpis(u) && !!dane && zgoda1 && zgoda2 && zgoda3 && !praca;
+  const mozna = czekaNaPodpis(u) && daneKompletne(dane) && zgoda1 && zgoda2 && zgoda3 && !praca;
 
   const podpisz = async () => {
     setBlad('');
@@ -183,8 +183,8 @@ export default function UmowaPodpis({ supabase, umowa, urodziny, onZamknij, onPo
               <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4">
                 <div className="text-[11px] font-black uppercase tracking-wider text-slate-500 mb-2">Krok 1 – Twoje dane</div>
                 <DaneDoUmowy supabase={supabase} klientId={u.klient_id} urodziny={urodziny} tryb="klubowicz" onZmiana={poZmianieDanych} />
-                {daneWczytane && !dane && (
-                  <p className="text-[11px] font-bold text-amber-800 mt-2">Wpisz i zapisz dane do umowy – bez nich nie można jej zawrzeć.</p>
+                {daneWczytane && !daneKompletne(dane) && (
+                  <p className="text-[11px] font-bold text-amber-800 mt-2">Wpisz i zapisz dane do umowy (z kodem pocztowym i miejscowością) – bez nich nie można jej zawrzeć.</p>
                 )}
               </div>
 

@@ -1,6 +1,7 @@
 "use client";
 
-// „Dane do umowy”: PESEL, numer dowodu osobistego, adres zamieszkania.
+// „Dane do umowy”: PESEL, numer dowodu osobistego, adres zamieszkania (ulica i numer, kod pocztowy, miejscowość).
+// Kod pocztowy i miejscowość są obowiązkowe od 10.12.2026 – gdy ich brakuje, klubowicz widzi od razu formularz do uzupełnienia.
 // Klubowicz wpisuje swoje (w „Mój profil”), administrator widzi je w profilu klienta,
 // może je poprawić i potwierdza w klubie: „Dane sprawdzone z dowodem”.
 // Widzi je tylko sam klubowicz i administrator. Zapis i sprawdzenie – w bazie (dane_do_umowy_zapisz).
@@ -8,10 +9,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import {
+  adresPelny,
   bladDanychDoUmowy,
   dataICzas,
+  daneKompletne,
   oczyscAdres,
   oczyscDowod,
+  oczyscKod,
   oczyscPesel,
   peselDataUrodzenia,
   peselZgodnyZUrodzinami,
@@ -40,6 +44,8 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
   const [pesel, setPesel] = useState('');
   const [dowod, setDowod] = useState('');
   const [adres, setAdres] = useState('');
+  const [kod, setKod] = useState('');
+  const [miejscowosc, setMiejscowosc] = useState('');
   const [blad, setBlad] = useState('');
   const [info, setInfo] = useState('');
   const [praca, setPraca] = useState(false);
@@ -50,7 +56,16 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
     (async () => {
       const { data } = await supabase.from('dane_do_umowy').select('*').eq('klient_id', id).maybeSingle();
       if (!aktywne) return;
-      setDane((data as Dane) || null);
+      const d = (data as Dane) || null;
+      setDane(d);
+      if (d && !daneKompletne(d)) {
+        // brak kodu pocztowego lub miejscowości (dane sprzed 10.12.2026) – formularz z tym, co już jest
+        setPesel(d.pesel || '');
+        setDowod(d.nr_dowodu || '');
+        setAdres(d.adres || '');
+        setKod(d.kod_pocztowy || '');
+        setMiejscowosc(d.miejscowosc || '');
+      }
       setWczytane(true);
     })();
     return () => { aktywne = false; };
@@ -60,6 +75,8 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
     setPesel(dane?.pesel || '');
     setDowod(dane?.nr_dowodu || '');
     setAdres(dane?.adres || '');
+    setKod(dane?.kod_pocztowy || '');
+    setMiejscowosc(dane?.miejscowosc || '');
     setBlad('');
     setInfo('');
     setEdycja(true);
@@ -67,7 +84,7 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
 
   const zapisz = async () => {
     setInfo('');
-    const problem = bladDanychDoUmowy(pesel, dowod, adres, urodziny);
+    const problem = bladDanychDoUmowy(pesel, dowod, adres, urodziny, kod, miejscowosc);
     if (problem) { setBlad(problem); return; }
     setBlad('');
     setPraca(true);
@@ -76,6 +93,8 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
       p_pesel: oczyscPesel(pesel),
       p_nr_dowodu: oczyscDowod(dowod),
       p_adres: oczyscAdres(adres),
+      p_kod_pocztowy: oczyscKod(kod),
+      p_miejscowosc: oczyscAdres(miejscowosc),
     });
     setPraca(false);
     if (error) { setBlad(error.message || 'Nie udało się zapisać danych.'); return; }
@@ -106,6 +125,7 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
 
   if (!id) return null;
 
+  const kompletne = daneKompletne(dane);
   const zgodnosc = dane ? peselZgodnyZUrodzinami(dane.pesel, urodziny) : null;
   const zPesel = dane ? peselDataUrodzenia(dane.pesel) : null;
 
@@ -136,12 +156,24 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
           onChange={e => setDowod(e.target.value.toUpperCase())} className={pole} placeholder="np. ABC123456" autoComplete="off" />
       </div>
       <div className="space-y-1">
-        <label className="font-bold text-slate-700 block">Adres zamieszkania</label>
+        <label className="font-bold text-slate-700 block">Adres zamieszkania – ulica i numer</label>
         <input data-testid="dane-umowy-adres" maxLength={200} value={adres}
-          onChange={e => setAdres(e.target.value)} className={pole} placeholder="ulica i numer, kod pocztowy, miejscowość" autoComplete="street-address" />
+          onChange={e => setAdres(e.target.value)} className={pole} placeholder="np. ul. Grunwaldzka 88/4" autoComplete="address-line1" />
+      </div>
+      <div className="grid grid-cols-[7.5rem_1fr] gap-2">
+        <div className="space-y-1">
+          <label className="font-bold text-slate-700 block">Kod pocztowy</label>
+          <input data-testid="dane-umowy-kod" inputMode="numeric" maxLength={7} value={kod}
+            onChange={e => setKod(e.target.value)} className={pole} placeholder="00-000" autoComplete="postal-code" />
+        </div>
+        <div className="space-y-1">
+          <label className="font-bold text-slate-700 block">Miejscowość</label>
+          <input data-testid="dane-umowy-miejscowosc" maxLength={80} value={miejscowosc}
+            onChange={e => setMiejscowosc(e.target.value)} className={pole} placeholder="np. Świnoujście" autoComplete="address-level2" />
+        </div>
       </div>
       <div className="flex items-center justify-end gap-2">
-        {dane && (
+        {dane && kompletne && (
           <button type="button" onClick={() => { setEdycja(false); setBlad(''); }}
             className="bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-4 py-2 rounded-xl cursor-pointer">Anuluj</button>
         )}
@@ -170,18 +202,30 @@ export default function DaneDoUmowy({ supabase, klientId, urodziny, tryb, onZmia
 
       {!wczytane ? (
         <div className="text-slate-400 italic">Wczytywanie…</div>
-      ) : edycja || !dane ? (
+      ) : edycja || !dane || (tryb === 'klubowicz' && !kompletne) ? (
         tryb === 'admin' && !edycja ? (
           <button type="button" data-testid="dane-umowy-edytuj" onClick={otworzEdycje}
             className="bg-white hover:bg-sky-50 text-sky-900 border border-sky-300 font-bold px-3 py-1.5 rounded-xl cursor-pointer">
             + Wpisz dane do umowy
           </button>
-        ) : formularz
+        ) : (
+          <>
+            {dane && !kompletne && (
+              <p data-testid="dane-umowy-uzupelnij" className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                ⚠️ Uzupełnij kod pocztowy i miejscowość – bez pełnego adresu nie można zawrzeć umowy.
+              </p>
+            )}
+            {formularz}
+          </>
+        )
       ) : (
         <div className="bg-white border border-slate-200 rounded-2xl p-3 space-y-1.5">
           <div className="flex justify-between gap-2"><span className="text-slate-500">PESEL</span><span data-testid="dane-umowy-pesel-wartosc" className="font-mono font-bold text-slate-900">{dane.pesel}</span></div>
           <div className="flex justify-between gap-2"><span className="text-slate-500">Dowód osobisty</span><span data-testid="dane-umowy-dowod-wartosc" className="font-mono font-bold text-slate-900">{dane.nr_dowodu}</span></div>
-          <div className="flex justify-between gap-2"><span className="text-slate-500">Adres</span><span className="font-bold text-slate-900 text-right">{dane.adres}</span></div>
+          <div className="flex justify-between gap-2"><span className="text-slate-500">Adres</span><span data-testid="dane-umowy-adres-wartosc" className="font-bold text-slate-900 text-right">{adresPelny(dane)}</span></div>
+          {!kompletne && (
+            <div data-testid="dane-umowy-brak-miejscowosci" className="text-[11px] font-bold text-amber-800">⚠️ Brak kodu pocztowego lub miejscowości – klubowicz uzupełni je przy następnej umowie (albo wpisz je przyciskiem „Zmień”).</div>
+          )}
           {tryb === 'admin' && (
             <div data-testid="dane-umowy-zgodnosc" className={`text-[11px] font-bold ${zgodnosc === false ? 'text-rose-700' : 'text-slate-500'}`}>
               {zgodnosc === true && '✓ PESEL zgodny z datą urodzenia w profilu'}
