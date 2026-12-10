@@ -4220,7 +4220,7 @@ async function flowWydarzenieKlubu(browser, shotsDir) {
 
     // blokada zapisów w dniu wydarzenia (klubowicz i administrator), dzień obok – bez zmian
     const blK = await rest('zapisy_zajec', 'post', { class_key: K[0], klient_id: kid, status: 'zapisany' }, tokK);
-    const blA = await rest('zapisy_zajec', 'post', { class_key: K[2], klient_id: anna.id, status: 'zapisany' }, tokA);
+    const blA = await rest('zapisy_zajec', 'post', { class_key: K[K.length - 1], klient_id: anna.id, status: 'zapisany' }, tokA);
     const ok2 = await rest('zapisy_zajec', 'post', { class_key: K2[0], klient_id: kid, status: 'zapisany' }, tokK);
     record('klubowicz', 'zabezpieczenie', 'wydarzenie klubu: nikt nie zapisze się na zajęcia w dniu wydarzenia (dzień obok działa)',
       /wydarzenie klubu/.test(blK?.message || '') && /wydarzenie klubu/.test(blA?.message || '') && Array.isArray(ok2) && ok2.length === 1,
