@@ -687,3 +687,29 @@ zalogowani; funkcje działają z uprawnieniami wywołującego – odczyt pul jak
 dzień po dniu na pulach jak w Wałczu (1000/1150/1250), wyprzedanie puli, wyzwalacz, gość – odmowa. Robot:
 `ONLY_WYDARZENIA_CENA_DNIA` (4 sprawdzenia, także ekran klubowicza i zapis formularza przez administratora).
 Cofnięcie: `supabase/rollback/20261231110000_wydarzenia_cena_dnia.sql`.
+
+**10.12.2026 – zapis online na wydarzenie: zadatek albo całość przez Autopay (migracja `20261231120000_wydarzenia_zapis_online`):**
+przed zmianą klubowicz nie mógł sam zapisać się na wydarzenie (listę prowadził tylko administrator). Teraz w oknie
+wydarzenia jest „Zapis na wydarzenie”: klubowicz zapisuje SIEBIE (`wydarzenie_zapisz_sie`, tylko zalogowani) – baza
+liczy cenę dnia (`wydarzenie_cena_dnia`) minus rabat obozowy z profilu (procent albo kwota, do pełnej złotówki; ważny,
+gdy zapis do dnia wygaśnięcia), zadatek bez rabatu; miejsce zdejmuje z bieżącej puli i trzyma 30 minut
+(`wydarzenia_uczestnicy.rezerwacja_do`, `pula_id`). Płatność tylko Autopay (nie z portfela): `/api/autopay/init` dla
+typu `wydarzenie_zapis` sprawdza w bazie (`wydarzenie_platnosc_przygotuj`, z tokenem klubowicza) własny zapis i kwotę
+(zadatek albo pozostała kwota do całości) i zapisuje w płatności dane zapisu z bazy (nie z przeglądarki). Potwierdzenie
+z banku rozlicza `wydarzenie_zapis_rozlicz` (tylko klucz serwera, raz na zamówienie): kwota wpłacona
+(`wydarzenia_uczestnicy.wplacono`), status zadatek/całość, koniec rezerwacji, zużycie rabatu jednorazowego przy pierwszej
+wpłacie (stały zostaje), wpis w transakcjach (`wydarzenie_autopay`), wiadomość na czacie z kwotą do dopłaty i terminem;
+gdy rezerwacja zdążyła wygasnąć – zapis wraca (miejsce z puli, a gdy go brak – powiadomienie dla administratora).
+Rezerwacje bez wpłaty wygasają (`wydarzenia_rezerwacje_wygas`: co 5 minut na produkcji oraz przy każdym zapisie) –
+miejsce wraca do puli; klubowicz może też anulować (`wydarzenie_rezerwacja_anuluj`). Po wpłacie zadatku – przycisk
+„Dopłać resztę”. Lista do wyświetlenia (`wydarzenia_lista_uczestnikow`) nie pokazuje cudzych rezerwacji w toku; przy
+własnym wpisie – cena, zadatek i kwota wpłacona. Formularz administratora: lista uczestników usuwa tylko osoby, które
+administrator widział i skreślił (`wydarzenie_uczestnicy_zapisz(…, p_znane)`; zapisy online z czasu edycji zostają, przy
+skreśleniu miejsce wraca do puli), a pule cenowe są zmieniane w miejscu (`wydarzenie_progi_zapisz`, tylko
+administrator; liczba miejsc: zmiana z formularza dodawana do stanu w bazie) zamiast kasowania i wstawiania od nowa.
+Zmiana statusu przez administratora ustawia kwotę wpłaconą z ceny i zadatku. Gotówka, zapis kilku osób i tańsza
+koszulka – w kolejnych krokach. Sprawdzone na TEST (SQL): cena z rabatem % i kwotowym, jednorazowy zużyty / stały
+zostaje, rezerwacja, anulowanie, wygaśnięcie, rozliczenie zadatku i reszty, druga próba rozliczenia, płatność po
+wygaśnięciu (także bez miejsca w puli), formularz administratora, odmowy dla klubowicza, trenera i gościa. Robot:
+`ONLY_WYDARZENIA_ZAPIS_ONLINE` (6 sprawdzeń, także ekran klubowicza i formularz administratora).
+Cofnięcie: `supabase/rollback/20261231120000_wydarzenia_zapis_online.sql`.

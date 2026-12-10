@@ -20,6 +20,10 @@ interface Uczestnik {
   cena_opis?: string | null;
   zadatek_data?: string | null;
   calosc_data?: string | null;
+  rezerwacja_do?: string | null; // zapis online czekający na płatność (30 minut)
+  wplacono?: number | null;
+  zadatek?: number | null;
+  zrodlo?: string | null;
 }
 
 // Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
@@ -36,6 +40,10 @@ interface UczestnikWiersz {
   cena_opis?: string | null;
   zadatek_data?: string | null;
   calosc_data?: string | null;
+  rezerwacja_do?: string | null;
+  wplacono?: number | string | null;
+  zadatek?: number | string | null;
+  zrodlo?: string | null;
 }
 
 // Kolumny wydarzenia bez starej listy uczestników (pole „uczestnicy” zostaje w bazie tylko jako kopia zapasowa)
@@ -56,8 +64,16 @@ const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   cena: r.cena === null || r.cena === undefined ? null : Number(r.cena),
   cena_opis: r.cena_opis ?? null,
   zadatek_data: r.zadatek_data ?? null,
-  calosc_data: r.calosc_data ?? null
+  calosc_data: r.calosc_data ?? null,
+  rezerwacja_do: r.rezerwacja_do ?? null,
+  wplacono: r.wplacono === null || r.wplacono === undefined ? null : Number(r.wplacono),
+  zadatek: r.zadatek === null || r.zadatek === undefined ? null : Number(r.zadatek),
+  zrodlo: r.zrodlo ?? null
 });
+
+// Zapis online czekający na płatność (miejsce trzymane 30 minut)
+export const czyRezerwacja = (u?: Uczestnik | null): boolean =>
+  !!u && !!u.rezerwacja_do && (u.status_platnosci || "nieoplacone") === "nieoplacone";
 
 export interface ZamowienieKoszulki {
   id?: string | number;
@@ -376,6 +392,9 @@ export default function WydarzeniaPage() {
     ustawCenyDnia(data, error);
   };
   const dzienCenRef = useRef(dzisWarszawa());
+  // formularz administratora: uczestnicy i liczby miejsc w pulach w chwili otwarcia (zapisy online w tym czasie zostają)
+  const znaniUczestnicyRef = useRef<number[]>([]);
+  const wczytanePuleRef = useRef<Record<number, number>>({});
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -486,7 +505,7 @@ export default function WydarzeniaPage() {
         // Lista uczestników: administrator – pełne dane z tabeli; pozostali – imię i nazwisko (albo inicjał) bez e-maili
         isAdminEmail(cleanEmail)
           ? supabase.from("wydarzenia_uczestnicy")
-              .select("id, wydarzenie_id, klient_id, imie, nazwisko, email, status_platnosci, cena, cena_opis, zadatek_data, calosc_data")
+              .select("*")
               .order("kolejnosc", { ascending: true }).order("id", { ascending: true })
           : supabase.rpc("wydarzenia_lista_uczestnikow"),
         // cena dziś i jutro (liczona w bazie według czasu polskiego)
@@ -598,7 +617,13 @@ export default function WydarzeniaPage() {
     if (!w || !w.uczestnicy) return false;
     if (isAdmin) return true;
     if (!currentUserEmail) return false;
-    return w.uczestnicy.some(u => u.to_ja || (u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase()));
+    return w.uczestnicy.some(u => !czyRezerwacja(u) && (u.to_ja || (u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase())));
+  };
+
+  // Własny wpis na liście (także rezerwacja w toku)
+  const mojWpis = (w: Wydarzenie | null): Uczestnik | null => {
+    if (!w || !w.uczestnicy || isAdmin) return null;
+    return w.uczestnicy.find(u => u.to_ja || (!!currentUserEmail && !!u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase())) || null;
   };
   
   const activeDiscountDetails = useMemo(() => {
@@ -743,6 +768,8 @@ export default function WydarzeniaPage() {
       koszulki_grafiki: [],
       koszulki_zamowienia: []
     });
+    znaniUczestnicyRef.current = [];
+    wczytanePuleRef.current = {};
     setKlientSearch("");
     setKoszulkaKlientSearch("");
     setIsAdminModalOpen(true);
@@ -751,6 +778,10 @@ export default function WydarzeniaPage() {
   const handleOpenEdit = (w: Wydarzenie, e: React.MouseEvent) => {
     e.stopPropagation();
     setEditingId(w.id);
+    znaniUczestnicyRef.current = (w.uczestnicy || []).map(u => Number(u.rowId)).filter(n => Number.isFinite(n) && n > 0);
+    wczytanePuleRef.current = Object.fromEntries(
+      (w.progi_cenowe || []).filter(p => p.id).map(p => [Number(p.id), Math.max(0, Number(p.liczba_miejsc) || 0)])
+    );
     setForm({
       tytul: w.tytul || "",
       data_od: w.data_od || dzisiajStr,
@@ -1142,6 +1173,98 @@ export default function WydarzeniaPage() {
     }
   };
 
+  // Zapis na wydarzenie online: płatność w Autopay (kwotę i zapis sprawdza baza przed bankiem)
+  const zaplacZaZapis = async (uczestnikId: number, klientId: number, rodzaj: "zadatek" | "calosc", kwota: number) => {
+    if (!selectedEvent) return;
+    const orderId = `WYD-${selectedEvent.id}-${klientId}-${Date.now()}`.substring(0, 32);
+    const response = await authFetch('/api/autopay/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        amount: kwota,
+        orderId,
+        userId: klientId,
+        description: `Wydarzenie: ${selectedEvent.tytul} (${rodzaj === "zadatek" ? "zadatek" : "calosc"})`,
+        email: currentUserEmail,
+        type: 'wydarzenie_zapis',
+        wydarzenie_id: selectedEvent.id,
+        metadata: { uczestnik_id: uczestnikId, rodzaj }
+      })
+    });
+    const data = await response.json();
+    if (!response.ok || !data.success) {
+      throw new Error(data.error || 'Nie udało się rozpocząć płatności Autopay.');
+    }
+    const payForm = document.createElement('form');
+    payForm.method = 'POST';
+    payForm.action = data.gatewayUrl;
+    payForm.setAttribute('accept-charset', 'UTF-8');
+    Object.keys(data.payload).forEach((key) => {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = key;
+      input.value = data.payload[key];
+      payForm.appendChild(input);
+    });
+    document.body.appendChild(payForm);
+    payForm.submit();
+  };
+
+  // „Zapisz się”: baza rezerwuje miejsce na 30 minut (cena dnia, rabat z profilu) i podaje kwotę do zapłaty
+  const handleZapiszSie = async (rodzaj: "zadatek" | "calosc") => {
+    if (!selectedEvent || isProcessingAutopay) return;
+    setIsProcessingAutopay(true);
+    try {
+      const { data, error } = await supabase.rpc("wydarzenie_zapisz_sie", {
+        p_wydarzenie_id: selectedEvent.id,
+        p_rodzaj: rodzaj
+      });
+      if (error) {
+        throw new Error(error.code === "PGRST202"
+          ? "Zapisy online będą dostępne za kilka minut – odśwież stronę później."
+          : error.message);
+      }
+      if (!data?.ok) throw new Error(data?.powod || "Nie udało się zarezerwować miejsca.");
+      await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), data.rodzaj === "zadatek" ? "zadatek" : "calosc", Number(data.kwota));
+    } catch (err) {
+      console.error("Błąd zapisu na wydarzenie:", err);
+      alert(err instanceof Error ? err.message : String(err));
+      setIsProcessingAutopay(false);
+      await fetchData();
+    }
+  };
+
+  // Dopłata reszty do całości (po wpłacie zadatku)
+  const handleDoplacReszte = async (u: Uczestnik) => {
+    if (!selectedEvent || isProcessingAutopay || !u.rowId || !currentUserId) return;
+    const reszta = Math.round(((u.cena ?? 0) - (u.wplacono ?? 0)) * 100) / 100;
+    if (reszta <= 0) return;
+    setIsProcessingAutopay(true);
+    try {
+      await zaplacZaZapis(u.rowId, Number(currentUserId), "calosc", reszta);
+    } catch (err) {
+      console.error("Błąd dopłaty za wydarzenie:", err);
+      alert(err instanceof Error ? err.message : String(err));
+      setIsProcessingAutopay(false);
+    }
+  };
+
+  const handleAnulujRezerwacje = async () => {
+    if (!selectedEvent || isProcessingAutopay) return;
+    if (!confirm("Anulować rezerwację miejsca? Miejsce wróci do puli.")) return;
+    setIsProcessingAutopay(true);
+    try {
+      const { data, error } = await supabase.rpc("wydarzenie_rezerwacja_anuluj", { p_wydarzenie_id: selectedEvent.id });
+      if (error) throw new Error(error.message);
+      if (!data?.ok) throw new Error(data?.powod || "Nie udało się anulować rezerwacji.");
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsProcessingAutopay(false);
+      await fetchData();
+    }
+  };
+
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
@@ -1207,31 +1330,66 @@ export default function WydarzeniaPage() {
       }
 
       if (targetEventId) {
-        // Lista uczestników – w osobnej tabeli (kolejność jak w formularzu, usunięci kasowani, nowi dodawani)
-        const { error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+        // Lista uczestników – w osobnej tabeli (kolejność jak w formularzu, usunięci kasowani, nowi dodawani).
+        // Usuwani są tylko ci, których administrator widział w formularzu – zapisy online z tego czasu zostają.
+        const listaUczestnikow = form.uczestnicy.map((u) => ({
+          rowId: u.rowId ?? null,
+          id: u.id ?? null,
+          imie: u.imie,
+          nazwisko: u.nazwisko || "",
+          email: u.email || null,
+          status_platnosci: u.status_platnosci || "nieoplacone"
+        }));
+        let { error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
           p_wydarzenie_id: targetEventId,
-          p_lista: form.uczestnicy.map((u) => ({
-            rowId: u.rowId ?? null,
-            id: u.id ?? null,
-            imie: u.imie,
-            nazwisko: u.nazwisko || "",
-            email: u.email || null,
-            status_platnosci: u.status_platnosci || "nieoplacone"
-          }))
+          p_lista: listaUczestnikow,
+          p_znane: editingId ? znaniUczestnicyRef.current : []
         });
+        if (uczestnicyError && uczestnicyError.code === "PGRST202") {
+          // baza jeszcze bez zmiany z 10.12.2026 (zapis online) – poprzednia wersja funkcji
+          ({ error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+            p_wydarzenie_id: targetEventId,
+            p_lista: listaUczestnikow
+          }));
+        }
         if (uczestnicyError) {
           console.error("Błąd zapisu listy uczestników:", uczestnicyError);
           alert(`Wydarzenie zapisane, ale lista uczestników nie: ${uczestnicyError.message}`);
         }
 
+        const validProgi = getSortedProgi(
+          form.progi_cenowe.filter((p) => p.cena.trim() !== "" && p.data_do)
+        );
+
+        // Pule cenowe – zmieniane w miejscu (zapisy online wiedzą, z której puli mają miejsce); liczba miejsc:
+        // zmiana zrobiona w formularzu dodawana do stanu w bazie (miejsca zajęte online w czasie edycji nie wracają)
+        const { error: puleError } = await supabase.rpc("wydarzenie_progi_zapisz", {
+          p_wydarzenie_id: targetEventId,
+          p_progi: validProgi.map((p) => {
+            const currentPlaces = Math.max(0, Number(p.liczba_miejsc) || 0);
+            const wczytana = p.id && editingId ? wczytanePuleRef.current[Number(p.id)] : undefined;
+            return {
+              id: p.id && editingId ? Number(p.id) : null,
+              cena: p.cena.trim(),
+              data_od: p.data_od || null,
+              data_do: p.data_do,
+              liczba_miejsc: currentPlaces,
+              liczba_wczytana: wczytana ?? null,
+              miejsca_poczatkowe: Math.max(currentPlaces, Number(p.miejsca_poczatkowe) || 0),
+              wyprzedana_dnia: currentPlaces <= 0 && p.wyprzedana_dnia ? p.wyprzedana_dnia : null
+            };
+          })
+        });
+
+        if (puleError && puleError.code !== "PGRST202") {
+          console.error("Błąd zapisu progów cenowych:", puleError);
+          alert(`Wydarzenie zapisane, ale pule cenowe nie: ${puleError.message}`);
+        } else if (puleError) {
+        // baza jeszcze bez zmiany z 10.12.2026 – poprzedni sposób (usunięcie i ponowne dodanie pul)
         await supabase
           .from("wydarzenia_progi_cenowe")
           .delete()
           .eq("wydarzenie_id", targetEventId);
-
-        const validProgi = getSortedProgi(
-          form.progi_cenowe.filter((p) => p.cena.trim() !== "" && p.data_do)
-        );
 
         if (validProgi.length > 0) {
           const progiRows = validProgi.map((p, idx) => {
@@ -1258,6 +1416,7 @@ export default function WydarzeniaPage() {
           if (progiError) {
             console.error("Błąd zapisu progów cenowych:", progiError);
           }
+        }
         }
       }
 
@@ -1350,6 +1509,11 @@ export default function WydarzeniaPage() {
     }
     if (u.zadatek_data) czesci.push(`zadatek ${dzien(u.zadatek_data)}`);
     if (u.calosc_data) czesci.push(`całość ${dzien(u.calosc_data)}`);
+    if (u.wplacono && u.cena != null && u.wplacono < u.cena) czesci.push(`wpłacono ${u.wplacono.toLocaleString("pl-PL")} zł`);
+    if (u.zrodlo === "online") czesci.push("zapis online");
+    if (czyRezerwacja(u) && u.rezerwacja_do) {
+      czesci.push(`rezerwacja do ${new Date(u.rezerwacja_do).toLocaleTimeString("pl-PL", { timeZone: "Europe/Warsaw", hour: "2-digit", minute: "2-digit" })}`);
+    }
     return czesci.join(" · ");
   };
 
@@ -1666,6 +1830,12 @@ export default function WydarzeniaPage() {
   const selectedIsClosed = selectedEvent ? isZapisyZamkniete(selectedEvent) : false;
   const koszulkiExpired = selectedEvent ? isKoszulkiZamkniete(selectedEvent) : false;
   const enrolledInSelected = isUserZapisany(selectedEvent);
+  const mojWpisSelected = mojWpis(selectedEvent);
+  const mojaRezerwacja = czyRezerwacja(mojWpisSelected) ? mojWpisSelected : null;
+  const minutyRezerwacji = mojaRezerwacja?.rezerwacja_do
+    ? Math.max(0, Math.ceil((new Date(mojaRezerwacja.rezerwacja_do).getTime() - nowTimestamp) / 60000))
+    : null;
+  const selectedPast = selectedEvent ? (selectedEvent.data_do || selectedEvent.data_od) < dzisiajStr : false;
   const mapsLink = selectedEvent ? getGoogleMapsLink(selectedEvent?.google_maps_url, selectedEvent?.zbiorka) : null;
   
   const sortedSelectedProgi = selectedEvent ? getSortedProgi(selectedEvent.progi_cenowe) : [];
@@ -1674,6 +1844,10 @@ export default function WydarzeniaPage() {
   const activeSelectedCountdown = stanSelected?.licznik ?? null;
   const effectiveSelectedCena = stanSelected?.cena ?? "";
   const priceDetails = selectedEvent ? calculateDiscountedPrice(effectiveSelectedCena) : null;
+  // kwoty do zapisu online (ostateczne liczy baza przy rezerwacji)
+  const cenaDoZapisu = priceDetails ? parsePrice(priceDetails.finalPriceStr) : 0;
+  const zadatekDoZapisu = selectedEvent ? parsePrice(selectedEvent.zadatek) : 0;
+  const pokazZapisOnline = !!selectedEvent && !isAdmin && !!currentUserId && !selectedPast && !selectedIsClosed;
   const selectedBonusStatus = getBonusCaloscStatus(selectedEvent, dzisiajStr);
 
   const hasAnyParticipantModule = selectedEvent && (
@@ -2152,6 +2326,91 @@ export default function WydarzeniaPage() {
                 </div>
               </div>
 
+              {/* ZAPIS ONLINE (klubowicz zapisuje siebie: zadatek albo całość przez Autopay) */}
+              {pokazZapisOnline && (
+                <div data-zapis-online className="bg-white p-5 sm:p-8 rounded-2xl sm:rounded-3xl shadow-sm border-2 border-amber-300 space-y-4">
+                  <h3 className="font-black text-xs sm:text-sm text-sky-950 uppercase tracking-widest flex items-center gap-2">
+                    <span>✍️</span> Zapis na wydarzenie
+                  </h3>
+
+                  {mojaRezerwacja ? (
+                    <div className="space-y-3">
+                      <div className="bg-amber-50 border border-amber-200 p-3.5 rounded-xl text-xs sm:text-sm text-amber-950 font-bold">
+                        ⏳ Twoje miejsce jest zarezerwowane jeszcze przez {minutyRezerwacji} min. Opłać zadatek albo całość, inaczej miejsce wróci do puli.
+                        {mojaRezerwacja.cena != null && (
+                          <div className="mt-1 font-medium">Twoja cena: <strong className="font-black">{formatCenaZl(mojaRezerwacja.cena)}</strong></div>
+                        )}
+                      </div>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        {mojaRezerwacja.zadatek != null && mojaRezerwacja.cena != null && mojaRezerwacja.zadatek < mojaRezerwacja.cena && (
+                          <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("zadatek")}
+                            className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
+                            Zapłać zadatek {formatCenaZl(mojaRezerwacja.zadatek)}
+                          </button>
+                        )}
+                        <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("calosc")}
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
+                          Zapłać całość{mojaRezerwacja.cena != null ? ` ${formatCenaZl(mojaRezerwacja.cena)}` : ""}
+                        </button>
+                      </div>
+                      <button type="button" disabled={isProcessingAutopay} onClick={handleAnulujRezerwacje}
+                        className="text-xs font-bold text-rose-600 hover:text-rose-800 underline disabled:opacity-60">
+                        Anuluj rezerwację
+                      </button>
+                    </div>
+                  ) : mojWpisSelected && mojWpisSelected.status_platnosci === "zadatek" ? (
+                    <div className="space-y-3">
+                      <div className="bg-emerald-50 border border-emerald-200 p-3.5 rounded-xl text-xs sm:text-sm text-emerald-950 font-bold">
+                        ✅ Jesteś zapisany(-a) – zadatek opłacony.
+                        {mojWpisSelected.cena != null && mojWpisSelected.wplacono != null && mojWpisSelected.cena > mojWpisSelected.wplacono && (
+                          <span> Do dopłaty: <strong className="font-black">{formatCenaZl(mojWpisSelected.cena - mojWpisSelected.wplacono)}</strong>
+                            {selectedEvent?.reszta_do ? ` do ${formatDatePL(selectedEvent.reszta_do)}` : ""}.</span>
+                        )}
+                      </div>
+                      {mojWpisSelected.cena != null && mojWpisSelected.wplacono != null && mojWpisSelected.cena > mojWpisSelected.wplacono && (
+                        <button type="button" disabled={isProcessingAutopay} onClick={() => handleDoplacReszte(mojWpisSelected)}
+                          className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
+                          Dopłać resztę {formatCenaZl(mojWpisSelected.cena - mojWpisSelected.wplacono)}
+                        </button>
+                      )}
+                    </div>
+                  ) : mojWpisSelected && mojWpisSelected.status_platnosci === "calosc" ? (
+                    <div className="bg-emerald-50 border border-emerald-200 p-3.5 rounded-xl text-xs sm:text-sm text-emerald-950 font-bold">
+                      ✅ Jesteś zapisany(-a) – całość opłacona. Do zobaczenia!
+                    </div>
+                  ) : stanSelected?.etap === "przed" ? (
+                    <div className="bg-sky-50 border border-sky-200 p-3.5 rounded-xl text-xs sm:text-sm text-sky-950 font-bold">
+                      🕒 Sprzedaż miejsc jeszcze nie ruszyła{activeSelectedCountdown ? ` – startuje za ${activeSelectedCountdown}` : ""}.
+                    </div>
+                  ) : stanSelected?.etap === "koniec" ? (
+                    <div className="bg-slate-50 border border-slate-200 p-3.5 rounded-xl text-xs sm:text-sm text-slate-700 font-bold">
+                      Brak wolnych miejsc.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      <p className="text-xs sm:text-sm text-slate-700 font-medium">
+                        {mojWpisSelected ? "Jesteś na liście – opłać udział online." : "Zapisz się i zapłać online."}
+                        {cenaDoZapisu > 0 && <> Cena dziś: <strong className="font-black">{formatCenaZl(cenaDoZapisu)}</strong>{priceDetails?.discountAmount ? " (z Twoim rabatem)" : ""}.</>}
+                        {" "}Po kliknięciu miejsce jest rezerwowane na 30 minut na płatność.
+                      </p>
+                      <div className="flex flex-col sm:flex-row gap-2">
+                        {zadatekDoZapisu > 0 && (cenaDoZapisu <= 0 || zadatekDoZapisu < cenaDoZapisu) && (
+                          <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("zadatek")}
+                            className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
+                            {isProcessingAutopay ? "Przetwarzanie..." : `Zapłać zadatek ${formatCenaZl(zadatekDoZapisu)}`}
+                          </button>
+                        )}
+                        <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapiszSie("calosc")}
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
+                          {isProcessingAutopay ? "Przetwarzanie..." : `Zapłać całość${cenaDoZapisu > 0 ? ` ${formatCenaZl(cenaDoZapisu)}` : ""}`}
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-slate-500 font-medium">Płatność online (Autopay). Cenę ostatecznie wylicza system w chwili zapisu.</p>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* KOMPAKTOWA LISTA UCZESTNIKÓW */}
               {(selectedEvent?.uczestnicy || []).length > 0 && (
                 <div className="bg-white p-5 sm:p-8 rounded-2xl sm:rounded-3xl shadow-sm border border-sky-100 space-y-4">
@@ -2187,7 +2446,9 @@ export default function WydarzeniaPage() {
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {(selectedEvent?.uczestnicy || []).map((u, idx) => {
-                      const badge = getPaymentBadge(u.status_platnosci);
+                      const badge = czyRezerwacja(u)
+                        ? { text: "Rezerwacja", bg: "bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100", icon: "⏳" }
+                        : getPaymentBadge(u.status_platnosci);
                       const isMe = u.to_ja || (currentUserEmail && u.email && u.email.toLowerCase() === currentUserEmail.toLowerCase());
 
                       return (

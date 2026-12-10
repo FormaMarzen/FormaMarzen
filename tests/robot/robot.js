@@ -816,7 +816,7 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
     const zap = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
       { id: kid, imie: klImie, nazwisko: klNazwisko, email: ACCOUNTS.klubowicz.email, status_platnosci: 'zadatek' },
       { imie: 'Ręczny', nazwisko: 'Robotowy', status_platnosci: 'nieoplacone' },
-    ] }, tokA);
+    ], p_znane: [] }, tokA);
     const wiersze = await rest(`wydarzenia_uczestnicy?select=id,klient_id,imie,status_platnosci,zadatek_data,kolejnosc&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
     record('admin', 'czynność', 'wydarzenia: administrator zapisuje listę uczestników (kolejność, konto klubowicza, data zadatku ustawiona przez bazę)',
       zap?.ok === true && wiersze.length === 2 && String(wiersze[0].klient_id) === String(kid) && !!wiersze[0].zadatek_data && wiersze[1].imie === 'Ręczny' && !wiersze[1].zadatek_data,
@@ -828,7 +828,7 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
     const tLista = (await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokT) || []).filter(r => r.wydarzenie_id === wid);
     const gLista = await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, TEST_ANON);
     const gTab = await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, TEST_ANON);
-    const kZapisz = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [] }, tokK);
+    const kZapisz = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [], p_znane: [] }, tokK);
     await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'patch', { status_platnosci: 'calosc' }, tokK);
     await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokT);
     const kIns = await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, imie: 'hak' }, tokK);
@@ -997,6 +997,133 @@ async function flowWydarzeniaCenaDnia(browser, shotsDir) {
   } finally {
     await ctx.close().catch(() => {});
     await rest(`wydarzenia?id=in.(${widA},${widB})`, 'delete', undefined, tokA);
+  }
+}
+
+// Wydarzenia krok 5a (10.12.2026): zapis online klubowicza – rezerwacja miejsca na 30 minut, płatność Autopay
+// (zadatek albo całość), anulowanie, wygasanie rezerwacji, formularz administratora nie kasuje zapisów online.
+// Rozliczenie płatności (klucz serwera) sprawdzane w bazie TEST zapytaniami SQL – robot nie ma klucza serwera.
+async function flowWydarzeniaZapisOnline(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const tytul = `${stamp()} obóz zapis online`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test zapisu online' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('klubowicz', 'czynność', 'wydarzenia: zapis online – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const miejsca = async () => {
+    const [p] = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    return p ? p.liczba_miejsc : null;
+  };
+  const wierszeK = async () => (await rest(`wydarzenia_uczestnicy?select=id,klient_id,status_platnosci,rezerwacja_do,cena,zadatek,pula_id,zrodlo&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+  try {
+    const [pula] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 3, miejsca_poczatkowe: 3, kolejnosc: 1 }, tokA)) || [];
+    const cenaDnia = await rest('rpc/wydarzenie_cena_dnia', 'post', { p_wydarzenie_id: wid }, tokK);
+    const cenaOczekiwana = Number(cenaDnia?.cena);
+
+    // 1. klubowicz klika „Zapłać zadatek” – miejsce zarezerwowane, płatność startuje (bramka zatrzymana w teście)
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    let initResult = null;
+    page.on('response', async r => {
+      if (r.url().endsWith('/api/autopay/init')) initResult = { status: r.status(), body: await r.json().catch(() => null) };
+    });
+    await page.route(/autopay\.(example|eu)/, route => route.fulfill({ status: 200, body: 'STOP – bramka platnosci (test)' }));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    const sekcja = page.locator('[data-zapis-online]');
+    await sekcja.waitFor({ timeout: 15000 });
+    const tekstPrzed = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_zapis_online.png') }).catch(() => {});
+    await sekcja.getByRole('button', { name: /Zapłać zadatek 400 PLN/ }).click({ timeout: 10000 });
+    for (let i = 0; i < 30 && !initResult; i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(1500);
+    const ap = (await rest(`autopay_transakcje?select=order_id,amount,status,type,gateway_response&user_id=eq.${kid}&type=eq.wydarzenie_zapis&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    const zapis = ap[0]?.gateway_response?.metadata?.zapis;
+    const rez = (await wierszeK()).find(r => r.klient_id === kid);
+    record('klubowicz', 'czynność', `wydarzenia: „Zapłać zadatek” – miejsce zarezerwowane na 30 minut (pula 3 → 2), płatność Autopay 400 zł, dane zapisu z bazy (cena dnia ${cenaOczekiwana} zł)`,
+      /Zapisz się i zapłać online/.test(tekstPrzed) && initResult?.status === 200 && Number(ap[0]?.amount) === 400 && ap[0]?.status === 'pending'
+        && zapis?.uczestnik_id === rez?.id && Number(zapis?.kwota) === 400 && Number(zapis?.cena) === cenaOczekiwana
+        && rez?.status_platnosci === 'nieoplacone' && !!rez?.rezerwacja_do && rez?.pula_id === pula?.id && rez?.zrodlo === 'online'
+        && (await miejsca()) === 2,
+      { note: `init ${initResult?.status} ${JSON.stringify(initResult?.body?.error || '')} | ap ${JSON.stringify(ap[0] ? { a: ap[0].amount, s: ap[0].status } : null)} | zapis ${JSON.stringify(zapis)} | wiersz ${JSON.stringify(rez)} | ekran: ${tekstPrzed.slice(0, 160)}` });
+
+    // 2. powrót na stronę: rezerwacja z licznikiem; inni nie widzą cudzej rezerwacji; zła kwota odrzucona przed bankiem
+    await page.unroute(/autopay\.(example|eu)/).catch(() => {});
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    await sekcja.getByText(/Twoje miejsce jest zarezerwowane/).waitFor({ timeout: 15000 }).catch(() => {});
+    const tekstRez = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const listaT = (await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokT)) || [];
+    const listaK = (await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokK)) || [];
+    const mojaK = Array.isArray(listaK) ? listaK.find(r => r.wydarzenie_id === wid && r.to_ja) : null;
+    const zla = await page.evaluate(async ({ uid, kid }) => {
+      const t = JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.includes('auth-token')) || '""') || '{}')?.access_token;
+      const r = await fetch('/api/autopay/init', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+        body: JSON.stringify({ amount: 1, orderId: `ROBOT-WYDZ-${Date.now()}`, userId: kid, type: 'wydarzenie_zapis', metadata: { uczestnik_id: uid, rodzaj: 'zadatek' } }) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    }, { uid: rez?.id, kid });
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_rezerwacja.png') }).catch(() => {});
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: rezerwacja widoczna tylko dla właściciela (licznik minut, cena), zła kwota odrzucona przed bankiem',
+      /Twoje miejsce jest zarezerwowane jeszcze przez (29|30) min/.test(tekstRez) && /Anuluj rezerwację/.test(tekstRez)
+        && Array.isArray(listaT) && !listaT.some(r => r.wydarzenie_id === wid)
+        && mojaK && !!mojaK.rezerwacja_do && Number(mojaK.cena) === cenaOczekiwana && Number(mojaK.zadatek) === 400
+        && zla.status === 400 && /kwota nie zgadza się/.test(zla.body?.error || ''),
+      { note: `ekran: ${tekstRez.slice(0, 160)} | trener widzi: ${Array.isArray(listaT) ? listaT.filter(r => r.wydarzenie_id === wid).length : '?'} | moja ${JSON.stringify(mojaK)} | zła kwota ${zla.status} ${zla.body?.error}` });
+
+    // 3. „Anuluj rezerwację” – miejsce wraca do puli
+    await sekcja.getByRole('button', { name: /Anuluj rezerwację/ }).click({ timeout: 10000 });
+    await sekcja.getByText(/Zapisz się i zapłać online/).waitFor({ timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(1000);
+    record('klubowicz', 'czynność', 'wydarzenia: „Anuluj rezerwację” – wpis znika, miejsce wraca do puli (2 → 3)',
+      !(await wierszeK()).some(r => r.klient_id === kid) && (await miejsca()) === 3, { note: `miejsca ${await miejsca()}` });
+    await page.close().catch(() => {});
+
+    // 4. formularz administratora (otwarty przed zapisem online) nie kasuje zapisu online i nie oddaje zajętego miejsca
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).waitFor({ timeout: 10000 });
+    const rk = await rest('rpc/wydarzenie_zapisz_sie', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'calosc' }, tokK);
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(4000);
+    const poFormularzu = await wierszeK();
+    const pulePo = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'wydarzenia: zapis formularza w trakcie zapisu online – zapis klubowicza zostaje, pula ta sama (2 miejsca, bez kasowania)',
+      rk?.ok === true && poFormularzu.some(r => r.id === rk.uczestnik_id && r.rezerwacja_do) && pulePo.length === 1 && pulePo[0].id === pula?.id && pulePo[0].liczba_miejsc === 2,
+      { note: `zapis ${JSON.stringify(rk)} | wiersze ${JSON.stringify(poFormularzu)} | pule ${JSON.stringify(pulePo)}` });
+    await pA.close().catch(() => {});
+
+    // 5. rezerwacja po czasie wygasa przy kolejnym zapisie (miejsce wraca); trener płaci pełną cenę bez cudzego rabatu
+    await rest(`wydarzenia_uczestnicy?id=eq.${rk?.uczestnik_id}`, 'patch', { rezerwacja_do: new Date(Date.now() - 60000).toISOString() }, tokA);
+    const rt = await rest('rpc/wydarzenie_zapisz_sie', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek' }, tokT);
+    const poWyg = await wierszeK();
+    record('trener', 'czynność', 'wydarzenia: rezerwacja po 30 minutach wygasa (miejsce wraca), kolejna osoba rezerwuje miejsce',
+      rt?.ok === true && Number(rt.kwota) === 400 && !poWyg.some(r => r.id === rk?.uczestnik_id) && poWyg.some(r => r.id === rt.uczestnik_id) && (await miejsca()) === 2,
+      { note: `trener ${JSON.stringify(rt)} | wiersze ${poWyg.length} | miejsca ${await miejsca()}` });
+    await rest('rpc/wydarzenie_rezerwacja_anuluj', 'post', { p_wydarzenie_id: wid }, tokT);
+
+    // 6. zabezpieczenia: gość nie zapisze się; klubowicz nie rozliczy płatności sam (tylko serwer)
+    const gosc = await rest('rpc/wydarzenie_zapisz_sie', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'calosc' }, TEST_ANON);
+    const sam = await rest('rpc/wydarzenie_zapis_rozlicz', 'post', { p_order_id: ap[0]?.order_id || 'x' }, tokK);
+    const apPo = (await rest(`autopay_transakcje?select=status&order_id=eq.${ap[0]?.order_id}`, 'get', undefined, tokA)) || [];
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: gość nie zapisze się, klubowicz nie oznaczy płatności jako opłaconej (rozlicza tylko serwer)',
+      !(gosc && gosc.ok) && !(sam && sam.ok) && apPo[0]?.status === 'pending',
+      { note: `gość ${JSON.stringify(gosc).slice(0, 80)} | sam ${JSON.stringify(sam).slice(0, 80)} | płatność ${apPo[0]?.status}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_zapis_online_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: zapis online – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`autopay_transakcje?type=eq.wydarzenie_zapis&user_id=eq.${kid}&status=eq.pending`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
   }
 }
 
@@ -6925,7 +7052,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6957,6 +7084,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_WYDARZENIA_UCZESTNICY) await flowWydarzeniaUczestnicy(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_CENA_DNIA) await flowWydarzeniaCenaDnia(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
@@ -7185,6 +7313,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetAutopay(browser, shotsDir);
   await flowWydarzeniaUczestnicy(browser, shotsDir);
   await flowWydarzeniaCenaDnia(browser, shotsDir);
+  await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);
