@@ -1352,6 +1352,175 @@ async function flowWydarzeniaZapisOnline(browser, shotsDir) {
   }
 }
 
+// Wydarzenia krok 5c (10.12.2026): zapis kilku osób naraz („Marta +2”) i dopisanie osoby później.
+// Pula 1: 2 miejsca, pula 2: 5 miejsc. Klubowicz zapisuje siebie + 2 osoby gotówką (trzecia osoba wpada do puli 2),
+// płatność online za grupę (jedna kwota), zabezpieczenia, administrator widzi, kto płaci, i przyjmuje gotówkę,
+// trener widzi tylko inicjał nazwiska, klubowicz anuluje rezerwację dopisanej osoby i dopisuje kolejną.
+async function flowWydarzeniaKilkaOsob(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const tytul = `${stamp()} obóz kilka osób`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test zapisu kilku osób' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('klubowicz', 'czynność', 'wydarzenia: kilka osób – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const wiersze = async () => (await rest(`wydarzenia_uczestnicy?select=id,klient_id,platnik_id,imie,nazwisko,status_platnosci,rezerwacja_do,cena,cena_opis,zadatek,wplacono,zrodlo,gotowka_kwota,pula_id&wydarzenie_id=eq.${wid}&order=id`, 'get', undefined, tokA)) || [];
+  const pule = async () => (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA)) || [];
+  const otworz = async (pg) => {
+    await pg.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pg);
+    await pg.getByText(tytul).first().click({ timeout: 20000 });
+    const s = pg.locator('[data-zapis-online]');
+    await s.waitFor({ timeout: 15000 });
+    return s;
+  };
+  try {
+    const [p1] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 2, miejsca_poczatkowe: 2, kolejnosc: 1 }, tokA)) || [];
+    const [p2] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 5, miejsca_poczatkowe: 5, kolejnosc: 2 }, tokA)) || [];
+    const cenaDnia = Number((await rest('rpc/wydarzenie_cena_dnia', 'post', { p_wydarzenie_id: wid }, tokK))?.cena);
+    const [kl] = (await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+    const nazwaK = `${(kl?.['Imię'] || '').trim()} ${(kl?.['Nazwisko'] || '').trim()}`.trim();
+
+    // 1. klubowicz: „+ Dodaj osobę” ×2, „Zadatek gotówką” – 3 miejsca (2 z puli 1, 1 z puli 2), jedna kwota, wiadomość
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    let sekcja = await otworz(page);
+    await sekcja.locator('[data-dodaj-osobe]').click({ timeout: 10000 });
+    await sekcja.locator('[data-dodaj-osobe]').click({ timeout: 10000 });
+    const osobyForm = sekcja.locator('[data-osoba-dodatkowa]');
+    await osobyForm.nth(0).locator('[data-osoba-imie]').fill('Jan');
+    await osobyForm.nth(0).locator('[data-osoba-nazwisko]').fill('Robotowski');
+    await osobyForm.nth(1).locator('[data-osoba-imie]').fill('Ola');
+    await osobyForm.nth(1).locator('[data-osoba-nazwisko]').fill('Robotowska');
+    const przycisk = (await sekcja.getByRole('button', { name: /Zapłać zadatek za 3 os\. 1200 PLN/ }).count()) > 0;
+    await sekcja.getByRole('button', { name: /Zadatek gotówką 1200 PLN/ }).click({ timeout: 10000 });
+    await sekcja.getByText(/Osoby zapisane przez Ciebie/).waitFor({ timeout: 15000 }).catch(() => {});
+    const tekst1 = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await sekcja.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_kilka_osob.png') }).catch(() => {});
+    const w1 = await wiersze();
+    const ja = w1.find(r => r.klient_id === kid);
+    const jan = w1.find(r => r.imie === 'Jan');
+    const ola = w1.find(r => r.imie === 'Ola');
+    const pule1 = await pule();
+    const czat1 = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&order=id.desc&limit=5`, 'get', undefined, tokK)) || [];
+    record('klubowicz', 'czynność', `wydarzenia: zapis 3 osób gotówką („+ Dodaj osobę”) – zadatek 1200 zł za wszystkich, 3. osoba z następnej puli (1100 zł), wiadomość „(3 os.)”`,
+      przycisk && w1.length === 3 && ja && jan && ola
+        && jan.klient_id === null && jan.platnik_id === kid && ola.platnik_id === kid
+        && Number(jan.cena) === cenaDnia && jan.pula_id === p1?.id && Number(ola.cena) === 1100 && ola.pula_id === p2?.id
+        && /następnej puli/.test(ola.cena_opis || '')
+        && w1.every(r => r.zrodlo === 'gotowka' && Number(r.gotowka_kwota) === 400 && r.status_platnosci === 'nieoplacone')
+        && pule1.find(p => p.id === p1?.id)?.liczba_miejsc === 0 && pule1.find(p => p.id === p2?.id)?.liczba_miejsc === 4
+        && /Osoby zapisane przez Ciebie/i.test(tekst1) && /Jan Robotowski/.test(tekst1) && /Ola Robotowska/.test(tekst1)
+        && /zapłać w klubie 1200 PLN \(3 os\.\)/.test(tekst1)
+        && czat1.some(c => (c.tresc || '').includes(tytul) && /\(3 os\.\): zapłać gotówką w klubie 1200\.00 zł \(zadatek\)/.test(c.tresc) && /zabrakło miejsc/.test(c.tresc)),
+      { note: `przycisk ${przycisk} | wiersze ${JSON.stringify(w1.map(r => ({ i: r.imie, k: r.klient_id, p: r.platnik_id, c: r.cena, pula: r.pula_id, z: r.zrodlo, g: r.gotowka_kwota })))} | pule ${JSON.stringify(pule1)} | ekran: ${tekst1.slice(0, 260)} | czat ${JSON.stringify(czat1.map(c => c.tresc).slice(0, 1))}` });
+
+    // 2. płatność online za grupę: przed bankiem tylko kwota za wszystkich (1200 zł), dane osób z bazy; 400 zł odrzucone
+    const init = async (kwota) => page.evaluate(async ({ uid, kid, kwota }) => {
+      const t = JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.includes('auth-token')) || '""') || '{}')?.access_token;
+      const r = await fetch('/api/autopay/init', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+        body: JSON.stringify({ amount: kwota, orderId: `ROBOT-KILKA-${Date.now()}`, userId: kid, type: 'wydarzenie_zapis', metadata: { uczestnik_id: uid, rodzaj: 'zadatek' } }) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    }, { uid: ja?.id, kid, kwota });
+    const zla = await init(400);
+    const dobra = await init(1200);
+    const ap = (await rest(`autopay_transakcje?select=amount,gateway_response&user_id=eq.${kid}&type=eq.wydarzenie_zapis&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+    const zapis = ap[0]?.gateway_response?.metadata?.zapis;
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: płatność online za 3 osoby – bank dostaje tylko kwotę za wszystkich (1200 zł) i listę osób z bazy, 400 zł odrzucone',
+      zla.status === 400 && /kwota nie zgadza się/.test(zla.body?.error || '') && dobra.status === 200
+        && Number(ap[0]?.amount) === 1200 && Number(zapis?.liczba) === 3 && Array.isArray(zapis?.osoby) && zapis.osoby.length === 3
+        && zapis.osoby.filter(o => o.dodatkowa).length === 2,
+      { note: `zła ${zla.status} ${zla.body?.error} | dobra ${dobra.status} ${dobra.body?.error || ''} | zapis ${JSON.stringify(zapis).slice(0, 220)}` });
+    await rest(`autopay_transakcje?type=eq.wydarzenie_zapis&user_id=eq.${kid}&status=eq.pending`, 'delete', undefined, tokA);
+
+    // 3. zabezpieczenia: bez nazwiska – odmowa; więcej osób niż wolnych miejsc – odmowa (nic się nie zmienia)
+    const bezNazwiska = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [{ imie: 'Ewa', nazwisko: ' ' }], p_sposob: 'gotowka' }, tokK);
+    const zaDuzo = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [1, 2, 3, 4, 5].map(i => ({ imie: `X${i}`, nazwisko: 'Robot' })), p_sposob: 'gotowka' }, tokK);
+    const gosc = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [], p_sposob: 'gotowka' }, TEST_ANON);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: dopisanie bez nazwiska i ponad wolne miejsca odrzucone, gość nic nie zapisze',
+      bezNazwiska?.ok === false && /imię i nazwisko/.test(bezNazwiska?.powod || '') && zaDuzo?.ok === false && /Za mało wolnych miejsc/.test(zaDuzo?.powod || '')
+        && !(gosc && gosc.ok) && (await wiersze()).length === 3,
+      { note: `bez nazwiska ${JSON.stringify(bezNazwiska)} | za dużo ${JSON.stringify(zaDuzo)} | gość ${JSON.stringify(gosc).slice(0, 80)}` });
+    await page.close().catch(() => {});
+
+    // 4. administrator: przy dodatkowych osobach „➕ zapisał(a): …”, przyjmuje zadatek gotówką za Jana i za klubowicza
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    await pA.locator('[data-platnik]').first().waitFor({ timeout: 15000 });
+    const platnicy = await pA.locator('[data-platnik]').allInnerTexts();
+    const wierszJana = pA.locator('[data-gotowka-admin]').locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]').filter({ hasText: 'Jan Robotowski' });
+    await wierszJana.getByRole('button', { name: /zadatek 400 PLN/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3000);
+    const wierszK = pA.locator('[data-gotowka-admin]').locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]').filter({ hasText: nazwaK }).filter({ hasNotText: 'Robotowsk' });
+    await wierszK.first().getByRole('button', { name: /zadatek 400 PLN/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3000);
+    await pA.locator('[data-platnik]').first().locator('xpath=ancestor::div[contains(@class,"grid")][1]').screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_kilka_osob.png') }).catch(() => {});
+    const w4 = await wiersze();
+    const tr = (await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka&order=id.desc&limit=5`, 'get', undefined, tokA)) || [];
+    const czat4 = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&order=id.desc&limit=5`, 'get', undefined, tokK)) || [];
+    record('admin', 'czynność', 'wydarzenia: administrator widzi, kto zapisał dodatkowe osoby, i przyjmuje zadatek gotówką za Jana i za klubowicza – wpisy w transakcjach i na czacie klubowicza',
+      platnicy.length === 2 && platnicy.every(t => t.includes(nazwaK) && /płaci/.test(t))
+        && w4.find(r => r.imie === 'Jan')?.status_platnosci === 'zadatek' && w4.find(r => r.klient_id === kid)?.status_platnosci === 'zadatek'
+        && tr.some(t => Number(t.kwota) === 400 && /zadatek za Jan Robotowski/.test(t.opis || ''))
+        && czat4.some(c => /✅ Zapis „Jan Robotowski” na/.test(c.tresc || '')),
+      { note: `płatnik ${JSON.stringify(platnicy)} | wiersze ${JSON.stringify(w4.map(r => ({ i: r.imie, s: r.status_platnosci })))} | transakcje ${JSON.stringify(tr.map(t => t.opis)).slice(0, 220)} | czat ${JSON.stringify(czat4.map(c => c.tresc).slice(0, 2)).slice(0, 200)}` });
+    await pA.close().catch(() => {});
+
+    // 5. prywatność: trener (niezapisany) widzi Jana z inicjałem nazwiska, bez ceny; rezerwacji Oli nie widzi
+    const listaT = ((await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokT)) || []).filter(r => r.wydarzenie_id === wid);
+    const janT = listaT.find(r => r.imie === 'Jan');
+    record('trener', 'zabezpieczenie', 'wydarzenia: inna osoba widzi dodatkową osobę tylko z inicjałem nazwiska, bez ceny; cudzej rezerwacji nie widzi',
+      janT && janT.nazwisko === 'R.' && janT.cena == null && janT.status_platnosci == null && !listaT.some(r => r.imie === 'Ola'),
+      { note: JSON.stringify(listaT).slice(0, 300) });
+
+    // 6. klubowicz: zadatek opłacony, Ola czeka – „Anuluj rezerwację dopisanych osób” (miejsce wraca do puli 2),
+    //    potem „+ Dodaj osobę” – Ewa z puli 2 (1100 zł), zadatek gotówką 400 zł; kwota „całość za wszystkich”
+    const pK = await ctx.newPage();
+    pK.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pK, 'klubowicz');
+    sekcja = await otworz(pK);
+    await sekcja.getByText(/czekają na wpłatę/).waitFor({ timeout: 15000 }).catch(() => {});
+    const tekst6a = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await sekcja.getByRole('button', { name: /Anuluj rezerwację dopisanych osób/ }).click({ timeout: 10000 });
+    await sekcja.locator('[data-dodaj-osobe]').waitFor({ timeout: 15000 });
+    const po6a = await wiersze();
+    const pule6a = await pule();
+    await sekcja.locator('[data-dodaj-osobe]').click({ timeout: 10000 });
+    await sekcja.locator('[data-osoba-imie]').first().fill('Ewa');
+    await sekcja.locator('[data-osoba-nazwisko]').first().fill('Robotowska');
+    await sekcja.getByRole('button', { name: /Dopisz – zadatek gotówką 400 PLN/ }).click({ timeout: 10000 });
+    await sekcja.getByText(/Ewa Robotowska/).waitFor({ timeout: 15000 }).catch(() => {});
+    await pK.waitForTimeout(1000);
+    const tekst6b = (await sekcja.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await sekcja.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_dopisz_osobe.png') }).catch(() => {});
+    const w6 = await wiersze();
+    const ewa = w6.find(r => r.imie === 'Ewa');
+    const jaCena = Number(w6.find(r => r.klient_id === kid)?.cena);
+    const calosc = Math.round((jaCena - 400) + (Number(w6.find(r => r.imie === 'Jan')?.cena) - 400) + 1100);
+    record('klubowicz', 'czynność', `wydarzenia: anulowanie rezerwacji dopisanej osoby (miejsce wraca), dopisanie osoby później – pula 2, 1100 zł, zadatek 400 zł gotówką; „całość za wszystkich” ${calosc} PLN`,
+      /Dopisane osoby \(1\) czekają na wpłatę/.test(tekst6a) && !po6a.some(r => r.imie === 'Ola') && po6a.some(r => r.imie === 'Jan')
+        && pule6a.find(p => p.id === p2?.id)?.liczba_miejsc === 5
+        && ewa && ewa.platnik_id === kid && ewa.klient_id === null && Number(ewa.cena) === 1100 && ewa.pula_id === p2?.id
+        && ewa.zrodlo === 'gotowka' && Number(ewa.gotowka_kwota) === 400
+        && (await pule()).find(p => p.id === p2?.id)?.liczba_miejsc === 4
+        && /Dopisane osoby \(1\) czekają na wpłatę/.test(tekst6b) && tekst6b.includes(`Zapłać całość za wszystkich ${calosc} PLN`),
+      { note: `ekran przed: ${tekst6a.slice(0, 200)} | ekran po: ${tekst6b.slice(0, 260)} | Ewa ${JSON.stringify(ewa)} | pule ${JSON.stringify(await pule())}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_kilka_osob_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: kilka osób – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`autopay_transakcje?type=eq.wydarzenie_zapis&user_id=eq.${kid}&status=eq.pending`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
 // Przepis „cudzy” dodaje administrator, „własny” – klubowicz. Wszystko jest sprzątane na końcu.
 async function flowRecipes() {
@@ -7309,7 +7478,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7345,6 +7514,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_KILKA_OSOB) await flowWydarzeniaKilkaOsob(b, shotsDir);
     if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
@@ -7578,6 +7748,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPuleMiejsca(browser, shotsDir);
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
+  await flowWydarzeniaKilkaOsob(browser, shotsDir);
   await flowSprzedazBaner(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
