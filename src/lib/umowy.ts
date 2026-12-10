@@ -41,8 +41,8 @@ export type KorektaUmowy = {
   umowa_id: number;
   zmieniono_at: string;
   zmienil: string | null;
-  stare: { pesel?: string | null; nr_dowodu?: string | null; adres?: string | null };
-  nowe: { pesel?: string | null; nr_dowodu?: string | null; adres?: string | null };
+  stare: { pesel?: string | null; nr_dowodu?: string | null; adres?: string | null; kod_pocztowy?: string | null; miejscowosc?: string | null };
+  nowe: { pesel?: string | null; nr_dowodu?: string | null; adres?: string | null; kod_pocztowy?: string | null; miejscowosc?: string | null };
 };
 
 export const NAZWA_RODZAJU: Record<RodzajUmowy, string> = {
@@ -130,9 +130,9 @@ export async function wczytajUmowyKlienta(supabase: SupabaseClient, klientId: nu
 
 /** Opis jednej korekty: tylko pola, które się zmieniły. */
 export function opisKorekty(k: KorektaUmowy): string[] {
-  const nazwy: Record<string, string> = { pesel: 'PESEL', nr_dowodu: 'Nr dowodu osobistego', adres: 'Adres' };
+  const nazwy: Record<string, string> = { pesel: 'PESEL', nr_dowodu: 'Nr dowodu osobistego', adres: 'Adres', kod_pocztowy: 'Kod pocztowy', miejscowosc: 'Miejscowość' };
   const wynik: string[] = [];
-  for (const pole of ['pesel', 'nr_dowodu', 'adres'] as const) {
+  for (const pole of ['pesel', 'nr_dowodu', 'adres', 'kod_pocztowy', 'miejscowosc'] as const) {
     const a = k.stare?.[pole] ?? '';
     const b = k.nowe?.[pole] ?? '';
     if (a !== b) wynik.push(`${nazwy[pole]}: ${a || '—'} → ${b || '—'}`);

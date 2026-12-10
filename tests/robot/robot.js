@@ -4507,10 +4507,24 @@ async function flowDaneDoUmowy(browser, shotsDir) {
     const zlyPesel = await zapisz(tokK, kid, P1.slice(0, 10) + ((Number(P1[10]) + 1) % 10), D1);
     const innaData = await zapisz(tokK, kid, robotPesel('1991-09-05', seria), D1);
     const zlyDowod = await zapisz(tokK, kid, P1, D1.slice(0, 3) + ((Number(D1[3]) + 1) % 10) + D1.slice(4));
-    const krotkiAdres = await zapisz(tokK, kid, P1, D1, 'abc');
-    record('klubowicz', 'zabezpieczenie', 'dane do umowy: zły PESEL, PESEL niezgodny z datą urodzenia, zły dowód i za krótki adres – odrzucone',
-      /PESEL/.test(blad(zlyPesel)) && /nie zgadza się z datą urodzenia/.test(blad(innaData)) && /dowodu/.test(blad(zlyDowod)) && /adres/.test(blad(krotkiAdres)),
-      { note: [zlyPesel, innaData, zlyDowod, krotkiAdres].map(r => blad(r).slice(0, 40) || 'PRZYJĘTE').join(' | ') });
+    const krotkiAdres = await zapisz(tokK, kid, P1, D1, 'ab, 72-600 Świnoujście');
+    // 10.12.2026: kod pocztowy i miejscowość obowiązkowe (osobne pola albo koniec adresu „…, 72-600 Świnoujście”)
+    const bezKodu = await zapisz(tokK, kid, P1, D1, 'ul. Bez Kodu 5');
+    const zlyKod = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Kodowa 5', p_kod_pocztowy: '726-00', p_miejscowosc: 'Świnoujście' }, tokK);
+    const bezMiasta = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Kodowa 5', p_kod_pocztowy: '72-600', p_miejscowosc: ' ' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'dane do umowy: zły PESEL, PESEL niezgodny z datą urodzenia, zły dowód, za krótki adres, brak lub zły kod pocztowy i brak miejscowości – odrzucone',
+      /PESEL/.test(blad(zlyPesel)) && /nie zgadza się z datą urodzenia/.test(blad(innaData)) && /dowodu/.test(blad(zlyDowod)) && /ulicę/.test(blad(krotkiAdres))
+        && /kod pocztowy/.test(blad(bezKodu)) && /kod pocztowy/.test(blad(zlyKod)) && /miejscowość/.test(blad(bezMiasta)),
+      { note: [zlyPesel, innaData, zlyDowod, krotkiAdres, bezKodu, zlyKod, bezMiasta].map(r => blad(r).slice(0, 30) || 'PRZYJĘTE').join(' | ') });
+
+    // osobne pola: kod „72600” zapisany jako „72-600”; stara wersja aplikacji (jedno pole) – kod i miejscowość z końca adresu
+    const osobno = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: ' ul.  Osobna 3 ', p_kod_pocztowy: '72600', p_miejscowosc: 'Świnoujście' }, tokK);
+    const jednoPole = await zapisz(tokK, kid, P1, D1, 'ul. Jedno Pole 4, 72-600 Świnoujście');
+    record('klubowicz', 'czynność', 'dane do umowy: adres – ulica, kod pocztowy (72600 → 72-600) i miejscowość; jedno pole „…, 72-600 Świnoujście” rozdzielone',
+      !!osobno && osobno.adres === 'ul. Osobna 3' && osobno.kod_pocztowy === '72-600' && osobno.miejscowosc === 'Świnoujście'
+        && !!jednoPole && jednoPole.adres === 'ul. Jedno Pole 4' && jednoPole.kod_pocztowy === '72-600' && jednoPole.miejscowosc === 'Świnoujście',
+      { note: `${blad(osobno) || `${osobno.adres} | ${osobno.kod_pocztowy} | ${osobno.miejscowosc}`}; ${blad(jednoPole) || `${jednoPole.adres} | ${jednoPole.kod_pocztowy}`}` });
+    await sprzataj();
 
     // 2. poprawne dane (spacje i małe litery są poprawiane)
     const ok = await zapisz(tokK, kid, ` ${P1.slice(0, 5)} ${P1.slice(5)} `, D1.toLowerCase());
@@ -4620,7 +4634,8 @@ async function flowUmowy(browser, shotsDir) {
   const seria = 1000 + (Date.now() % 8000);
   const P1 = robotPesel(UR, seria);
   const D1 = robotDowod('UMW', String(10000 + (Date.now() % 89999)));
-  const ADRES = 'ul. Umowna 5, 72-600 Świnoujście';
+  const ADRES = 'ul. Umowna 5, 72-600 Świnoujście', ADRES_ULICA = 'ul. Umowna 5';
+  let bezKoduUI = '';
   const blad = r => (r && r.message) || '';
   const anulujCzekajace = async () => {
     const czek = await rest(`umowy?select=id&klient_id=eq.${kid}&status=eq.do_podpisu`, 'get', undefined, tokA) || [];
@@ -4694,7 +4709,12 @@ async function flowUmowy(browser, shotsDir) {
       const kropkiPrzed = /PESEL: ……………/.test(await okno.locator('[data-testid="umowa-podpis-tresc"]').innerText());
       await okno.locator('[data-testid="dane-umowy-pesel"]').fill(P1);
       await okno.locator('[data-testid="dane-umowy-dowod"]').fill(D1);
-      await okno.locator('[data-testid="dane-umowy-adres"]').fill(ADRES);
+      // adres w trzech polach (10.12.2026): bez kodu i miejscowości zapis jest odrzucony
+      await okno.locator('[data-testid="dane-umowy-adres"]').fill(ADRES_ULICA);
+      await okno.locator('[data-testid="dane-umowy-zapisz"]').click();
+      bezKoduUI = await okno.locator('[data-testid="dane-umowy-blad"]').innerText({ timeout: 5000 }).catch(() => '');
+      await okno.locator('[data-testid="dane-umowy-kod"]').fill('72600');
+      await okno.locator('[data-testid="dane-umowy-miejscowosc"]').fill('Świnoujście');
       await okno.locator('[data-testid="dane-umowy-zapisz"]').click();
       await okno.locator('[data-testid="dane-umowy-dowod-wartosc"]').waitFor({ timeout: 10000 });
       await pk.waitForFunction(p => (document.querySelector('[data-testid="umowa-podpis-tresc"]')?.textContent || '').includes('PESEL: ' + p), P1, { timeout: 10000 });
@@ -4717,9 +4737,10 @@ async function flowUmowy(browser, shotsDir) {
       const [u] = await rest(`umowy?select=status,tresc,tresc_sha256,podpis_email,zgoda_umowa,zgoda_start_przed_14_dni,oswiadczenie_dane_prawdziwe,dane_uczestnika&id=eq.${umowaId}`, 'get', undefined, tokA) || [];
       okK = kropkiPrzed && zablokowanyBezZgod && zablokowanyDwie && !!u && u.status === 'podpisana' && u.podpis_email === ACCOUNTS.klubowicz.email
         && (u.tresc || '').includes(`PESEL: ${P1}`) && (u.tresc || '').includes(D1) && (u.tresc || '').includes('289,00 PLN')
+        && /kod pocztowy/.test(bezKoduUI) && (u.tresc || '').includes(ADRES) && (u.dane_uczestnika || {}).miejscowosc === 'Świnoujście'
         && /^[0-9a-f]{64}$/.test(u.tresc_sha256 || '') && u.zgoda_umowa && u.zgoda_start_przed_14_dni && u.oswiadczenie_dane_prawdziwe
         && naglowek === '%PDF-' && rozmiar > 5000 && /\.pdf$/.test(dl.suggestedFilename()) && banerZniknal;
-      noteK = `kropki przed ${kropkiPrzed}, blokada bez zgód ${zablokowanyBezZgod}/${zablokowanyDwie}, status ${u && u.status}, PDF ${dl.suggestedFilename()} ${rozmiar} B, pasek zniknął ${banerZniknal}`;
+      noteK = `bez kodu „${bezKoduUI.slice(0, 30)}”, adres w treści ${(u && u.tresc || '').includes(ADRES)}, kropki przed ${kropkiPrzed}, blokada bez zgód ${zablokowanyBezZgod}/${zablokowanyDwie}, status ${u && u.status}, PDF ${dl.suggestedFilename()} ${rozmiar} B, pasek zniknął ${banerZniknal}`;
     } catch (e) { noteK += ' błąd: ' + e.message.split('\n')[0].slice(0, 120); }
     await ctxK.close();
     record('klubowicz', 'czynność', 'umowy: pasek „Masz umowę do podpisania” → dane, treść, 3 zgody, „Zawieram umowę z obowiązkiem zapłaty”, PDF', okK, { note: noteK });
@@ -4761,7 +4782,7 @@ async function flowUmowy(browser, shotsDir) {
     const [poKor] = await rest(`umowy?select=tresc&id=eq.${umowaId}`, 'get', undefined, tokK) || [];
     const kT = await rest(`umowy_korekty?select=id&umowa_id=eq.${umowaId}`, 'get', undefined, tokT);
     record('admin', 'czynność', 'umowy: poprawka danych po podpisie zapisuje korektę (stare → nowe, kto), treść podpisanej umowy bez zmian',
-      !blad(kor) && Array.isArray(korekty) && korekty.length === 1 && korekty[0].stare.adres === ADRES && /Poprawiona/.test(korekty[0].nowe.adres)
+      !blad(kor) && Array.isArray(korekty) && korekty.length === 1 && korekty[0].stare.adres === ADRES_ULICA && korekty[0].stare.kod_pocztowy === '72-600' && /Poprawiona/.test(korekty[0].nowe.adres)
         && korekty[0].zmienil === ACCOUNTS.admin.email && !!poKor && poKor.tresc.includes(ADRES) && Array.isArray(kT) && kT.length === 0,
       { note: `korekt ${Array.isArray(korekty) ? korekty.length : blad(korekty)}, treść bez zmian ${!!poKor && poKor.tresc.includes(ADRES)}, trener widzi ${Array.isArray(kT) ? kT.length : 'odmowa'}` });
 

@@ -810,3 +810,13 @@ Zabezpieczenie w migracji: przerywa się (bez zmian), jeśli ktoś ze starej lis
 imię i nazwisko w tym samym wydarzeniu). Produkcja przed zmianą: dane tylko w jednym wydarzeniu (Świeradów, 20 osób) –
 wszystkie 20 w nowej tabeli z tym samym statusem płatności. Uprawnienia bez zmian.
 Cofnięcie: `supabase/rollback/20261231200000_wydarzenia_usun_stara_liste.sql` (odtwarza kolumnę i wypełnia ją z nowej tabeli).
+
+**10.12.2026 – Dane do umowy: kod pocztowy i miejscowość (migracja `20261231210000_dane_do_umowy_miejscowosc.sql`).**
+`dane_do_umowy`: nowe kolumny `kod_pocztowy` (00-000) i `miejscowosc`; `adres` = ulica i numer. `dane_do_umowy_zapisz`
+ma 2 nowe pola (obowiązkowe; „72600” → „72-600”); wywołanie z jednym polem adresu (stara wersja aplikacji) bierze kod
+i miejscowość z końca adresu „…, 72-600 Świnoujście”, a bez nich odmawia. Uprawnienia bez zmian (klubowicz – swoje,
+administrator; trener i gość – odmowa). `umowa_dane_uczestnika` składa pełny adres do treści umowy; korekty po podpisie
+obejmują kod i miejscowość; nowy wyzwalacz `umowy_pelny_adres` nie pozwala podpisać umowy bez kodu i miejscowości.
+Zapisane wcześniej dane (3 na produkcji, wszystkie bez kodu) zostają – klubowicz uzupełnia je przy następnej umowie
+(ekran sam pokazuje formularz). Podpisane umowy zachowują swoją treść.
+Cofnięcie: `supabase/rollback/20261231210000_dane_do_umowy_miejscowosc.sql` (kod i miejscowość dopisane na końcu adresu).
