@@ -746,3 +746,21 @@ wysyłki nie cofa podpisu. `umowa_podpisz` – poza tym bez zmian (uprawnienia j
 Strona główna klubowicza: czerwony kafelek „Zapłać za przedłużenie umowy” z kwotą i terminem (znika po zapłacie).
 Robot: `ONLY_PRZEDLUZENIE` (podpis → wiadomość i kafelek; po zapłacie proraty kafelek znika).
 Cofnięcie: `supabase/rollback/20261231153000_umowy_przedluzenie_info_platnosc.sql`.
+
+**10.12.2026 – Wydarzenia: zapis kilku osób naraz i dopisanie osoby później (krok 5c).** Migracja
+`20261231160000_wydarzenia_zapis_kilku_osob.sql`. Kolumna `wydarzenia_uczestnicy.platnik_id` (kto płaci za dodatkową
+osobę; dodatkowa osoba nie ma konta – `klient_id` puste). Nowa `wydarzenie_zapisz_osoby` (tylko zalogowany, działa na
+własnym profilu z `moje_id_klienta()`): zapis siebie i do 10 osób (imię i nazwisko każdej), miejsca od bieżącej puli
+dalej (gdy zabraknie – następna pula po jej cenie, z informacją), limit = wolne miejsca łącznie, rabat tylko dla
+zapisującego; online (30 minut) albo gotówka (3 dni, jedna wiadomość na czacie). Wewnętrzna `wydarzenie_grupa_do_zaplaty`
+(bez dostępu dla użytkowników) liczy jedną kwotę za wszystkie osoby zapisującego: zadatek – osoby bez wpłaty; całość –
+reszta za wszystkich. `wydarzenie_platnosc_przygotuj` (przed bankiem) przyjmuje tylko tę kwotę i zapisuje listę osób
+w płatności; `wydarzenie_zapis_rozlicz` (tylko serwer) rozdziela wpłatę na osoby (wygasłą rezerwację odtwarza),
+stare płatności bez listy osób – jak dotąd. `wydarzenie_wplata_zaksieguj` / `wydarzenie_gotowka_wplata`: wiadomość
+i wpis w transakcjach za dodatkową osobę trafiają do zapisującego. `wydarzenia_rezerwacje_wygas` i
+`wydarzenie_rezerwacja_anuluj` obejmują osoby zapisującego. `wydarzenia_lista_uczestnikow`: nowa kolumna `platnik_ja`
+– zapisujący widzi pełne nazwisko, cenę i stan wpłaty swoich osób; inni jak dotąd (inicjał nazwiska, bez kwot, bez
+cudzych rezerwacji). Sprawdzone na TEST (SQL, wycofane): zapis 3 osób z przejściem do następnej puli, odmowy (za mało
+miejsc, brak nazwiska), kwoty przed bankiem, gotówka, potwierdzenie przez administratora, dopisanie później,
+anulowanie, wygasanie, rozliczenie płatności za grupę i płatności w starym formacie. Robot: `ONLY_WYDARZENIA_KILKA_OSOB`.
+Cofnięcie: `supabase/rollback/20261231160000_wydarzenia_zapis_kilku_osob.sql` (dodatkowe osoby zostają na liście jako zwykli uczestnicy).
