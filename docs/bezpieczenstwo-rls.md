@@ -725,3 +725,14 @@ rezerwacje nadal ukryte. Sprawdzone na TEST (SQL): zapis, zmiana kwoty, brak prz
 zła kwota, zadatek i reszta, druga próba, zamiana rezerwacji online na gotówkę, wygaśnięcie z wiadomością. Robot:
 `ONLY_WYDARZENIA_GOTOWKA` (4 sprawdzenia, także ekran klubowicza i przyciski administratora).
 Cofnięcie: `supabase/rollback/20261231140000_wydarzenia_gotowka.sql`.
+
+**10.12.2026 – Wydarzenia: niesprzedane miejsca puli przechodzą do następnej puli.** Migracja
+`20261231150000_wydarzenia_pule_przenoszenie.sql`. Nowa `wydarzenia_pule_przenies` (bez dostępu dla użytkowników –
+woła ją tylko `wydarzenia_rezerwacje_wygas`, co 5 minut na produkcji i przy każdym zapisie): wolne miejsca puli, której
+termin minął, trafiają do najbliższej następnej puli z trwającym terminem; stara pula pokazuje same sprzedane miejsca,
+start sprzedaży następnej bez zmian, ostatnia pula zatrzymuje miejsca. Limit osób na wydarzenie = suma pul.
+`wydarzenie_zapis_rozlicz` (tylko serwer): gdy po wygaśnięciu rezerwacji w jej puli nie ma już miejsca, bierze je
+z bieżącej puli. Sprawdzone na TEST (SQL, wycofane): przeniesienie 2 miejsc (0/4, 6 → 8/8), powtórka bez zmian,
+wygasła rezerwacja z minionej puli przechodzi dalej (suma 20), rozliczenie płatności z bieżącej puli, ostatnia pula
+bez następnej. Robot: `ONLY_WYDARZENIA_PRZENIESIENIE`.
+Cofnięcie: `supabase/rollback/20261231150000_wydarzenia_pule_przenoszenie.sql` (przeniesionych miejsc nie cofa).
