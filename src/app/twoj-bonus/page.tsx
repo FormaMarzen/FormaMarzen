@@ -299,6 +299,8 @@ export default function TwojBonusPage() {
 
   const [isMounted, setIsMounted] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  // dane do wykrzyknika w menu wczytane bez błędu (do tego czasu strona nie zmienia wykrzyknika)
+  const [daneDoWykrzyknika, setDaneDoWykrzyknika] = useState(false);
   const [appRole, setAppRole] = useState<'admin' | 'trener' | 'klubowicz'>('klubowicz');
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [allKlienci, setAllKlienci] = useState<any[]>([]);
@@ -503,6 +505,9 @@ export default function TwojBonusPage() {
       });
 
       const klienciData = klienciResponse.data;
+      if (isAdminView && !rulesResponse.error && rulesData && !katalogResponse.error && !klienciResponse.error) {
+        setDaneDoWykrzyknika(true);
+      }
       if (klienciData) {
         const todayDateOnly = new Date().toISOString().split('T')[0];
 
@@ -1047,9 +1052,10 @@ export default function TwojBonusPage() {
     }
   }, [isMounted, appRole, currentUser, highestMemberUnlockedTier]);
 
-  // Synchronizacja wykrzyknika w menu dla Admina i Trenera
+  // Synchronizacja wykrzyknika w menu dla Admina i Trenera – dopiero po poprawnym wczytaniu danych
+  // (w czasie ładowania lista jest pusta, a bez listy zatwierdzeń wszyscy wyglądaliby na niezatwierdzonych)
   useEffect(() => {
-    if (typeof window !== 'undefined' && (appRole === 'admin' || appRole === 'trener')) {
+    if (typeof window !== 'undefined' && (appRole === 'admin' || appRole === 'trener') && !isLoading && daneDoWykrzyknika) {
       const count = qualifiedMembersList.length;
       if (count > 0) {
         localStorage.setItem('bonus_has_notification', 'true');
@@ -1061,7 +1067,7 @@ export default function TwojBonusPage() {
         window.dispatchEvent(new CustomEvent('bonus-notification-update', { detail: { count: 0 } }));
       }
     }
-  }, [qualifiedMembersList.length, appRole]);
+  }, [qualifiedMembersList.length, appRole, isLoading, daneDoWykrzyknika]);
 
   if (!isMounted || isLoading) {
     return (
