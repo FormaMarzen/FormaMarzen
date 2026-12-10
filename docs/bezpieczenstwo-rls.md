@@ -820,3 +820,19 @@ obejmują kod i miejscowość; nowy wyzwalacz `umowy_pelny_adres` nie pozwala po
 Zapisane wcześniej dane (3 na produkcji, wszystkie bez kodu) zostają – klubowicz uzupełnia je przy następnej umowie
 (ekran sam pokazuje formularz). Podpisane umowy zachowują swoją treść.
 Cofnięcie: `supabase/rollback/20261231210000_dane_do_umowy_miejscowosc.sql` (kod i miejscowość dopisane na końcu adresu).
+
+**10.12.2026 – Wydarzenia krok B: umowa obozu podpisywana w aplikacji (migracja
+`20261231220000_wydarzenia_umowa_obozu.sql`).** Nowe tabele: `wydarzenia_umowy_wzory` (treść wzoru; czyta tylko
+administrator, zapis tylko migracją) i `wydarzenia_umowy` (umowa uczestnika: status do podpisu / podpisana / wygasła /
+zastąpiona / rozwiązana, cena, zadatek, dane uczestnika, treść z sumą SHA-256, 3 zgody, data, e-mail, IP i urządzenie
+podpisu). RLS: klubowicz czyta tylko swoje umowy, administrator wszystkie; trener i gość – nic; nikt nie zapisuje
+bezpośrednio (tylko funkcje). `wydarzenia.umowa_wzor_id` – administrator wybiera wzór w formularzu wydarzenia
+(bez wzoru zapis działa jak dotąd). Funkcje: `wydarzenie_umowa_przygotuj` (klubowicz, tylko swój zapis; tworzy lub
+odświeża umowę do podpisu z ceną dnia i zadatkiem wydarzenia), `wydarzenie_umowa_podpisz` (tylko sam klubowicz, tylko
+w czasie rezerwacji, wymagane 3 zgody i pełne dane do umowy), `kwota_slownie` (kwota słownie do treści),
+wyzwalacz przy usunięciu zapisu (umowa bez wpłaty – „wygasła”, z wpłatą – „rozwiązana”). Zmienione:
+`wydarzenie_platnosc_przygotuj` (płatność online dopiero po podpisie własnej umowy) i `wydarzenie_gotowka_wplata`
+(administrator przyjmie gotówkę dopiero po podpisie). Umowa jest wymagana tylko przy zapisie online/gotówką na własne
+konto przed pierwszą wpłatą; osoby dodane przez administratora i dodatkowe osoby bez konta – bez zmian (krok C).
+Zmiana ceny przed wpłatą = stara umowa „zastąpiona”, nowa do podpisu. Robot `ONLY_WYDARZENIA_UMOWA`.
+Cofnięcie: `supabase/rollback/20261231220000_wydarzenia_umowa_obozu.sql` (tabele z podpisanymi umowami zostają).
