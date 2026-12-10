@@ -79,6 +79,18 @@ export interface ProgCenowy {
   liczba_miejsc: number;
   miejsca_poczatkowe?: number | null;
   kolejnosc?: number;
+  wyprzedana_dnia?: string | null;
+}
+
+// Cena na dany dzień liczona w bazie (wydarzenie_cena_dnia): cena rośnie codziennie do ceny następnej puli
+export interface CenaDnia {
+  etap: "trwa" | "przed" | "koniec" | "brak_pul";
+  dzien?: string;
+  pula_id?: number;
+  cena?: number;
+  sprzedaz_start?: string;
+  pula_koniec?: string;
+  miejsca_wolne?: number;
 }
 
 interface KlientBaza {
@@ -219,6 +231,22 @@ export const formatCountdownToEndOfDay = (dateStr?: string | null, nowMs?: numbe
   return `${Math.max(1, minutes)} min`;
 };
 
+// Odliczanie do początku dnia (np. „Sprzedaż startuje za…”)
+export const formatCountdownToStartOfDay = (dateStr?: string | null, nowMs?: number): string | null => {
+  if (!dateStr) return null;
+  const parts = dateStr.split("T")[0].split("-").map(Number);
+  if (parts.length !== 3 || parts.some(isNaN)) return null;
+  const dzienPrzed = new Date(parts[0], parts[1] - 1, parts[2] - 1);
+  const dzienPrzedStr = `${dzienPrzed.getFullYear()}-${String(dzienPrzed.getMonth() + 1).padStart(2, "0")}-${String(dzienPrzed.getDate()).padStart(2, "0")}`;
+  return formatCountdownToEndOfDay(dzienPrzedStr, nowMs);
+};
+
+// Dzisiejsza data według czasu polskiego (RRRR-MM-DD)
+export const dzisWarszawa = (nowMs?: number): string =>
+  new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date(nowMs ?? Date.now()));
+
+export const formatCenaZl = (cena?: number | null): string => (cena == null ? "" : `${Math.round(Number(cena))} PLN`);
+
 export type BonusCaloscStatus = "hidden" | "upcoming" | "active" | "expired";
 
 export const getBonusCaloscStatus = (w?: Wydarzenie | null, todayStr?: string): BonusCaloscStatus => {
@@ -330,9 +358,34 @@ export default function WydarzeniaPage() {
     fetchData();
   }, []);
 
+  // Cena dziś i jutro dla wydarzeń z pulami (liczona w bazie); odświeżana po zmianie dnia
+  const [cenyDnia, setCenyDnia] = useState<Record<number, { dzis: CenaDnia | null; jutro: CenaDnia | null }>>({});
+  const ustawCenyDnia = (data: unknown, error: unknown) => {
+    if (error) {
+      console.error("Błąd pobierania cen dnia:", error);
+      return;
+    }
+    const mapa: Record<number, { dzis: CenaDnia | null; jutro: CenaDnia | null }> = {};
+    (Array.isArray(data) ? data : []).forEach((r: { wydarzenie_id: number; dzis: CenaDnia | null; jutro: CenaDnia | null }) => {
+      mapa[Number(r.wydarzenie_id)] = { dzis: r.dzis, jutro: r.jutro };
+    });
+    setCenyDnia(mapa);
+  };
+  const fetchCenyDnia = async () => {
+    const { data, error } = await supabase.rpc("wydarzenia_ceny_dnia");
+    ustawCenyDnia(data, error);
+  };
+  const dzienCenRef = useRef(dzisWarszawa());
+
   useEffect(() => {
     const interval = setInterval(() => {
       setNowTimestamp(Date.now());
+      // po północy (czas polski) – nowa cena dnia
+      const dzien = dzisWarszawa();
+      if (dzien !== dzienCenRef.current) {
+        dzienCenRef.current = dzien;
+        fetchCenyDnia();
+      }
     }, 60000);
     return () => clearInterval(interval);
   }, []);
@@ -347,7 +400,8 @@ export default function WydarzeniaPage() {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [previewImage]);
 
-  const dzisiajStr = useMemo(() => new Date(nowTimestamp).toISOString().split("T")[0], [nowTimestamp]);
+  // Dzień według czasu polskiego (ceny pul zmieniają się o północy w Polsce)
+  const dzisiajStr = useMemo(() => dzisWarszawa(nowTimestamp), [nowTimestamp]);
 
   const checkUnreadEvents = (events: Wydarzenie[], adminCheck = isAdmin) => {
     if (typeof window === "undefined") return;
@@ -423,7 +477,7 @@ export default function WydarzeniaPage() {
       // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
       // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
       const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
-      const [wydarzeniaRes, klienciRes, progiRes, uczestnicyRes] = await Promise.all([
+      const [wydarzeniaRes, klienciRes, progiRes, uczestnicyRes, cenyDniaRes] = await Promise.all([
         supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true }),
         isAdminEmail(cleanEmail)
           ? supabase.from("klienci").select(KLIENCI_COLS)
@@ -434,7 +488,9 @@ export default function WydarzeniaPage() {
           ? supabase.from("wydarzenia_uczestnicy")
               .select("id, wydarzenie_id, klient_id, imie, nazwisko, email, status_platnosci, cena, cena_opis, zadatek_data, calosc_data")
               .order("kolejnosc", { ascending: true }).order("id", { ascending: true })
-          : supabase.rpc("wydarzenia_lista_uczestnikow")
+          : supabase.rpc("wydarzenia_lista_uczestnikow"),
+        // cena dziś i jutro (liczona w bazie według czasu polskiego)
+        supabase.rpc("wydarzenia_ceny_dnia")
       ]);
       setCurrentUserEmail(cleanEmail);
       
@@ -486,6 +542,7 @@ export default function WydarzeniaPage() {
           )
         }));
 
+        ustawCenyDnia(cenyDniaRes.data, cenyDniaRes.error);
         setWydarzenia(enrichedEvents);
         checkUnreadEvents(enrichedEvents, adminRole);
         if (selectedEvent) {
@@ -573,7 +630,8 @@ export default function WydarzeniaPage() {
       discountValue = activeDiscountDetails.amount!;
     }
     
-    const finalPrice = Math.max(0, basePrice - discountValue);
+    // rabat liczony od ceny dnia, zaokrąglony do pełnej złotówki
+    const finalPrice = Math.max(0, Math.round(basePrice - discountValue));
     
     return {
       originalPrice,
@@ -1186,7 +1244,10 @@ export default function WydarzeniaPage() {
               data_do: p.data_do,
               liczba_miejsc: currentPlaces,
               miejsca_poczatkowe: initialPlaces,
-              kolejnosc: idx + 1
+              kolejnosc: idx + 1,
+              // dzień wyprzedania puli zostaje (od niego startuje następna pula); wysyłany tylko, gdy jest
+              // (pule z miejscami – bez tego pola; brak miejsc bez daty – baza wpisze dzisiejszy dzień)
+              ...(currentPlaces <= 0 && p.wyprzedana_dnia ? { wyprzedana_dnia: p.wyprzedana_dnia } : {})
             };
           });
 
@@ -1326,6 +1387,52 @@ export default function WydarzeniaPage() {
     setIsViewModalOpen(true);
   };
 
+  // Stan sprzedaży wydarzenia: bieżąca pula, cena dnia (z bazy), licznik i cena jutro
+  const stanCenyWydarzenia = (w: Wydarzenie, progi: ProgCenowy[]) => {
+    const c = cenyDnia[Number(w.id)];
+    const dzis = c?.dzis && c.dzis.etap !== "brak_pul" ? c.dzis : null;
+    const cenaKoncowa = w.cena || (progi.length > 0 ? progi[progi.length - 1].cena : "");
+    if (!dzis) {
+      // bez ceny z bazy (np. pule z samym tekstem „Wkrótce”) – jak dotąd
+      const prog = getActiveProgCenowy(progi, dzisiajStr);
+      return {
+        prog,
+        etap: prog ? "trwa" : null,
+        cena: prog?.cena || cenaKoncowa,
+        licznikTyp: prog ? "koniec" : null,
+        licznik: prog ? formatCountdownToEndOfDay(prog.data_do, nowTimestamp) : null,
+        jutro: null as string | null,
+        jutroBezZmian: false
+      };
+    }
+    const prog = progi.find((p) => p.id != null && Number(p.id) === Number(dzis.pula_id)) || null;
+    if (dzis.etap === "trwa") {
+      const j = c?.jutro && c.jutro.etap === "trwa" ? c.jutro : null;
+      return {
+        prog,
+        etap: "trwa",
+        cena: formatCenaZl(dzis.cena),
+        licznikTyp: "koniec",
+        licznik: formatCountdownToEndOfDay(dzis.pula_koniec, nowTimestamp),
+        jutro: j ? formatCenaZl(j.cena) : null,
+        jutroBezZmian: Boolean(j && Math.round(Number(j.cena)) === Math.round(Number(dzis.cena)))
+      };
+    }
+    if (dzis.etap === "przed") {
+      return {
+        prog,
+        etap: "przed",
+        cena: formatCenaZl(dzis.cena),
+        licznikTyp: "start",
+        licznik: formatCountdownToStartOfDay(dzis.sprzedaz_start, nowTimestamp),
+        jutro: null as string | null,
+        jutroBezZmian: false
+      };
+    }
+    // sprzedaż zakończona (brak miejsc albo terminy pul minęły)
+    return { prog: null, etap: "koniec", cena: cenaKoncowa, licznikTyp: null, licznik: null, jutro: null as string | null, jutroBezZmian: false };
+  };
+
   const EventCard = ({ w, isPast = false }: { w: Wydarzenie; isPast?: boolean }) => {
     const zamkniete = isZapisyZamkniete(w);
     const unread = !isPast && isEventUnread(w);
@@ -1335,9 +1442,10 @@ export default function WydarzeniaPage() {
     const oplaconeCaloscCount = Array.isArray(w.uczestnicy) ? w.uczestnicy.filter(u => u.status_platnosci === "calosc").length : 0;
     
     const sortedCardProgi = getSortedProgi(w.progi_cenowe);
-    const activeCardProg = getActiveProgCenowy(sortedCardProgi, dzisiajStr);
-    const activeCardCountdown = !isPast && activeCardProg ? formatCountdownToEndOfDay(activeCardProg.data_do, nowTimestamp) : null;
-    const effectiveCardPrice = activeCardProg?.cena || w.cena || (sortedCardProgi.length > 0 ? sortedCardProgi[sortedCardProgi.length - 1].cena : "");
+    const stanCard = stanCenyWydarzenia(w, sortedCardProgi);
+    const activeCardProg = stanCard.prog;
+    const activeCardCountdown = !isPast ? stanCard.licznik : null;
+    const effectiveCardPrice = stanCard.cena;
     const eventPriceDetails = !isPast ? calculateDiscountedPrice(effectiveCardPrice) : null;
     const cardBonusStatus = !isPast ? getBonusCaloscStatus(w, dzisiajStr) : "hidden";
 
@@ -1406,15 +1514,27 @@ export default function WydarzeniaPage() {
 
           <p className="text-sm text-slate-500 line-clamp-2 flex-grow">{w.opis || "Brak dodatkowego opisu."}</p>
 
-          {/* LICZNIK ODLICZAJĄCY DO KOŃCA AKTYWNEGO PROGU */}
-          {activeCardCountdown && activeCardProg && !isPast && (
-            <div className="mt-3 bg-gradient-to-r from-amber-500/15 to-orange-500/15 border border-amber-300/80 px-3 py-1.5 rounded-xl flex items-center justify-between gap-2">
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1">
-                <span>⏳</span> Do końca puli:
-              </span>
-              <span className="text-[11px] font-black text-amber-950 tabular-nums">
-                {activeCardCountdown}
-              </span>
+          {/* LICZNIK: START SPRZEDAŻY ALBO KONIEC PULI + CENA JUTRO */}
+          {activeCardCountdown && !isPast && (
+            <div data-licznik-puli className="mt-3 bg-gradient-to-r from-amber-500/15 to-orange-500/15 border border-amber-300/80 px-3 py-1.5 rounded-xl space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1">
+                  <span>{stanCard.licznikTyp === "start" ? "🚀" : "⏳"}</span> {stanCard.licznikTyp === "start" ? "Sprzedaż startuje za:" : "Koniec puli za:"}
+                </span>
+                <span className="text-[11px] font-black text-amber-950 tabular-nums">
+                  {activeCardCountdown}
+                </span>
+              </div>
+              {stanCard.jutro && (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-amber-900 flex items-center gap-1">
+                    <span>📈</span> Jutro cena:
+                  </span>
+                  <span className="text-[11px] font-black text-amber-950 tabular-nums">
+                    {stanCard.jutro}{stanCard.jutroBezZmian ? " (bez zmian)" : ""}
+                  </span>
+                </div>
+              )}
             </div>
           )}
           
@@ -1423,13 +1543,7 @@ export default function WydarzeniaPage() {
             <div className="mt-2.5 space-y-1.5">
               {sortedCardProgi.map((prog, idx) => {
                 const unavailable = isProgUnavailable(prog, dzisiajStr);
-                const isCurrent =
-                  !unavailable &&
-                  activeCardProg !== null &&
-                  activeCardProg.data_do === prog.data_do &&
-                  (activeCardProg.data_od || "") === (prog.data_od || "") &&
-                  activeCardProg.cena === prog.cena &&
-                  activeCardProg.liczba_miejsc === prog.liczba_miejsc;
+                const isCurrent = !unavailable && stanCard.etap === "trwa" && activeCardProg === prog;
                 const stats = getProgAvailabilityStats(prog);
 
                 return (
@@ -1447,7 +1561,9 @@ export default function WydarzeniaPage() {
                       <span className="truncate">
                         🏷️ {formatProgZakres(prog)} ({stats.remaining}{stats.total > stats.remaining ? `/${stats.total}` : ""} miejsc)
                       </span>
-                      <span className="font-black shrink-0">{prog.cena}</span>
+                      <span className="font-black shrink-0">
+                        {isCurrent && cenyDnia[Number(w.id)]?.dzis?.etap === "trwa" ? `dziś ${stanCard.cena}` : prog.cena}
+                      </span>
                     </div>
 
                     {!unavailable && stats.total > 0 && (
@@ -1506,7 +1622,7 @@ export default function WydarzeniaPage() {
           <div className="mt-4 pt-4 border-t border-sky-50 flex items-center justify-between relative">
             <div className="flex flex-col">
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                {activeCardProg && !isPast ? "Aktualna cena" : "Cena wydarzenia"}
+                {!isPast && stanCard.etap === "przed" ? "Cena na start" : activeCardProg && !isPast ? "Aktualna cena" : "Cena wydarzenia"}
               </span>
               {activeDiscountDetails && eventPriceDetails?.discountAmount && eventPriceDetails.discountAmount > 0 && !isAdmin && !isPast ? (
                 <div className="flex flex-col mt-0.5">
@@ -1553,11 +1669,10 @@ export default function WydarzeniaPage() {
   const mapsLink = selectedEvent ? getGoogleMapsLink(selectedEvent?.google_maps_url, selectedEvent?.zbiorka) : null;
   
   const sortedSelectedProgi = selectedEvent ? getSortedProgi(selectedEvent.progi_cenowe) : [];
-  const activeSelectedProg = selectedEvent ? getActiveProgCenowy(sortedSelectedProgi, dzisiajStr) : null;
-  const activeSelectedCountdown = activeSelectedProg ? formatCountdownToEndOfDay(activeSelectedProg.data_do, nowTimestamp) : null;
-  const effectiveSelectedCena = selectedEvent
-    ? (activeSelectedProg?.cena || selectedEvent.cena || (sortedSelectedProgi.length > 0 ? sortedSelectedProgi[sortedSelectedProgi.length - 1].cena : ""))
-    : "";
+  const stanSelected = selectedEvent ? stanCenyWydarzenia(selectedEvent, sortedSelectedProgi) : null;
+  const activeSelectedProg = stanSelected?.prog ?? null;
+  const activeSelectedCountdown = stanSelected?.licznik ?? null;
+  const effectiveSelectedCena = stanSelected?.cena ?? "";
   const priceDetails = selectedEvent ? calculateDiscountedPrice(effectiveSelectedCena) : null;
   const selectedBonusStatus = getBonusCaloscStatus(selectedEvent, dzisiajStr);
 
@@ -1752,7 +1867,7 @@ export default function WydarzeniaPage() {
                   )}
                   <div className="w-full z-10 relative">
                     <div className="text-[10px] font-bold text-amber-500 uppercase tracking-widest leading-tight">
-                      {activeSelectedProg ? "Aktualna cena" : "Cena całkowita"}
+                      {stanSelected?.etap === "przed" ? "Cena na start" : activeSelectedProg ? "Aktualna cena" : "Cena całkowita"}
                     </div>
                     {activeSelectedProg ? (
                       <div className="text-[9px] font-semibold text-amber-600 mt-0.5 leading-tight">
@@ -1884,10 +1999,18 @@ export default function WydarzeniaPage() {
                       <span className="text-lg">🏷️</span> Pule cenowe i dostępność miejsc
                     </h3>
 
-                    {activeSelectedCountdown && activeSelectedProg ? (
-                      <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full bg-amber-500 text-slate-950 shadow-2xs self-start sm:self-auto">
-                        <span>⏳</span>
-                        <span>Koniec aktualnej puli za: {activeSelectedCountdown}</span>
+                    {activeSelectedCountdown ? (
+                      <div data-licznik-puli className="flex flex-col items-start sm:items-end gap-1 self-start sm:self-auto">
+                        <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full bg-amber-500 text-slate-950 shadow-2xs">
+                          <span>{stanSelected?.licznikTyp === "start" ? "🚀" : "⏳"}</span>
+                          <span>{stanSelected?.licznikTyp === "start" ? "Sprzedaż startuje za" : "Koniec aktualnej puli za"}: {activeSelectedCountdown}</span>
+                        </div>
+                        {stanSelected?.jutro && (
+                          <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider px-3 py-1 rounded-full bg-amber-100 text-amber-950 border border-amber-300">
+                            <span>📈</span>
+                            <span>Jutro cena: {stanSelected.jutro}{stanSelected.jutroBezZmian ? " (bez zmian)" : ""}</span>
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <span className="text-[10px] font-black uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 self-start sm:self-auto">
@@ -1901,14 +2024,10 @@ export default function WydarzeniaPage() {
                       const isExpired = Boolean(prog.data_do && prog.data_do < dzisiajStr);
                       const isSoldOut = Number(prog.liczba_miejsc) <= 0;
                       const unavailable = isExpired || isSoldOut;
-                      const isCurrent =
-                        !unavailable &&
-                        activeSelectedProg !== null &&
-                        activeSelectedProg.data_do === prog.data_do &&
-                        (activeSelectedProg.data_od || "") === (prog.data_od || "") &&
-                        activeSelectedProg.cena === prog.cena &&
-                        activeSelectedProg.liczba_miejsc === prog.liczba_miejsc;
-                      const progDiscounted = !unavailable ? calculateDiscountedPrice(prog.cena) : null;
+                      const isCurrent = !unavailable && stanSelected?.etap === "trwa" && activeSelectedProg === prog;
+                      // w bieżącej puli – cena dnia (rośnie codziennie), w pozostałych – cena puli
+                      const cenaWiersza = isCurrent && selectedEvent && cenyDnia[Number(selectedEvent.id)]?.dzis?.etap === "trwa" ? effectiveSelectedCena : prog.cena;
+                      const progDiscounted = !unavailable ? calculateDiscountedPrice(cenaWiersza) : null;
                       const stats = getProgAvailabilityStats(prog);
 
                       return (
@@ -1957,12 +2076,12 @@ export default function WydarzeniaPage() {
                                 <>
                                   {activeDiscountDetails && progDiscounted?.discountAmount && progDiscounted.discountAmount > 0 && !isAdmin ? (
                                     <div className="flex items-baseline gap-1.5">
-                                      <span className="line-through text-slate-400 text-xs font-bold">{prog.cena}</span>
+                                      <span className="line-through text-slate-400 text-xs font-bold">{cenaWiersza}</span>
                                       <span className="font-black text-emerald-600 text-sm sm:text-base">{progDiscounted.finalPriceStr}</span>
                                     </div>
                                   ) : (
                                     <span className="font-black text-sky-950 text-sm sm:text-base">
-                                      {prog.cena}
+                                      {cenaWiersza !== prog.cena ? `dziś ${cenaWiersza}` : prog.cena}
                                     </span>
                                   )}
                                   {isCurrent ? (
@@ -2792,7 +2911,7 @@ export default function WydarzeniaPage() {
 
                     <div className="text-[11px] text-amber-900 font-bold bg-white/80 border border-amber-200/80 px-3 py-2 rounded-xl flex items-center gap-2">
                       <span>ℹ️</span>
-                      <span>Klubowiczom wyświetli się informacja o kolejności wpłaty zadatku, licznik czasu do końca puli oraz pasek dostępności miejsc.</span>
+                      <span>Klubowiczom wyświetli się licznik do startu sprzedaży albo do końca puli, cena na jutro oraz pasek dostępności miejsc. Cena rośnie codziennie: różnica do ceny następnej puli jest dzielona na dni puli (do pełnej złotówki). Gdy pula wyprzeda się wcześniej, następna startuje od razu. Ostatnia pula ma stałą cenę – jeśli cena ma rosnąć do dnia wydarzenia, dodaj ostatni próg z datą wydarzenia i ceną docelową.</span>
                     </div>
                   </div>
                 )}

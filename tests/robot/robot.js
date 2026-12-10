@@ -902,6 +902,104 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
   }
 }
 
+// Wydarzenia krok 4 (10.12.2026): cena rosnąca codziennie + liczniki „Sprzedaż startuje za…”, „Koniec puli za…”, „Jutro cena”.
+// Wydarzenie A: pula 1 (1000 zł) od 2 dni temu do +7 dni (10 dni), pula 2 (1100 zł) → dziś 1020, jutro 1030.
+// Wydarzenie B: sprzedaż od +3 dni → „Sprzedaż startuje za…”. Potem wyprzedanie puli 1 → pula 2 startuje od razu.
+async function flowWydarzeniaCenaDnia(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytulA = `${stamp()} obóz cena dnia`, tytulB = `${stamp()} obóz przed startem`;
+  const dodajW = async (tytul) => {
+    const r = await rest('wydarzenia', 'post', { tytul, cena: 'Planowana', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), opis: 'test ceny dnia' }, tokA);
+    return Array.isArray(r) && r[0] ? r[0].id : null;
+  };
+  const widA = await dodajW(tytulA), widB = await dodajW(tytulB);
+  if (!widA || !widB) { record('admin', 'czynność', 'wydarzenia: cena dnia – dodanie wydarzeń testowych', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const pule = await rest('wydarzenia_progi_cenowe', 'post', [
+      { wydarzenie_id: widA, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(7), liczba_miejsc: 5, miejsca_poczatkowe: 5, kolejnosc: 1 },
+      { wydarzenie_id: widA, cena: '1100 PLN', data_od: dzisWarszawa(8), data_do: dzisWarszawa(20), liczba_miejsc: 4, miejsca_poczatkowe: 4, kolejnosc: 2 },
+      { wydarzenie_id: widB, cena: '900', data_od: dzisWarszawa(3), data_do: dzisWarszawa(10), liczba_miejsc: 6, miejsca_poczatkowe: 6, kolejnosc: 1 },
+      { wydarzenie_id: widB, cena: '950', data_od: dzisWarszawa(11), data_do: dzisWarszawa(20), liczba_miejsc: 6, miejsca_poczatkowe: 6, kolejnosc: 2 },
+    ], tokA);
+    const p1A = Array.isArray(pule) ? pule.find(p => p.wydarzenie_id === widA && p.kolejnosc === 1) : null;
+    const p2A = Array.isArray(pule) ? pule.find(p => p.wydarzenie_id === widA && p.kolejnosc === 2) : null;
+
+    // 1. cena liczona w bazie: A dziś 1020 / jutro 1030, B przed startem; gość nie ma dostępu
+    const ceny = await rest('rpc/wydarzenia_ceny_dnia', 'post', {}, tokK) || [];
+    const cA = Array.isArray(ceny) ? ceny.find(r => r.wydarzenie_id === widA) : null;
+    const cB = Array.isArray(ceny) ? ceny.find(r => r.wydarzenie_id === widB) : null;
+    const gosc = await rest('rpc/wydarzenia_ceny_dnia', 'post', {}, TEST_ANON);
+    record('klubowicz', 'czynność', 'wydarzenia: cena rośnie codziennie (1000 → 1100 zł w 10 dni: dziś 1020, jutro 1030), przed startem sprzedaży – data startu; gość bez dostępu',
+      cA?.dzis?.etap === 'trwa' && Number(cA.dzis.cena) === 1020 && Number(cA?.jutro?.cena) === 1030 && cA.dzis.pula_id === p1A?.id
+        && cB?.dzis?.etap === 'przed' && cB.dzis.sprzedaz_start === dzisWarszawa(3) && Number(cB.dzis.cena) === 900
+        && !Array.isArray(gosc),
+      { note: `A ${JSON.stringify(cA?.dzis)} jutro ${cA?.jutro?.cena} | B ${JSON.stringify(cB?.dzis)} | gość ${Array.isArray(gosc) ? 'DOSTĘP' : 'odmowa'}` });
+
+    // 2. ekran klubowicza: liczniki na kafelkach i w oknie wydarzenia
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    const kafelek = (t) => page.locator('div.rounded-3xl').filter({ hasText: t }).filter({ has: page.locator('[data-licznik-puli]') }).last();
+    await kafelek(tytulA).waitFor({ timeout: 20000 });
+    await kafelek(tytulA).getByText(/Jutro cena/i).first().waitFor({ timeout: 15000 }).catch(() => {});
+    const tekstA = (await kafelek(tytulA).innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const tekstB = (await kafelek(tytulB).innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenia_cena_dnia.png'), fullPage: true }).catch(() => {});
+    await page.getByText(tytulA).first().click({ timeout: 15000 });
+    await page.getByText(/Koniec aktualnej puli za/).first().waitFor({ timeout: 15000 }).catch(() => {});
+    const okno = (await page.locator('[data-licznik-puli]').last().innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const oknoPule = (await page.getByText(/Pule cenowe i dostępność miejsc/).first().locator('xpath=ancestor::div[contains(@class,"space-y-4")][1]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenia_cena_dnia_okno.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: ekran – „Koniec puli za…” i „Jutro cena: 1030 PLN”, w bieżącej puli „dziś 1020 PLN”; przed startem „Sprzedaż startuje za…” i „Cena na start”',
+      /Koniec puli za/i.test(tekstA) && /Jutro cena/i.test(tekstA) && tekstA.includes('1030 PLN') && tekstA.includes('dziś 1020 PLN')
+        && /Sprzedaż startuje za/i.test(tekstB) && /Cena na start/i.test(tekstB) && tekstB.includes('900 PLN')
+        && /Koniec aktualnej puli za/i.test(okno) && /Jutro cena: 1030 PLN/i.test(okno) && oknoPule.includes('1020 PLN'),
+      { note: `A: ${tekstA.slice(0, 220)} | B: ${tekstB.slice(0, 160)} | okno: ${okno.slice(0, 120)}` });
+    await page.close().catch(() => {});
+
+    // 3. wyprzedanie puli 1 (wczoraj) – pula 2 startuje od razu po swojej cenie; dzień wyprzedania zapisuje baza
+    await rest(`wydarzenia_progi_cenowe?id=eq.${p1A?.id}`, 'patch', { liczba_miejsc: 0, wyprzedana_dnia: dzisWarszawa(-1) }, tokA);
+    const cenyPo = await rest('rpc/wydarzenia_ceny_dnia', 'post', {}, tokK) || [];
+    const cA2 = Array.isArray(cenyPo) ? cenyPo.find(r => r.wydarzenie_id === widA) : null;
+    record('klubowicz', 'czynność', 'wydarzenia: pula wyprzedana przed terminem – następna pula startuje od razu (1100 zł, ostatnia pula – cena stała)',
+      cA2?.dzis?.etap === 'trwa' && cA2.dzis.pula_id === p2A?.id && Number(cA2.dzis.cena) === 1100 && cA2.dzis.pula_start === dzisWarszawa(-1) && Number(cA2?.jutro?.cena) === 1100,
+      { note: JSON.stringify(cA2) });
+
+    // 4. administrator zapisuje wydarzenie w formularzu – dzień wyprzedania puli zostaje (pule są zapisywane od nowa)
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta = pA.locator('div').filter({ hasText: tytulA }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3000);
+    // formularz usuwa i dodaje pule od nowa – czekamy, aż obie wrócą
+    let puleA = [];
+    for (let i = 0; i < 10; i++) {
+      puleA = await rest(`wydarzenia_progi_cenowe?select=cena,liczba_miejsc,wyprzedana_dnia&wydarzenie_id=eq.${widA}&order=kolejnosc`, 'get', undefined, tokA) || [];
+      if (puleA.length === 2) break;
+      await pA.waitForTimeout(1000);
+    }
+    const cenyPo2 = await rest('rpc/wydarzenia_ceny_dnia', 'post', {}, tokK) || [];
+    const cA3 = Array.isArray(cenyPo2) ? cenyPo2.find(r => r.wydarzenie_id === widA) : null;
+    record('admin', 'czynność', 'wydarzenia: zapis formularza – wyprzedana pula zachowuje dzień wyprzedania, cena dnia bez zmian',
+      puleA.length === 2 && puleA[0].liczba_miejsc === 0 && puleA[0].wyprzedana_dnia === dzisWarszawa(-1) && puleA[1].wyprzedana_dnia == null
+        && Number(cA3?.dzis?.cena) === 1100 && cA3?.dzis?.pula_start === dzisWarszawa(-1),
+      { note: `${JSON.stringify(puleA)} | ${JSON.stringify(cA3?.dzis)}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_cena_dnia_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: cena dnia – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=in.(${widA},${widB})`, 'delete', undefined, tokA);
+  }
+}
+
 // RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
 // Przepis „cudzy” dodaje administrator, „własny” – klubowicz. Wszystko jest sprzątane na końcu.
 async function flowRecipes() {
@@ -6827,7 +6925,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -6858,6 +6956,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_POLECENIE) await flowRegistrationReferral(b, shotsDir);
     if (process.env.ONLY_WYDARZENIE) { await flowWydarzenieKlubu(b, shotsDir); await flowAutomatyczneZapisyWydarzenie(b, shotsDir); }
     if (process.env.ONLY_WYDARZENIA_UCZESTNICY) await flowWydarzeniaUczestnicy(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_CENA_DNIA) await flowWydarzeniaCenaDnia(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
@@ -7085,6 +7184,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowAdminOplataRaty(browser, shotsDir);
   await flowKarnetAutopay(browser, shotsDir);
   await flowWydarzeniaUczestnicy(browser, shotsDir);
+  await flowWydarzeniaCenaDnia(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
   await flowBezZapisuKarnetuZPrzegladarki(browser, shotsDir);

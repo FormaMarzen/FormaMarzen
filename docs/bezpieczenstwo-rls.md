@@ -673,3 +673,17 @@ właściciela 10.12: w Świeradowie wszyscy zapłacili 1080 zł), bez dat wpłat
 jako kopia zapasowa (usunięcie osobno, po zgodzie właściciela; do tego czasu jest nadal widoczne przez API dla
 zalogowanych). Robot: `ONLY_WYDARZENIA_UCZESTNICY` (5 sprawdzeń, także ekran admina, klubowicza i trenera).
 Cofnięcie: `supabase/rollback/20261231100000_wydarzenia_uczestnicy.sql`.
+
+**10.12.2026 – cena wydarzenia rosnąca codziennie + liczniki (migracja `20261231110000_wydarzenia_cena_dnia`):**
+przed zmianą cena skakała tylko na granicy puli, a stronę „aktualnej puli” liczyła przeglądarka według daty UTC. Teraz
+cenę na dany dzień liczy baza (`wydarzenie_cena_dnia(wydarzenie, dzień)`, czas polski): różnica między ceną bieżącej
+puli a ceną następnej dzielona na dni bieżącej puli, do pełnej złotówki; ostatnia pula – cena stała; pula wyprzedana
+przed terminem → następna startuje od razu, a jej różnica rozkłada się na dni, które zostały. Dzień wyprzedania puli
+zapisuje wyzwalacz w nowej kolumnie `wydarzenia_progi_cenowe.wyprzedana_dnia` (po dodaniu miejsc – znika; formularz
+wydarzenia przy zapisie go zachowuje). Strona pobiera cenę dziś i jutro funkcją `wydarzenia_ceny_dnia()` (tylko
+zalogowani; funkcje działają z uprawnieniami wywołującego – odczyt pul jak dotąd) i pokazuje „Sprzedaż startuje za…”,
+„Koniec puli za…” i „Jutro cena: …”; o północy (czas polski) cena odświeża się sama. Pule z ceną-tekstem (np.
+„Wkrótce”) – jak dotąd. Rabat obozowy na ekranie – od ceny dnia, do pełnej złotówki. Sprawdzone na TEST (SQL): ceny
+dzień po dniu na pulach jak w Wałczu (1000/1150/1250), wyprzedanie puli, wyzwalacz, gość – odmowa. Robot:
+`ONLY_WYDARZENIA_CENA_DNIA` (4 sprawdzenia, także ekran klubowicza i zapis formularza przez administratora).
+Cofnięcie: `supabase/rollback/20261231110000_wydarzenia_cena_dnia.sql`.
