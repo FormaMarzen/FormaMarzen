@@ -697,6 +697,19 @@ async function flowCzat() {
   }
 }
 
+// Przypomnienia o dopłacie reszty za wydarzenie (migracja 20261230090000): wysyła tylko harmonogram serwera.
+// Nikt z aplikacji (gość, klubowicz, trener, administrator) nie uruchamia wysyłki ani podglądu listy.
+async function flowWydarzeniaPrzypomnienia() {
+  const blad = r => (r && typeof r === 'object' && !Array.isArray(r) && (r.code || r.message)) ? String(r.message || r.code) : '';
+  const wyniki = {};
+  for (const [kto, tok] of [['gość', TEST_ANON], ['klubowicz', await tokenFor('klubowicz')], ['trener', await tokenFor('trener')], ['admin', await tokenFor('admin')]]) {
+    wyniki[kto] = await rest('rpc/wydarzenia_przypomnij_reszte', 'post', { p_wykonaj: false }, tok);
+  }
+  const ok = Object.values(wyniki).every(r => !!blad(r) && !r?.lista);
+  record('klubowicz', 'zabezpieczenie', 'wydarzenia: przypomnienia o dopłacie wysyła tylko serwer (gość, klubowicz, trener i admin z aplikacji – odmowa)', ok,
+    { note: Object.entries(wyniki).map(([k, r]) => `${k}: ${blad(r).slice(0, 30) || 'BRAK ODMOWY'}`).join(' | ') });
+}
+
 // RLS punkt D, grupa 2 (03.12): przepisy i oceny w Bazie wiedzy.
 // Przepis „cudzy” dodaje administrator, „własny” – klubowicz. Wszystko jest sprzątane na końcu.
 async function flowRecipes() {
@@ -6729,6 +6742,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_WYDARZENIA_PRZYPOMNIENIA) {
+    await flowWydarzeniaPrzypomnienia();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_CZAT) {
     await flowCzat();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -6747,6 +6765,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await flowObserwacjaKlienci();
     await flowRecipes();
     await flowCzat();
+    await flowWydarzeniaPrzypomnienia();
     await flowNotificationsDb();
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
@@ -6819,6 +6838,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowObserwacjaKlienci();
   await flowRecipes();
   await flowCzat();
+  await flowWydarzeniaPrzypomnienia();
   await flowNotificationsDb();
   await flowRedukcjaDb();
   await flowOdziezSklepDb();

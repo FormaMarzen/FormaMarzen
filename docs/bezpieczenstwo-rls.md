@@ -630,3 +630,17 @@ polecenia, wyzwania, przypomnienia o wydarzeniach) – przeniesienie ich na serw
 przeglądarka administratora (klubowicz nie widzi cudzych wiadomości, więc przypomnienie wychodziłoby wielokrotnie).
 Robot: nowy przepływ `ONLY_CZAT` (35 sprawdzeń: gość, klubowicz, trener, administrator, grupy), odczyty i sprzątanie
 czatu w innych przepływach – jako administrator. Cofnięcie: `supabase/rollback/20261229090000_czat_zasady_dostepu.sql`.
+
+**10.12.2026 – przypomnienia o dopłacie reszty za wydarzenie z serwera (migracja `20261230090000_wydarzenia_przypomnienia_reszta`):**
+decyzja właściciela 10.12 – przypomnienia ma wysyłać system o stałej porze, a nie przeglądarka po otwarciu zakładki
+Wydarzenia. Nowa funkcja `wydarzenia_przypomnij_reszte(p_wykonaj, p_teraz)` (tylko serwer – odebrana `public`, `anon`,
+`authenticated`; harmonogram `wydarzenia-przypomnienia-reszta` co godzinę, minuta 2, działa 9:00–21:59, tylko gdy jest
+pg_cron): 5 i 2 dni przed terminem „reszta_do” wiadomość na czacie od „Forma Marzeń (System)” i push (przez
+`/api/karnety-koniec`, kliknięcie otwiera Wydarzenia) do uczestników bez statusu „całość”. Odbiorca: numer klienta przy
+uczestniku, a gdy go brak – klubowicz o tym samym e-mailu. Każde przypomnienie raz (dziennik `karnety_powiadomienia`,
+rodzaje `wydarzenie_reszta_5` i `wydarzenie_reszta_2`, klucz: wydarzenie + termin – zmiana terminu daje nowe
+przypomnienie). Na razie bez kwoty (aplikacja nie zapisuje ceny i rabatu uczestnika – dojdzie przy przebudowie płatności
+wydarzeń). Z zakładki Wydarzenia usunięto wysyłanie przypomnień z przeglądarki. Sprawdzone na TEST: 8:00 – nic; 10:00 –
+2 osoby (dubel jednej osoby, „całość” i nieznany e-mail pominięte); drugie wywołanie – 0; 2 dni przed – 2; po dopłacie –
+1; 4 dni przed – 0; nowy termin – nowe przypomnienie. Robot: `ONLY_WYDARZENIA_PRZYPOMNIENIA` (odmowa dla gościa,
+klubowicza, trenera i administratora). Cofnięcie: `supabase/rollback/20261230090000_wydarzenia_przypomnienia_reszta.sql`.

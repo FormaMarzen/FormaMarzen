@@ -369,72 +369,6 @@ export default function WydarzeniaPage() {
     setHasUnreadEvents(false);
   };
 
-  const sprawdzIwyslijPrzypomnieniaPlatnosci = async (events: Wydarzenie[], bazaKlubowiczow: KlientBaza[]) => {
-    const dzisiaj = new Date();
-    dzisiaj.setHours(0, 0, 0, 0);
-
-    for (const w of events) {
-      if (!w.reszta_do || !Array.isArray(w.uczestnicy) || w.uczestnicy.length === 0) continue;
-
-      const terminReszty = new Date(w.reszta_do);
-      terminReszty.setHours(0, 0, 0, 0);
-
-      const diffTime = terminReszty.getTime() - dzisiaj.getTime();
-      const diffDays = Math.round(diffTime / (1000 * 60 * 60 * 24));
-
-      if (diffDays === 5 || diffDays === 2) {
-        const nieoplaceni = w.uczestnicy.filter(u => u.status_platnosci !== "calosc");
-        const activeProg = getActiveProgCenowy(w.progi_cenowe, dzisiajStr);
-        const kwotaBazowa = activeProg?.cena || w.cena;
-        const kwotaReszty = obliczReszteKwoty(kwotaBazowa, w.zadatek);
-        const formatTerminu = formatDatePL(w.reszta_do);
-
-        for (const u of nieoplaceni) {
-          let recipientId: number | null = u.id ? Number(u.id) : null;
-          
-          if (!recipientId && u.email) {
-            const foundClient = bazaKlubowiczow.find(k => k.email && k.email.toLowerCase() === u.email?.toLowerCase());
-            if (foundClient) {
-              recipientId = Number(foundClient.id);
-            }
-          }
-
-          if (!recipientId) continue;
-
-          const tresc = diffDays === 5
-            ? `⚠️ Przypomnienie o płatności: Zbliża się termin uregulowania reszty kwoty (${kwotaReszty}) za wydarzenie "${w.tytul}". Ostateczny termin mija za 5 dni (${formatTerminu}). Prosimy o wpłatę.`
-            : `🚨 PILNE Przypomnienie: Za 2 dni (${formatTerminu}) upływa ostateczny termin dopłaty reszty kwoty (${kwotaReszty}) za udział w wydarzeniu "${w.tytul}".`;
-
-          try {
-            const { data: existing } = await supabase
-              .from("czat_wiadomosci")
-              .select("id")
-              .eq("nadawca_id", 5000)
-              .eq("odbiorca_id", recipientId)
-              .ilike("tresc", `%${w.tytul}%`)
-              .gte("created_at", `${dzisiajStr}T00:00:00.000Z`)
-              .limit(1);
-
-            if (!existing || existing.length === 0) {
-              await supabase.from("czat_wiadomosci").insert([
-                {
-                  nadawca_id: 5000,
-                  nadawca_nazwa: "Forma Marzeń",
-                  odbiorca_id: recipientId,
-                  tresc: tresc,
-                  przeczytana: false,
-                  created_at: new Date().toISOString()
-                }
-              ]);
-            }
-          } catch (notifErr) {
-            console.error("Błąd podczas wysyłania wiadomości w czacie:", notifErr);
-          }
-        }
-      }
-    }
-  };
-
   const fetchData = async () => {
     setIsLoading(true);
 
@@ -506,11 +440,7 @@ export default function WydarzeniaPage() {
           const refreshed = enrichedEvents.find((w: Wydarzenie) => w.id === selectedEvent.id);
           if (refreshed) setSelectedEvent(refreshed);
         }
-        // Przypomnienia o dopłacie wysyła tylko przeglądarka administratora: czat jest prywatny,
-        // więc klubowicz nie widzi, czy przypomnienie do innej osoby już wyszło (byłyby duplikaty).
-        if (isAdminEmail(cleanEmail)) {
-          sprawdzIwyslijPrzypomnieniaPlatnosci(enrichedEvents, mappedKlienci);
-        }
+        // Przypomnienia o dopłacie reszty wysyła serwer (wydarzenia_przypomnij_reszte, 5 i 2 dni przed terminem, od 9:00).
       }
     } catch (err) {
       console.error("Błąd podczas pobierania danych:", err);
