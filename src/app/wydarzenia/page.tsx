@@ -3105,6 +3105,10 @@ export default function WydarzeniaPage() {
                           </span>
                         </div>
                       </div>
+                    ) : !enrolledInSelected ? (
+                      <div data-koszulka-tylko-uczestnicy className="bg-slate-50 border border-slate-200 p-4 rounded-2xl text-xs sm:text-sm text-slate-700 font-medium">
+                        👕 Koszulkę do tego wyjazdu zamawiają tylko uczestnicy wyjazdu.
+                      </div>
                     ) : (
                       <div className="bg-gradient-to-br from-indigo-900 to-sky-950 text-white p-5 rounded-2xl shadow-md flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                         <div>

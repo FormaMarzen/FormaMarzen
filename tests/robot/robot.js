@@ -757,7 +757,16 @@ async function flowWydarzeniaZapis() {
     record('admin', 'czynność', 'wydarzenia: administrator zmienia wydarzenie i dodaje próg cenowy',
       poA?.opis === 'opis od administratora' && Array.isArray(prog) && prog.length === 1, { note: `opis ${poA?.opis}, próg ${Array.isArray(prog) ? prog.length : JSON.stringify(prog).slice(0, 80)}` });
 
-    // 3. klubowicz zamawia koszulkę funkcją w bazie: swoje zamówienie, cena z wydarzenia, cudze bez zmian
+    // 3. klubowicz zamawia koszulkę funkcją w bazie: tylko uczestnik wyjazdu (inaczej odmowa – koszulki klubowe są
+    //    swoje zamówienie, cena z wydarzenia, cudze bez zmian
+    const z0 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'L', p_typ: 'męska' }, tokK);
+    const z0zamowienia = ((await stan()).koszulki_zamowienia || []).filter(z => String(z.id) === String(kid)).length;
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: osoba spoza listy uczestników nie zamówi koszulki wyjazdowej',
+      z0?.ok === false && /tylko uczestnicy wyjazdu/.test(z0?.powod || '') && z0zamowienia === 0,
+      { note: `${JSON.stringify(z0)} | zamówienia ${z0zamowienia}` });
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: 'Klient', nazwisko: 'Testowy', email: ACCOUNTS.klubowicz.email, status_platnosci: 'nieoplacone' },
+    ], p_znane: [] }, tokA);
     const z1 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'L', p_typ: 'męska' }, tokK);
     const z2 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'XL', p_typ: 'damska' }, tokK);
     const zG = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'L', p_typ: 'męska' }, TEST_ANON);
@@ -1662,8 +1671,9 @@ async function flowWydarzeniaKoszulkaBonus(browser, shotsDir) {
     await pT.getByText(/Oficjalna koszulka treningowa/i).first().waitFor({ timeout: 15000 }).catch(() => {});
     const tekstT = await tekstStrony(pT);
     const listaT = ((await rest('rpc/wydarzenia_lista_uczestnikow', 'post', {}, tokT)) || []).filter(r => r.wydarzenie_id === wid);
-    record('trener', 'zabezpieczenie', 'wydarzenia: niezapisana osoba widzi moduł koszulek (może zamówić), ale nie cudze koszulki z bonusu',
-      /Oficjalna koszulka treningowa/i.test(tekstT) && /Zamów koszulkę/i.test(tekstT) && !/Koszulki w bonusie za całość/i.test(tekstT)
+    record('trener', 'zabezpieczenie', 'wydarzenia: niezapisana osoba widzi moduł koszulek bez przycisku zamówienia („tylko uczestnicy wyjazdu”) i bez cudzych koszulek z bonusu',
+      /Oficjalna koszulka treningowa/i.test(tekstT) && !/Zamów koszulkę/i.test(tekstT) && /zamawiają tylko uczestnicy wyjazdu/i.test(tekstT)
+        && (await pT.locator('[data-koszulka-tylko-uczestnicy]').count()) === 1 && !/odziez|Odzież/.test(await pT.locator('[data-koszulka-tylko-uczestnicy]').innerText()) && !/Koszulki w bonusie za całość/i.test(tekstT)
         && listaT.length > 0 && listaT.every(r => r.koszulka_rozmiar == null && r.koszulka_cena == null),
       { note: `ekran: ${tekstT.slice(0, 160)} | lista ${JSON.stringify(listaT).slice(0, 200)}` });
     await pT.close().catch(() => {});

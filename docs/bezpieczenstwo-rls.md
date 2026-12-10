@@ -782,3 +782,13 @@ także koszulki z bonusu („🎁 bonus za całość”, opłacone razem z cało
 (pobiera wydarzenia bez nowej kolumny). Sprawdzone na TEST (SQL, wycofane) i robotem: `ONLY_WYDARZENIA_KOSZULKA_BONUS`.
 Cofnięcie: `supabase/rollback/20261231170000_wydarzenia_koszulka_bonus.sql` (cena koszulki niezapłaconej w całości
 odejmowana od ceny osoby, kolumny usunięte).
+
+**10.12.2026 – Wydarzenia: koszulkę wyjazdową zamawia tylko uczestnik.** Migracja
+`20261231180000_wydarzenia_koszulka_tylko_uczestnicy.sql`. `wydarzenie_koszulka_zamow` – jak w
+`20261231090000_wydarzenia_zapis_admin.sql`, plus sprawdzenie, że zamawiający jest na liście uczestników wydarzenia
+(rezerwacja czekająca na wpłatę się nie liczy); inaczej odmowa „Koszulkę do wyjazdu zamawiają tylko uczestnicy
+wyjazdu.” Uprawnienia bez zmian (tylko zalogowani). Strona: osoba spoza listy widzi moduł koszulek bez przycisku
+zamówienia. Koszulki obozowe nie są łączone z zakładką Odzież (bez zmian w Odzieży). Zamówienia dodawane przez
+administratora – bez zmian. Robot: `ONLY_WYDARZENIA_ZAPIS` (odmowa przed zapisem, zamówienie po zapisie),
+`ONLY_WYDARZENIA_KOSZULKA_BONUS` (ekran niezapisanego trenera).
+Cofnięcie: `supabase/rollback/20261231180000_wydarzenia_koszulka_tylko_uczestnicy.sql`.
