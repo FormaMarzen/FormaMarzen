@@ -89,6 +89,28 @@ export async function POST(req: Request) {
       }
     }
 
+    // BEZPIECZEŃSTWO: koszulka na wydarzenie – kwota musi równać się cenie koszulki zapisanej w wydarzeniu
+    if (String(type || '') === 'koszulka_fee') {
+      const { data: sprawdzenie, error: bladSprawdzenia } = await uzytkownik.rpc('wydarzenie_koszulka_przygotuj', {
+        p_wydarzenie_id: Number(wydarzenie_id) || 0,
+        p_klient_id: Number(userId),
+        p_kwota: Math.round(Number(amount) * 100) / 100,
+      });
+      if (bladSprawdzenia) {
+        console.error('[Autopay Init] Sprawdzenie koszulki nie powiodło się:', bladSprawdzenia);
+        return NextResponse.json(
+          { success: false, error: 'Płatność za koszulkę jest chwilowo niedostępna – spróbuj za kilka minut.' },
+          { status: 503 }
+        );
+      }
+      if (!sprawdzenie?.ok) {
+        return NextResponse.json(
+          { success: false, error: `Nie można rozpocząć płatności: ${sprawdzenie?.powod || 'nieprawidłowe dane'}` },
+          { status: 400 }
+        );
+      }
+    }
+
     const serviceId = (process.env.AUTOPAY_SERVICE_ID || '220522').trim();
     const hashKey = (process.env.AUTOPAY_HASH_KEY || '').trim();
     const separator = (process.env.AUTOPAY_HASH_SEPARATOR || '|').trim();

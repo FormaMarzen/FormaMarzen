@@ -644,3 +644,17 @@ wydarzeń). Z zakładki Wydarzenia usunięto wysyłanie przypomnień z przegląd
 2 osoby (dubel jednej osoby, „całość” i nieznany e-mail pominięte); drugie wywołanie – 0; 2 dni przed – 2; po dopłacie –
 1; 4 dni przed – 0; nowy termin – nowe przypomnienie. Robot: `ONLY_WYDARZENIA_PRZYPOMNIENIA` (odmowa dla gościa,
 klubowicza, trenera i administratora). Cofnięcie: `supabase/rollback/20261230090000_wydarzenia_przypomnienia_reszta.sql`.
+
+**10.12.2026 – wydarzenia i progi cenowe zmienia tylko administrator, koszulka z ceną z bazy (migracja `20261231090000_wydarzenia_zapis_admin`):**
+przed zmianą każdy zalogowany mógł dodać, zmienić albo usunąć dowolne wydarzenie (np. listę uczestników, statusy
+płatności, cenę, cudze zamówienia koszulek), a progi cenowe mógł zmieniać każdy, także niezalogowany. Teraz:
+`wydarzenia` i `wydarzenia_progi_cenowe` – odczyt dla zalogowanych (jak dotąd), dodawanie, zmiana i usuwanie tylko
+`is_admin()`; niezalogowani bez dostępu. Klubowicz zamawia koszulkę funkcją `wydarzenie_koszulka_zamow(wydarzenie,
+rozmiar, rodzaj)` – tylko swoje zamówienie (dane z jego profilu), cena z wydarzenia, sprawdzenie włączenia i terminu,
+bez nadpisania zamówienia już opłaconego. Start płatności Autopay za koszulkę (`/api/autopay/init`, typ `koszulka_fee`)
+sprawdza w bazie funkcją `wydarzenie_koszulka_przygotuj(wydarzenie, klient, kwota)`: swój profil, kwota = cena koszulki,
+istnieje nieopłacone zamówienie. Webhook Autopay oznacza koszulkę jako opłaconą tylko, gdy wpłata pokrywa cenę; inaczej
+push do administratora. Zasady sprzedaży koszulek (niższa cena przy opłacie całości – decyzja właściciela 10.12) dojdą
+przy przebudowie zapisów na wydarzenia. Sprawdzone na TEST (SQL): zamówienie, zła kwota, cudzy profil, opłacone
+zamówienie, termin minął, administrator zmienia, gość – odmowa. Robot: `ONLY_WYDARZENIA_ZAPIS` (6 sprawdzeń); tabele
+`wydarzenia*` dopisane do odczytów robota jako administrator. Cofnięcie: `supabase/rollback/20261231090000_wydarzenia_zapis_admin.sql`.
