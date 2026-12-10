@@ -111,6 +111,31 @@ export async function POST(req: Request) {
       }
     }
 
+    // BEZPIECZEŃSTWO: zapis na wydarzenie – własny zapis, kwota = zadatek albo pozostała kwota do całości (sprawdza baza);
+    // dane zapisu do rozliczenia bierzemy z bazy, nie z przeglądarki
+    let zapisSprawdzony: Record<string, unknown> | null = null;
+    if (String(type || '') === 'wydarzenie_zapis') {
+      const { data: sprawdzenie, error: bladSprawdzenia } = await uzytkownik.rpc('wydarzenie_platnosc_przygotuj', {
+        p_uczestnik_id: Number(metadata?.uczestnik_id) || 0,
+        p_rodzaj: String(metadata?.rodzaj || ''),
+        p_kwota: Math.round(Number(amount) * 100) / 100,
+      });
+      if (bladSprawdzenia) {
+        console.error('[Autopay Init] Sprawdzenie zapisu na wydarzenie nie powiodło się:', bladSprawdzenia);
+        return NextResponse.json(
+          { success: false, error: 'Płatność za wydarzenie jest chwilowo niedostępna – spróbuj za kilka minut.' },
+          { status: 503 }
+        );
+      }
+      if (!sprawdzenie?.ok || Number(sprawdzenie?.klient_id) !== Number(userId)) {
+        return NextResponse.json(
+          { success: false, error: `Nie można rozpocząć płatności: ${sprawdzenie?.powod || 'zapis dotyczy innego profilu'}` },
+          { status: 400 }
+        );
+      }
+      zapisSprawdzony = sprawdzenie as Record<string, unknown>;
+    }
+
     const serviceId = (process.env.AUTOPAY_SERVICE_ID || '220522').trim();
     const hashKey = (process.env.AUTOPAY_HASH_KEY || '').trim();
     const separator = (process.env.AUTOPAY_HASH_SEPARATOR || '|').trim();
@@ -147,6 +172,7 @@ export async function POST(req: Request) {
     // 5. Budowa połączonych metadanych transakcji
     const combinedMetadata = {
       ...(metadata || {}),
+      ...(String(type || '') === 'wydarzenie_zapis' ? { zapis: zapisSprawdzony } : {}),
       ...(wydarzenie_id ? { wydarzenie_id: Number(wydarzenie_id) } : {}),
       ...(edycja_id ? { edycja_id: Number(edycja_id) } : {}),
       ...(kampania_id ? { kampania_id: String(kampania_id) } : {}),

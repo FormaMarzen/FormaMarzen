@@ -737,6 +737,35 @@ export async function POST(req: Request) {
           );
         }
 
+      // D2. ZAPIS NA WYDARZENIE (zadatek albo całość) – rozlicza baza (wydarzenie_zapis_rozlicz): dane zapisu z chwili
+      // startu płatności, status uczestnika, wpis w transakcjach, wiadomość na czacie. Raz na zamówienie.
+      } else if (transakcja.type === 'wydarzenie_zapis') {
+        const { data: wynikZapisu, error: bladZapisu } = await supabase.rpc('wydarzenie_zapis_rozlicz', { p_order_id: orderID });
+        if (bladZapisu) {
+          // np. funkcji jeszcze nie ma w bazie – płatność zostaje „pending”, Autopay ponowi komunikat
+          throw new Error(`Rozliczenie zapisu na wydarzenie nie powiodło się: ${bladZapisu.message}`);
+        }
+        const wynik = (wynikZapisu || {}) as Record<string, unknown>;
+        rozliczenieKarnetu = wynik;
+        const tytul = String(wynik.tytul || metadata?.zapis?.tytul || 'wydarzenie');
+        const rodzajWplaty = wynik.status === 'calosc' ? 'całość' : 'zadatek';
+        if (wynik.ok && !wynik.juz_rozliczona) {
+          await sendPushToAdmins(
+            wynik.nadmiar ? 'Zapis na wydarzenie – brak miejsca w puli ⚠️' : 'Nowa wpłata za wydarzenie 🏕️',
+            wynik.nadmiar
+              ? `${clientName} opłacił(a) ${tytul} (${transactionAmount.toFixed(2)} PLN) po wygaśnięciu rezerwacji, a w puli zabrakło miejsca – sprawdź listę uczestników.`
+              : `${clientName}: ${tytul} – ${rodzajWplaty} (${transactionAmount.toFixed(2)} PLN, online)`,
+            '/wydarzenia'
+          );
+        } else if (!wynik.ok) {
+          console.error(`[Autopay Webhook] Zapis na wydarzenie NIE rozliczony ${orderID}: ${wynik.powod}`);
+          await sendPushToAdmins(
+            'Płatność za wydarzenie – do sprawdzenia ⚠️',
+            `${clientName}: płatność AutoPay ${transactionAmount.toFixed(2)} PLN za wydarzenie nie została rozliczona (${wynik.powod}). Sprawdź płatność ${orderID}.`,
+            '/wydarzenia'
+          );
+        }
+
       // E/F. ZAKUP / PRZEDŁUŻENIE KARNETU I RATA UMOWY 12M PRZEZ AUTOPAY (etap 3e3)
       // Rozlicza baza (karnet_autopay_rozlicz): bierze dane zapisane przy starcie płatności, jeszcze raz sprawdza cenę
       // i rabaty na aktualnym profilu, część z portfela pobiera z aktualnego stanu. Gdy coś się już nie zgadza –
