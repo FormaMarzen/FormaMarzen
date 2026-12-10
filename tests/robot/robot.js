@@ -1000,6 +1000,53 @@ async function flowWydarzeniaCenaDnia(browser, shotsDir) {
   }
 }
 
+// Wydarzenia (10.12.2026): administrator zmienia liczbę miejsc w puli – liczba wszystkich miejsc puli zmienia się
+// o tyle samo (wcześniej zostawała, więc kafelek pokazywał „6/7”, jakby jedno miejsce się sprzedało).
+async function flowWydarzeniaPuleMiejsca(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tytul = `${stamp()} obóz pule miejsca`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test liczby miejsc w pulach' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: pule – dodanie wydarzenia testowego', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    await rest('wydarzenia_progi_cenowe', 'post', [
+      { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(5), data_do: dzisWarszawa(20), liczba_miejsc: 7, miejsca_poczatkowe: 7, kolejnosc: 1 },
+      // druga pula: 7 miejsc, 2 sprzedane (5 wolnych)
+      { wydarzenie_id: wid, cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 5, miejsca_poczatkowe: 7, kolejnosc: 2 },
+    ], tokA);
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    const pola = pA.locator('input[type="number"][placeholder="np. 5"]');
+    await pola.nth(1).waitFor({ timeout: 10000 });
+    await pola.nth(0).fill('6');
+    await pola.nth(1).fill('4');
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3000);
+    const pule = await rest(`wydarzenia_progi_cenowe?select=liczba_miejsc,miejsca_poczatkowe&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    record('admin', 'czynność', 'wydarzenia: zmiana liczby miejsc w puli zmienia też liczbę wszystkich miejsc (7 → 6 daje 6/6; pula z 2 sprzedanymi: 5 → 4 daje 4/6)',
+      pule.length === 2 && pule[0].liczba_miejsc === 6 && pule[0].miejsca_poczatkowe === 6
+        && pule[1].liczba_miejsc === 4 && pule[1].miejsca_poczatkowe === 6,
+      { note: JSON.stringify(pule) });
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const tekst = await pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last().innerText({ timeout: 15000 }).catch(() => '');
+    record('admin', 'czynność', 'wydarzenia: kafelek po zmianie liczby miejsc – bez fałszywie sprzedanego miejsca („6/7”)',
+      !tekst.includes('6/7') && tekst.includes('4/6'), { note: tekst.replace(/\s+/g, ' ').slice(0, 300) });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_pule_miejsca_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: pule – liczba miejsc – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok 5a (10.12.2026): zapis online klubowicza – rezerwacja miejsca na 30 minut, płatność Autopay
 // (zadatek albo całość), anulowanie, wygasanie rezerwacji, formularz administratora nie kasuje zapisów online.
 // Rozliczenie płatności (klucz serwera) sprawdzane w bazie TEST zapytaniami SQL – robot nie ma klucza serwera.
@@ -7052,7 +7099,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7085,6 +7132,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_UCZESTNICY) await flowWydarzeniaUczestnicy(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_CENA_DNIA) await flowWydarzeniaCenaDnia(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_SWIETA) await flowSwieta(b, shotsDir);
     if (process.env.ONLY_PO_BLEDZIE) await flowGrafikPoBledzie(b, shotsDir);
     if (process.env.ONLY_DANE_UMOWY) await flowDaneDoUmowy(b, shotsDir);
@@ -7313,6 +7361,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowKarnetAutopay(browser, shotsDir);
   await flowWydarzeniaUczestnicy(browser, shotsDir);
   await flowWydarzeniaCenaDnia(browser, shotsDir);
+  await flowWydarzeniaPuleMiejsca(browser, shotsDir);
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowKarnetZawieszenie(browser, shotsDir);
   await flowBezAutoPrzedluzenia(browser, shotsDir);
