@@ -2051,8 +2051,8 @@ async function flowWydarzeniaAneks(browser, shotsDir) {
     // w bazie zostaje pełna podpisana treść
     record('gość', 'czynność', 'wydarzenia: aneks – link: PESEL zakryty („*******1234”) w treści i w odpowiedzi po podpisie (PDF z dopiskiem „zakryte”); w bazie pełna treść z PESEL-em',
       !trescB.includes(PB) && trescB.includes(`*******${PB.slice(-4)}`) && odpTekstB.length > 100 && !odpTekstB.includes(PB)
-        && odpTekstB.includes('"dane_zakryte":true') && (aB?.tresc || '').includes(`PESEL: ${PB}`),
-      { note: `strona pełny ${trescB.includes(PB)} | odpowiedź ${odpTekstB.length} zn., pełny ${odpTekstB.includes(PB)}, zakryte ${odpTekstB.includes('"dane_zakryte":true')} | baza pełny ${(aB?.tresc || '').includes(PB)}` });
+        && /"dane_zakryte":\s*true/.test(odpTekstB) && (aB?.tresc || '').includes(`PESEL: ${PB}`),
+      { note: `strona pełny ${trescB.includes(PB)} | odpowiedź ${odpTekstB.length} zn., pełny ${odpTekstB.includes(PB)}, zakryte ${/"dane_zakryte":\s*true/.test(odpTekstB)} | baza pełny ${(aB?.tresc || '').includes(PB)}` });
 
     // 5. osoba, która podpisuje umowę po ogłoszeniu terminu – zaraz po umowie podpisuje aneks
     await pg.goto(`${BASE_URL}/umowa-obozu/${po('Celina')?.token}`);
