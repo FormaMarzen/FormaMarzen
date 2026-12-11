@@ -1470,7 +1470,12 @@ async function flowWzoryUmow(browser, shotsDir) {
     await pole.fill(oryginal + '\nROBOT-DOPISEK');
     await page.locator('[data-testid="wzor-podglad"]').click();
     await page.locator('[data-testid="wzor-podglad-tresc"]').waitFor({ timeout: 10000 });
-    await page.waitForTimeout(500);
+    // poprzedni podgląd (z literówką) wisi, dopóki nie przyjdzie nowy – czekamy na nowy
+    await page.waitForFunction(() => {
+      const t = document.querySelector('[data-testid="wzor-podglad-tresc"]');
+      return !!t && t.textContent.includes('ROBOT-DOPISEK') && !document.querySelector('[data-testid="wzor-podglad-blad"]');
+    }, null, { timeout: 15000 }).catch(() => {});
+    await page.waitForTimeout(300);
     const podglad = await page.locator('[data-testid="wzor-podglad-tresc"]').innerText().catch(() => '');
     const bladPo = await page.locator('[data-testid="wzor-podglad-blad"]').count();
     await page.locator('[data-testid="wzor-podglad-tresc"]').scrollIntoViewIfNeeded().catch(() => {});
