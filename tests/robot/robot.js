@@ -1727,6 +1727,87 @@ async function flowWydarzeniaKoszulkaNr(browser, shotsDir) {
   }
 }
 
+// Wydarzenia – luka 2 (11.12.2026, ONLY_WYDARZENIA_NIEPELNOLETNI): osoba niepełnoletnia nie zapisuje się sama.
+// Wiek z daty urodzenia w profilu (albo PESEL-u); gdy nieznany – pytanie „Czy masz ukończone 18 lat?” (raz, zapisane w bazie).
+async function flowWydarzeniaNiepelnoletni(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytul = `${stamp()} wiek`;
+  const [w] = (await rest('wydarzenia', 'post', {
+    tytul, cena: '1000', zadatek: '300 zł', status: 'aktywne', opis: 'test wieku', data_od: dzisWarszawa(60), data_do: dzisWarszawa(62), zadatek_do: dzisWarszawa(30),
+  }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('klubowicz', 'czynność', 'wydarzenia: wiek – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const [kl] = (await rest(`klienci?select=id,"Urodziny"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const stareUrodziny = kl ? kl.Urodziny : null;
+  const [d] = (await rest(`dane_do_umowy?select=pesel&klient_id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const maPesel = !!d?.pesel;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const wiersz = async () => ((await rest(`wydarzenia_uczestnicy?select=id,klient_id,rezerwacja_do&wydarzenie_id=eq.${wid}&klient_id=eq.${kid}`, 'get', undefined, tokA)) || [])[0] || null;
+  const miejsca = async () => ((await rest(`wydarzenia_progi_cenowe?select=liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [])[0]?.liczba_miejsc ?? null;
+  const oswiadczenie = async () => ((await rest(`pelnoletnosc_oswiadczenia?select=klient_id&klient_id=eq.${kid}`, 'get', undefined, tokA)) || []).length;
+  try {
+    await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 3, miejsca_poczatkowe: 3, kolejnosc: 1 }, tokA);
+    await rest(`pelnoletnosc_oswiadczenia?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+    const ur15 = `${Number(dzisWarszawa().slice(0, 4)) - 15}${dzisWarszawa().slice(4)}`;
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: ur15 }, tokA);
+
+    const page = await ctx.newPage();
+    const komunikaty = [];
+    let odpowiedzWiek = 'dismiss';
+    page.on('dialog', dl => {
+      komunikaty.push(dl.message());
+      const odp = /ukończone 18 lat\?/.test(dl.message()) ? odpowiedzWiek : 'accept';
+      (odp === 'accept' ? dl.accept() : dl.dismiss()).catch(() => {});
+    });
+    await page.route(/autopay\.(example|eu)/, route => route.fulfill({ status: 200, body: 'STOP – bramka platnosci (test)' }));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    const sekcja = page.locator('[data-zapis-online]');
+    await sekcja.waitFor({ timeout: 15000 });
+
+    // 1. 15 lat (data urodzenia w profilu) – odmowa, miejsce nie zajęte
+    await sekcja.getByRole('button', { name: /Zapłać zadatek 300 PLN/ }).click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    const w1 = await wiersz(), m1 = await miejsca();
+    const api1 = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'calosc', p_osoby: [], p_sposob: 'gotowka' }, tokK);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_niepelnoletni.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: osoba niepełnoletnia (15 lat) nie zapisze się sama – komunikat „tylko dla osób pełnoletnich”, miejsce zostaje w puli (także gotówką, wprost w bazie)',
+      komunikaty.some(m => /tylko dla osób pełnoletnich/.test(m)) && !w1 && m1 === 3 && /pełnoletnich/.test(JSON.stringify(api1 || '')) && !(await wiersz()),
+      { note: `komunikaty ${JSON.stringify(komunikaty).slice(0, 200)} | wiersz ${JSON.stringify(w1)} | miejsca ${m1} | api ${JSON.stringify(api1).slice(0, 120)}` });
+
+    // 2. wiek nieznany – pytanie; „Anuluj” – bez zapisu; „OK” – potwierdzenie zapisane i zapis
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: null }, tokA);
+    komunikaty.length = 0;
+    odpowiedzWiek = 'dismiss';
+    await sekcja.getByRole('button', { name: /Zapłać zadatek 300 PLN/ }).click({ timeout: 10000 });
+    await page.waitForTimeout(3000);
+    const pytanie = komunikaty.some(m => /ukończone 18 lat\?/.test(m));
+    const poNie = komunikaty.some(m => /Osobę niepełnoletnią zapisuje klub/.test(m));
+    const w2 = await wiersz(), o2 = await oswiadczenie();
+    komunikaty.length = 0;
+    odpowiedzWiek = 'accept';
+    await page.getByText(tytul).first().waitFor({ timeout: 10000 }).catch(() => {});
+    if (!(await sekcja.isVisible().catch(() => false))) await page.getByText(tytul).first().click({ timeout: 20000 });
+    await sekcja.getByRole('button', { name: /Zapłać zadatek 300 PLN/ }).click({ timeout: 10000 });
+    for (let i = 0; i < 20 && !(await wiersz()); i++) await page.waitForTimeout(500);
+    const w3 = await wiersz(), o3 = await oswiadczenie(), m3 = await miejsca();
+    record('klubowicz', 'czynność', 'wydarzenia: wiek nieznany – pytanie „Czy masz ukończone 18 lat?”: Anuluj – bez zapisu; OK – potwierdzenie zapisane, miejsce zarezerwowane',
+      (maPesel || (pytanie && poNie && !w2 && o2 === 0)) && !!w3 && !!w3.rezerwacja_do && (maPesel || o3 === 1) && m3 === 2,
+      { note: `PESEL w danych ${maPesel ? 'jest (pytania nie będzie)' : 'brak'} | pytanie ${pytanie} | po „nie” ${poNie} wiersz ${JSON.stringify(w2)} osw ${o2} | po „tak” wiersz ${JSON.stringify(w3)} osw ${o3} miejsca ${m3}` });
+  } catch (e) {
+    for (const [i, pg] of ctx.pages().entries()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_wiek_blad_${i}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: wiek – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: stareUrodziny }, tokA);
+    await rest(`pelnoletnosc_oswiadczenia?klient_id=eq.${kid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia – luka 3 (11.12.2026, ONLY_WYDARZENIA_DRUK): administrator drukuje listę uczestników (nowe okno z tabelą:
 // imię i nazwisko, telefon, wpłata, do zapłaty, kto zapisał, obecność; osobno koszulki). Klubowicz nie ma przycisku.
 async function flowWydarzeniaDruk(browser, shotsDir) {
@@ -9952,7 +10033,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9994,6 +10075,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_NR) await flowWydarzeniaKoszulkaNr(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DATY) await flowWydarzeniaDaty(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DRUK) await flowWydarzeniaDruk(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_NIEPELNOLETNI) await flowWydarzeniaNiepelnoletni(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10254,6 +10336,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaKoszulkaNr(browser, shotsDir);
   await flowWydarzeniaDaty(browser, shotsDir);
   await flowWydarzeniaDruk(browser, shotsDir);
+  await flowWydarzeniaNiepelnoletni(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);
