@@ -988,3 +988,14 @@ serwer): gdy administrator przyjął rezygnację osoby po starcie płatności, o
 do listy rezygnacji jako kwota do zwrotu („płatność online po rezygnacji”), płacący dostaje wiadomość, administrator
 powiadomienie; gdy zapis wygasł mimo to (płatność dłuższa niż 30 minut), odtworzony zapis odzyskuje podpisaną umowę.
 Robot: `ONLY_WYDARZENIA_UMOWA` (krok 4a/4b). Cofnięcie: `supabase/rollback/20261231258000_wydarzenia_platnosc_po_rezerwacji.sql`.
+
+## 11.12.2026 – Wydarzenia: plakietka statusu wpłaty u administratora (W3)
+
+Migracja `20261231260000_wydarzenia_wplata_cofnij.sql`. Plakietka „Oczekuje / Zadatek / Całość” przy uczestniku nie
+zmienia już statusu bez pytania: kliknięcie „w górę” pyta o kwotę i zapisuje wpłatę gotówką przez
+`wydarzenie_gotowka_wplata` (wiadomość dla klubowicza, sprawdzenie umowy); na „Całości” (albo przyciskiem
+„↩️ Cofnij wpłatę”) cofa wpłatę nowa funkcja `wydarzenie_wplata_cofnij` – tylko administrator, status „Oczekuje”,
+wpłata 0, wiadomość dla klubowicza, w transakcjach zapis z kwotą ujemną za cofniętą gotówkę. Nowa kolumna
+`wplacono_online` (liczy ją `wydarzenie_wplata_zaksieguj`): wpłaty online nie da się cofnąć – zwrot pieniędzy
+tylko przez „Rezygnację”. Osoba bez ceny (wpis ręczny): plakietka zmienia sam status, po pytaniu.
+Robot: `ONLY_WYDARZENIA_PLAKIETKA`. Cofnięcie: `supabase/rollback/20261231260000_wydarzenia_wplata_cofnij.sql`.
