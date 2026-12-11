@@ -1405,6 +1405,172 @@ async function flowWydarzeniaUmowaObozu(browser, shotsDir) {
   }
 }
 
+// Edytor wzorów umów obozów (11.12.2026, ONLY_WZORY_UMOW): administrator dodaje (kopia), sprawdza podgląd, poprawia
+// i usuwa wzór w zakładce Wydarzenia; literówka w polu {{…}} odrzucona; wzór z podpisanymi umowami tylko do kopii;
+// wzór wybrany w wydarzeniu nie do usunięcia; gość, klubowicz i trener – nic.
+async function flowWzoryUmow(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const blad = r => (r && (r.message || r.powod)) || '';
+  const listaAdmin = async () => { const l = await rest('rpc/wydarzenie_umowy_wzory_lista', 'post', {}, tokA); return Array.isArray(l) ? l : []; };
+  const tytul = `${stamp()} wzór robota`;
+  let nowyId = null, wid = null;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // 1. zabezpieczenia: gość, klubowicz, trener
+    const wynikiRol = [];
+    for (const [rola, tok] of [['gość', TEST_ANON], ['klubowicz', tokK], ['trener', tokT]]) {
+      const l = await rest('rpc/wydarzenie_umowy_wzory_lista', 'post', {}, tok);
+      const z = await rest('rpc/wydarzenie_umowa_wzor_zapisz', 'post', { p_id: null, p_tytul: `${tytul} ${rola}`, p_tresc: 'x'.repeat(250) }, tok);
+      const u = await rest('rpc/wydarzenie_umowa_wzor_usun', 'post', { p_id: 1 }, tok);
+      const p = await rest('rpc/wydarzenie_umowa_wzor_podglad', 'post', { p_tresc: 'x' }, tok);
+      const d = await rest('wydarzenia_umowy_wzory', 'post', { tytul: `${tytul} ${rola}`, tresc: 'x'.repeat(250) }, tok);
+      const ok = !Array.isArray(l) && z?.ok !== true && u?.ok !== true && !(p && p.ok === true) && !Array.isArray(d);
+      wynikiRol.push({ rola, ok, note: `${rola}: lista ${blad(l).slice(0, 30)} | zapisz ${blad(z).slice(0, 30)} | usuń ${blad(u).slice(0, 30)} | tabela ${blad(d).slice(0, 30)}` });
+    }
+    const poZabezp = (await listaAdmin()).filter(w => (w.tytul || '').startsWith(tytul));
+    record('klubowicz', 'zabezpieczenie', 'wzory umów: gość, klubowicz i trener nie widzą, nie dodają, nie usuwają wzorów (ani przez funkcje, ani wprost w tabeli)',
+      wynikiRol.every(r => r.ok) && poZabezp.length === 0, { note: wynikiRol.map(r => r.note).join(' || ') + ` | nowe wzory ${poZabezp.length}` });
+
+    const pageK = await ctx.newPage();
+    await login(pageK, 'klubowicz');
+    await pageK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pageK);
+    await pageK.waitForTimeout(1500);
+    const przyciskK = await pageK.locator('[data-wzory-umow-otworz]').count();
+    record('klubowicz', 'zabezpieczenie', 'wzory umów: klubowicz nie ma przycisku „Wzory umów” w zakładce Wydarzenia', przyciskK === 0, { note: `przycisków ${przyciskK}` });
+    await pageK.close();
+
+    // 2. administrator: kopia istniejącego wzoru, literówka odrzucona, podgląd z przykładowymi danymi, zapis
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.locator('[data-wzory-umow-otworz]').click({ timeout: 20000 });
+    await page.locator('[data-testid="wzory-umow"] [data-wzor-wiersz]').first().waitFor({ timeout: 15000 });
+    const pierwszy = await page.locator('[data-testid="wzory-umow"] [data-wzor-wiersz]').first().getAttribute('data-wzor-wiersz');
+    await page.locator(`[data-wzor-kopiuj="${pierwszy}"]`).click();
+    const pole = page.locator('[data-testid="wzor-tresc"]');
+    await pole.waitFor({ timeout: 10000 });
+    const oryginal = await pole.inputValue();
+    const tytulKopii = await page.locator('[data-testid="wzor-tytul"]').inputValue();
+    await page.locator('[data-testid="wzor-tytul"]').fill(tytul);
+    await pole.fill(oryginal.replace('{{CENA}}', '{{CENNA}}'));
+    await page.locator('[data-testid="wzor-zapisz"]').click();
+    await page.locator('[data-testid="wzor-blad"]').waitFor({ timeout: 10000 }).catch(() => {});
+    const bladLiterowki = (await page.locator('[data-testid="wzor-blad"]').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await page.locator('[data-testid="wzor-podglad"]').click();
+    await page.locator('[data-testid="wzor-podglad-blad"]').waitFor({ timeout: 10000 }).catch(() => {});
+    const bladPodgladu = await page.locator('[data-testid="wzor-podglad-blad"]').innerText().catch(() => '');
+    const poLiterowce = (await listaAdmin()).filter(w => w.tytul === tytul).length;
+    record('admin', 'zabezpieczenie', 'wzory umów: literówka w polu ({{CENNA}}) – zapis odrzucony z opisem, podgląd też ostrzega',
+      /Nieznane pole \{\{CENNA\}\}/.test(bladLiterowki) && /CENNA/.test(bladPodgladu) && poLiterowce === 0,
+      { note: `kopia „${tytulKopii.slice(0, 40)}” | ${bladLiterowki.slice(0, 80)} | podgląd ${bladPodgladu.slice(0, 40)} | w bazie ${poLiterowce}` });
+
+    await pole.fill(oryginal + '\nROBOT-DOPISEK');
+    await page.locator('[data-testid="wzor-podglad"]').click();
+    await page.locator('[data-testid="wzor-podglad-tresc"]').waitFor({ timeout: 10000 });
+    await page.waitForTimeout(500);
+    const podglad = await page.locator('[data-testid="wzor-podglad-tresc"]').innerText().catch(() => '');
+    const bladPo = await page.locator('[data-testid="wzor-podglad-blad"]').count();
+    await page.locator('[data-testid="wzor-podglad-tresc"]').scrollIntoViewIfNeeded().catch(() => {});
+    await page.screenshot({ path: path.join(shotsDir, 'admin_wzor_umowy_podglad.png') }).catch(() => {});
+    record('admin', 'czynność', 'wzory umów: podgląd – umowa z przykładowymi danymi (Jan Przykładowy, 1000,00 zł, zadatek 400,00 zł), bez pustych pól {{…}}',
+      /Jan Przykładowy/.test(podglad) && /1000,00/.test(podglad) && /400,00/.test(podglad) && !/\{\{/.test(podglad) && /ROBOT-DOPISEK/.test(podglad) && bladPo === 0,
+      { note: `${podglad.length} znaków, błąd ${bladPo}` });
+
+    await page.locator('[data-testid="wzor-zapisz"]').click();
+    await page.locator('[data-testid="wzor-komunikat"]').waitFor({ timeout: 10000 }).catch(() => {});
+    const komDodano = await page.locator('[data-testid="wzor-komunikat"]').innerText().catch(() => '');
+    const nowy = (await listaAdmin()).find(w => w.tytul === tytul);
+    nowyId = nowy?.id || null;
+    const wierszNowego = nowyId ? await page.locator(`[data-wzor-wiersz="${nowyId}"]`).count() : 0;
+    record('admin', 'czynność', 'wzory umów: kopia zapisana jako nowy wzór – widać ją na liście, treść z dopiskiem, oryginał bez zmian',
+      !!nowyId && /Dodano wzór/.test(komDodano) && wierszNowego === 1 && /ROBOT-DOPISEK/.test(nowy?.tresc || '')
+        && !((await listaAdmin()).find(w => String(w.id) === String(pierwszy))?.tresc || '').includes('ROBOT-DOPISEK'),
+      { note: `id ${nowyId} | ${komDodano.slice(0, 60)} | wiersz ${wierszNowego}` });
+
+    // 3. poprawka: przycisk pola wstawia {{RESZTA}} w miejscu kursora
+    if (nowyId) {
+      await page.locator(`[data-wzor-edytuj="${nowyId}"]`).click();
+      await pole.waitFor({ timeout: 10000 });
+      await pole.click();
+      await pole.press('Control+End');
+      await page.locator('[data-wzor-pole="RESZTA"]').click();
+      const poWstawieniu = await pole.inputValue();
+      await page.locator('[data-testid="wzor-zapisz"]').click();
+      await page.locator('[data-testid="wzor-komunikat"]').filter({ hasText: 'Zapisano zmiany' }).waitFor({ timeout: 10000 }).catch(() => {});
+      const komZmiany = await page.locator('[data-testid="wzor-komunikat"]').innerText().catch(() => '');
+      const poZmianie = (await listaAdmin()).find(w => w.id === nowyId);
+      record('admin', 'czynność', 'wzory umów: poprawka wzoru – przycisk pola wstawia {{RESZTA}} na końcu, zapis zmian',
+        poWstawieniu.endsWith('{{RESZTA}}') && /Zapisano zmiany/.test(komZmiany) && (poZmianie?.tresc || '').endsWith('{{RESZTA}}') && !!poZmianie?.zmieniono_at,
+        { note: `koniec „${poWstawieniu.slice(-20)}” | ${komZmiany.slice(0, 50)}` });
+    }
+
+    // 4. nowy wzór od razu na liście w formularzu wydarzenia; link do edytora z formularza
+    await page.locator('[data-testid="wzory-zamknij"]').click();
+    await page.getByText('DODAJ WYDARZENIE').first().click();
+    await page.locator('select[data-umowa-wzor]').waitFor({ timeout: 10000 });
+    const opcje = await page.locator('select[data-umowa-wzor] option').allInnerTexts();
+    await page.locator('[data-wzory-umow-z-formularza]').click();
+    const edytorZFormularza = await page.locator('[data-testid="wzory-umow"]').isVisible({ timeout: 5000 }).catch(() => false);
+    await page.locator('[data-testid="wzory-zamknij"]').click().catch(() => {});
+    await page.getByRole('button', { name: 'Anuluj' }).last().click().catch(() => {});
+    record('admin', 'czynność', 'wzory umów: nowy wzór od razu do wyboru w „Umowa przy zapisie”, z formularza wydarzenia otwiera się edytor wzorów',
+      opcje.includes(tytul) && edytorZFormularza, { note: `opcji ${opcje.length}, jest ${opcje.includes(tytul)}, edytor ${edytorZFormularza}` });
+
+    // 5. wzór wybrany w wydarzeniu – nie do usunięcia; wzór z podpisanymi umowami – tylko kopia
+    if (nowyId) {
+      const [w] = (await rest('wydarzenia', 'post', { tytul: `${tytul} wydarzenie`, cena: '1000', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(90), data_do: dzisWarszawa(92), opis: 'test wzoru', umowa_wzor_id: nowyId }, tokA)) || [];
+      wid = w?.id || null;
+      const usunUzyty = await rest('rpc/wydarzenie_umowa_wzor_usun', 'post', { p_id: nowyId }, tokA);
+      await page.locator('[data-wzory-umow-otworz]').click();
+      await page.locator(`[data-wzor-wiersz="${nowyId}"]`).waitFor({ timeout: 10000 });
+      const opisWiersza = (await page.locator(`[data-wzor-wiersz="${nowyId}"]`).innerText()).replace(/\s+/g, ' ');
+      const przyciskUsun = await page.locator(`[data-wzor-usun="${nowyId}"]`).count();
+      record('admin', 'zabezpieczenie', 'wzory umów: wzoru wybranego w wydarzeniu nie da się usunąć (na liście „Wybrany w: …”, bez przycisku „Usuń”)',
+        !!wid && usunUzyty?.ok === false && /wybrany w wydarzeniu/.test(usunUzyty?.powod || '') && opisWiersza.includes('Wybrany w:') && przyciskUsun === 0,
+        { note: `${(usunUzyty?.powod || JSON.stringify(usunUzyty)).slice(0, 70)} | usuń ${przyciskUsun}` });
+      if (wid) { await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA); wid = null; }
+      await page.locator('[data-testid="wzory-zamknij"]').click();
+    }
+    const podpisany = (await listaAdmin()).find(w => Number(w.podpisane) > 0);
+    if (podpisany) {
+      const zmiana = await rest('rpc/wydarzenie_umowa_wzor_zapisz', 'post', { p_id: podpisany.id, p_tytul: podpisany.tytul, p_tresc: podpisany.tresc + '\nX' }, tokA);
+      await page.locator('[data-wzory-umow-otworz]').click();
+      await page.locator(`[data-wzor-wiersz="${podpisany.id}"]`).waitFor({ timeout: 10000 });
+      const klodka = await page.locator(`[data-wzor-wiersz="${podpisany.id}"] [data-wzor-zablokowany]`).count();
+      const edytuj = await page.locator(`[data-wzor-edytuj="${podpisany.id}"]`).count();
+      const poProbie = (await listaAdmin()).find(w => w.id === podpisany.id);
+      record('admin', 'zabezpieczenie', 'wzory umów: wzoru z podpisanymi umowami nie da się zmienić („🔒 Podpisana – tylko kopia”, zmiana odrzucona)',
+        zmiana?.ok === false && /nie można zmienić/.test(zmiana?.powod || '') && klodka === 1 && edytuj === 0 && poProbie?.tresc === podpisany.tresc,
+        { note: `${(zmiana?.powod || JSON.stringify(zmiana)).slice(0, 70)} | kłódka ${klodka}, edytuj ${edytuj}` });
+      await page.locator('[data-testid="wzory-zamknij"]').click();
+    } else {
+      record('admin', 'zabezpieczenie', 'wzory umów: wzór z podpisanymi umowami tylko do kopii', true, { note: 'pominięte – w bazie TEST brak podpisanych umów obozu', skipped: true });
+    }
+
+    // 6. usunięcie nieużywanego wzoru przyciskiem
+    if (nowyId) {
+      await page.locator('[data-wzory-umow-otworz]').click();
+      await page.locator(`[data-wzor-usun="${nowyId}"]`).click({ timeout: 10000 });
+      await page.locator('[data-testid="wzor-komunikat"]').filter({ hasText: 'Usunięto' }).waitFor({ timeout: 10000 }).catch(() => {});
+      await page.screenshot({ path: path.join(shotsDir, 'admin_wzory_umow_lista.png') }).catch(() => {});
+      const poUsunieciu = (await listaAdmin()).some(w => w.id === nowyId);
+      const wiersz = await page.locator(`[data-wzor-wiersz="${nowyId}"]`).count();
+      record('admin', 'czynność', 'wzory umów: usunięcie nieużywanego wzoru – znika z listy i z bazy', !poUsunieciu && wiersz === 0, { note: `w bazie ${poUsunieciu}, wiersz ${wiersz}` });
+    }
+  } catch (e) {
+    record('admin', 'czynność', 'wzory umów: przebieg testu', false, { note: e.message.slice(0, 160) });
+  } finally {
+    await ctx.close();
+    if (wid) await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+    for (const w of (await listaAdmin()).filter(x => (x.tytul || '').startsWith(tytul))) {
+      await rest('rpc/wydarzenie_umowa_wzor_usun', 'post', { p_id: w.id }, tokA);
+    }
+  }
+}
+
 // Wydarzenia krok C (11.12.2026): umowa dodatkowej osoby podpisywana przez link (bez logowania), 2 dni na podpis.
 // Część 1 (ONLY_WYDARZENIA_LINKI): link przy zapisie gotówką, strona z linkiem (dorosły, niepełnoletni z opiekunem),
 // zabezpieczenia, widok zapisującego i administratora. Wygaśnięcie wymaga przesunięcia terminu w bazie (robot nie ma
@@ -8124,7 +8290,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -8163,6 +8329,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_UMOWA) await flowWydarzeniaUmowaObozu(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_LINKI) await flowWydarzeniaLinki(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_LINKI_WYGAS) await flowWydarzeniaLinkiWygas(b, shotsDir, Number(process.env.ONLY_WYDARZENIA_LINKI_WYGAS));
+    if (process.env.ONLY_WZORY_UMOW) await flowWzoryUmow(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KILKA_OSOB) await flowWydarzeniaKilkaOsob(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS) await flowWydarzeniaKoszulkaBonus(b, shotsDir);
     if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);

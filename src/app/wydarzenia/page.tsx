@@ -5,6 +5,7 @@ import { supabase } from "../raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
 import UmowaObozuPodpis from '@/components/UmowaObozuPodpis';
+import WzoryUmowObozu from '@/components/WzoryUmowObozu';
 import { zapiszPlik } from '@/lib/umowaPdf';
 import { KOLUMNY_UMOWY_OBOZU, linkUmowyObozu, pdfUmowyObozu, type LinkUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
 
@@ -389,6 +390,8 @@ export default function WydarzeniaPage() {
   // umowy obozów: klubowicz – swoje, administrator – wszystkie (czekające na podpis i podpisane)
   const [umowyObozu, setUmowyObozu] = useState<UmowaObozu[]>([]);
   const [wzoryUmowObozu, setWzoryUmowObozu] = useState<{ id: number; tytul: string }[]>([]);
+  // edytor wzorów umów (administrator)
+  const [pokazWzoryUmow, setPokazWzoryUmow] = useState(false);
   // krok C: umowy dodatkowych osób podpisywane przez link – zapisujący (moje osoby) i administrator (wszystkie)
   const [linkiMoje, setLinkiMoje] = useState<{ wydarzenieId: number; lista: LinkUmowyObozu[] } | null>(null);
   const [umowyDodatkowychAdmin, setUmowyDodatkowychAdmin] = useState<UmowaDodatkowejAdmin[]>([]);
@@ -599,6 +602,12 @@ export default function WydarzeniaPage() {
     setHasUnreadEvents(false);
   };
 
+  // lista wzorów umów do wyboru w formularzu wydarzenia (administrator); odświeżana też po zmianach w edytorze wzorów
+  const wczytajWzoryUmow = async () => {
+    const { data: wzory } = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true });
+    setWzoryUmowObozu(Array.isArray(wzory) ? wzory as { id: number; tytul: string }[] : []);
+  };
+
   const fetchData = async () => {
     setIsLoading(true);
 
@@ -637,8 +646,7 @@ export default function WydarzeniaPage() {
       }
       setUmowyObozu(!umowyObozuRes.error && Array.isArray(umowyObozuRes.data) ? umowyObozuRes.data as unknown as UmowaObozu[] : []);
       if (isAdminEmail(cleanEmail)) {
-        const { data: wzory } = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true });
-        setWzoryUmowObozu(Array.isArray(wzory) ? wzory as { id: number; tytul: string }[] : []);
+        await wczytajWzoryUmow();
         // umowy dodatkowych osób (link, termin podpisu, rozliczenie po wygaśnięciu); baza bez kroku C – pusta lista
         const { data: dodatkowe, error: bladDodatkowych } = await supabase.from("wydarzenia_umowy")
           .select("id, wydarzenie_id, uczestnik_id, status, szczegoly, platnik_id, podpis_wazny_do, przepadlo, do_zwrotu, zwrot_at, status_zmiana_at")
@@ -2469,6 +2477,17 @@ export default function WydarzeniaPage() {
           )}
 
           {isAdmin && (
+            <button
+              type="button"
+              data-wzory-umow-otworz
+              onClick={() => setPokazWzoryUmow(true)}
+              className="bg-white hover:bg-sky-50 text-sky-900 border border-sky-300 px-4 py-2.5 rounded-xl text-xs font-black transition-colors shadow-sm flex items-center gap-2 cursor-pointer shrink-0"
+            >
+              <span>📄</span> WZORY UMÓW
+            </button>
+          )}
+
+          {isAdmin && (
             <button 
               onClick={handleOpenAdd}
               className="bg-sky-900 hover:bg-sky-950 text-white px-4 py-2.5 rounded-xl text-xs font-black transition-colors shadow-sm flex items-center gap-2 cursor-pointer shrink-0"
@@ -4173,7 +4192,13 @@ export default function WydarzeniaPage() {
               {/* UMOWA OBOZU (krok B): podpis w aplikacji przy zapisie, przed zapłatą */}
               {wzoryUmowObozu.length > 0 && (
                 <div className="space-y-1 bg-sky-50 border border-sky-200 rounded-2xl p-4">
-                  <label className="font-bold text-slate-700 text-xs block uppercase">📄 Umowa przy zapisie</label>
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="font-bold text-slate-700 text-xs block uppercase">📄 Umowa przy zapisie</label>
+                    <button type="button" data-wzory-umow-z-formularza onClick={() => setPokazWzoryUmow(true)}
+                      className="text-[11px] font-bold text-sky-800 hover:text-sky-950 underline cursor-pointer">
+                      ✏️ Dodaj / popraw wzory umów
+                    </button>
+                  </div>
                   <select
                     data-umowa-wzor
                     value={form.umowa_wzor_id}
@@ -4783,6 +4808,10 @@ export default function WydarzeniaPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {isAdmin && pokazWzoryUmow && (
+        <WzoryUmowObozu supabase={supabase} onZamknij={() => setPokazWzoryUmow(false)} onZmiana={wczytajWzoryUmow} />
       )}
 
     </div>
