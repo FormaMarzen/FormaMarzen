@@ -3555,7 +3555,7 @@ export default function WydarzeniaPage() {
                                       💵 Dopisz – całość gotówką za wszystkich
                                     </button>
                                   </div>
-                                  <p className="text-[11px] text-slate-500 font-medium">Cenę każdej osoby wylicza system w chwili dopisania (gdy w bieżącej puli brakuje miejsc – po cenie następnej puli). Dokładną kwotę zobaczysz przed płatnością.</p>
+                                  <p className="text-[11px] text-slate-500 font-medium">Cenę każdej osoby wylicza system w chwili dopisania (gdy w bieżącej puli brakuje miejsc – po cenie następnej puli). Dokładną kwotę zobaczysz przed płatnością. Gotówką najwyżej 4 nieopłacone miejsca naraz – za większą grupę zapłać online.</p>
                                 </>
                               )}
                             </div>
@@ -3616,6 +3616,7 @@ export default function WydarzeniaPage() {
                         </button>
                       </div>
                       <p className="text-[11px] text-slate-500 font-medium">Płatność online (Autopay) albo gotówką w klubie (potwierdza administrator). Cenę ostatecznie wylicza system w chwili zapisu{osobyDodatkowe.length > 0 ? " – gdy w bieżącej puli zabraknie miejsc, część osób dostanie cenę następnej puli (zobaczysz to przed płatnością)" : ""}.</p>
+                      <p data-gotowka-zasady className="text-[11px] text-slate-500 font-medium">💵 Gotówką: najwyżej 4 miejsca naraz (Ty i Twoje osoby), wpłata w klubie w ciągu 3 dni. Bez wpłaty w terminie na to wydarzenie zapiszesz się już tylko z płatnością online.</p>
                     </div>
                   )}
                 </div>
