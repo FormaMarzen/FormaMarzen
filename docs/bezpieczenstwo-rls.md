@@ -1042,3 +1042,14 @@ zmiany zwraca w `bez_zmiany_statusu` (strona pokazuje komunikat z nazwiskiem). W
 tylko do odczytu („🟡 Zadatek · 400 zł z 1080 zł”); wpłatę zapisuje przycisk 💵, a cofa ↩️ na liście uczestników.
 Osoby bez ceny (dopisane ręcznie) mają przełącznik jak dotąd. Robot: `ONLY_WYDARZENIA_UCZESTNICY` (krok 3d).
 Cofnięcie: `supabase/rollback/20261231268000_wydarzenia_formularz_status_z_wplat.sql`.
+
+## 11.12.2026 – Wydarzenia: rezerwacja gotówką nie blokuje miejsc bez końca (W7)
+
+Migracja `20261231270000_wydarzenia_gotowka_limit.sql`. Decyzje właściciela: 3 dni na wpłatę gotówki (bez zmian),
+najwyżej 4 nieopłacone miejsca gotówką naraz u jednej osoby (ona i osoby, które zapisała) w jednym wydarzeniu, a kto
+nie zapłacił gotówką w terminie, na to wydarzenie zapisze się już tylko z płatnością online (albo dopisze go
+administrator). Nowa tabela `wydarzenia_gotowka_przepadle` (wpis robi `wydarzenia_rezerwacje_wygas`; odczyt tylko
+administrator, zapis tylko funkcje w bazie). Wyzwalacz `wydarzenia_uczestnicy_gotowka_limit` sprawdza limit i blokadę
+przy nowej rezerwacji gotówką klubowicza (administrator i serwer bez limitu); przy odmowie cały zapis jest cofany,
+a klubowicz widzi komunikat. Wiadomość na czacie po wygaśnięciu: „Możesz zapisać się ponownie z płatnością online”.
+Robot: `ONLY_WYDARZENIA_GOTOWKA` (flowWydarzeniaGotowkaLimit). Cofnięcie: `supabase/rollback/20261231270000_wydarzenia_gotowka_limit.sql`.

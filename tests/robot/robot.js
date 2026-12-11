@@ -1205,6 +1205,54 @@ async function flowSprzedazBaner(browser, shotsDir) {
   }
 }
 
+// W7 (11.12.2026): rezerwacja gotówką nie blokuje miejsc bez końca – najwyżej 4 nieopłacone miejsca gotówką naraz
+// (klubowicz i jego osoby), a kto nie zapłacił gotówką w terminie, na to wydarzenie zapisze się już tylko online.
+async function flowWydarzeniaGotowkaLimit(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytul = `${stamp()} obóz limit gotówki`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), opis: 'test limitu gotówki' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('klubowicz', 'zabezpieczenie', 'wydarzenia: limit gotówki – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const wiersze = async () => (await rest(`wydarzenia_uczestnicy?select=id,klient_id,platnik_id,imie,zrodlo,wplacono&wydarzenie_id=eq.${wid}&order=id`, 'get', undefined, tokA)) || [];
+  const blad = (r) => String(r?.message || r?.powod || '');
+  try {
+    await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 10, miejsca_poczatkowe: 10, kolejnosc: 1 }, tokA);
+    // 1. ja + 3 osoby gotówką (4 miejsca) – tak; piąta osoba gotówką – odmowa; piąta online – tak
+    const osoby3 = [1, 2, 3].map(i => ({ imie: `Gotówka${i}`, nazwisko: 'Robot' }));
+    const z4 = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: osoby3, p_sposob: 'gotowka' }, tokK);
+    const z5 = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [{ imie: 'Piąta', nazwisko: 'Robot' }], p_sposob: 'gotowka' }, tokK);
+    const po5 = await wiersze();
+    const z5online = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [{ imie: 'Piąta', nazwisko: 'Robot' }], p_sposob: 'online' }, tokK);
+    const po5o = await wiersze();
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: gotówką najwyżej 4 nieopłacone miejsca naraz (klubowicz i jego osoby) – piąte gotówką odrzucone z komunikatem, online można',
+      z4?.ok === true && Number(z4?.liczba) === 4 && !(z5 && z5.ok) && /najwyżej 4 miejsca/.test(blad(z5)) && po5.length === 4
+        && z5online?.ok === true && po5o.length === 5 && po5o.filter(r => r.zrodlo === 'gotowka').length === 4,
+      { note: `4 os. ${JSON.stringify(z4).slice(0, 80)} | piąta gotówką ${blad(z5).slice(0, 90)} | wiersze ${po5.length} → online ${po5o.map(r => `${r.imie}/${r.zrodlo}`).join(', ')}` });
+
+    // 2. termin wpłaty gotówką minął – miejsca wracają, wiadomość „ponownie z płatnością online”; gotówką już nie, online tak
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'patch', { rezerwacja_do: new Date(Date.now() - 60000).toISOString() }, tokA);
+    const online = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [], p_sposob: 'online' }, tokK);
+    const blokadaA = (await rest(`wydarzenia_gotowka_przepadle?select=klient_id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const blokadaK = await rest(`wydarzenia_gotowka_przepadle?select=klient_id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK);
+    const czat = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&order=id.desc&limit=5`, 'get', undefined, tokK)) || [];
+    const gotowkaZnowu = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_osoby: [], p_sposob: 'gotowka' }, tokK);
+    const gotowkaStara = await rest('rpc/wydarzenie_zapisz_sie_gotowka', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek' }, tokK);
+    const poD = await wiersze();
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: po nieopłaconej w terminie rezerwacji gotówką na to wydarzenie tylko płatność online (gotówka odrzucona z komunikatem), na czacie informacja; listę blokad widzi tylko administrator',
+      online?.ok === true && blokadaA.length === 1 && String(blokadaA[0]?.klient_id) === String(kid) && Array.isArray(blokadaK) && blokadaK.length === 0
+        && czat.some(c => (c.tresc || '').includes(tytul) && /ponownie z płatnością online/.test(c.tresc))
+        && !(gotowkaZnowu && gotowkaZnowu.ok) && /nie została opłacona w terminie/.test(blad(gotowkaZnowu))
+        && !(gotowkaStara && gotowkaStara.ok) && /nie została opłacona w terminie/.test(blad(gotowkaStara))
+        && poD.length === 1 && poD[0]?.zrodlo === 'online',
+      { note: `online ${JSON.stringify(online).slice(0, 60)} | blokada admin ${blokadaA.length}, klubowicz ${JSON.stringify(blokadaK).slice(0, 40)} | czat ${JSON.stringify(czat.map(c => c.tresc).slice(0, 1)).slice(0, 120)} | gotówka ${blad(gotowkaZnowu).slice(0, 70)} | stara ${blad(gotowkaStara).slice(0, 50)} | wiersze ${poD.map(r => `${r.imie}/${r.zrodlo}`).join(', ')}` });
+  } catch (e) {
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: limit gotówki – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok 5b (10.12.2026): zapis z płatnością gotówką – miejsce trzymane 3 dni, wiadomość na czacie,
 // wpłatę (zadatek, potem reszta) potwierdza administrator przyciskami na liście; wpis w transakcjach „- Gotówka”.
 async function flowWydarzeniaGotowka(browser, shotsDir) {
@@ -9470,6 +9518,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowkaLimit(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_REZYGNACJA) await flowWydarzeniaRezygnacja(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_STREFA) await flowWydarzeniaStrefa(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_UMOWA) await flowWydarzeniaUmowaObozu(b, shotsDir);
@@ -9723,6 +9772,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPlakietka(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
+  await flowWydarzeniaGotowkaLimit(browser, shotsDir);
   await flowWydarzeniaRezygnacja(browser, shotsDir);
   await flowWydarzeniaStrefa(browser, shotsDir);
   await flowWydarzeniaKilkaOsob(browser, shotsDir);
