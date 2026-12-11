@@ -1628,6 +1628,105 @@ async function flowWydarzeniaStrefa(browser, shotsDir) {
   }
 }
 
+// Wydarzenia – poprawka nr 8 (11.12.2026, ONLY_WYDARZENIA_KOSZULKA_NR): każde zamówienie koszulki ma własny numer „nr”.
+// Dwie koszulki tej samej osoby: przełącznik „Opłacone” administratora zmienia tylko jedną, klubowicz zmienia rozmiar
+// swojej nieopłaconej (opłacona zostaje), kolejne zamówienie tej samej osoby pokazuje administratorowi „!”.
+// (Wpłatę online – jedna wpłata = jedna koszulka – sprawdza test SQL; robot nie ma klucza serwera.)
+async function flowWydarzeniaKoszulkaNr(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytul = `${stamp()} koszulka nr`;
+  const [w] = (await rest('wydarzenia', 'post', {
+    tytul, cena: '1000', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(62), opis: 'test numerów koszulek',
+    pokaz_koszulki: true, koszulki_cena: '89 zł', koszulki_termin: dzisWarszawa(5), koszulki_zamowienia: [],
+  }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: numer koszulki – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const zamowienia = async () => {
+    const r = await rest('rpc/wydarzenia_strefa', 'post', {}, tokA);
+    const s = Array.isArray(r) ? r.find(x => Number(x.wydarzenie_id) === Number(wid)) : null;
+    return Array.isArray(s?.koszulki_zamowienia) ? s.koszulki_zamowienia : [];
+  };
+  const opis = l => JSON.stringify(l.map(z => [z.rozmiar, String(z.nr || '').slice(0, 14), z.status_platnosci]));
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // 1. klubowicz zamawia (XL), administrator dopisuje mu drugą koszulkę (S) – dwa zamówienia tej samej osoby, różne numery
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: 'Klient', nazwisko: 'Testowy', email: ACCOUNTS.klubowicz.email, status_platnosci: 'nieoplacone' },
+    ], p_znane: [] }, tokA);
+    const z1 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'XL', p_typ: 'damska' }, tokK);
+    const przed = await zamowienia();
+    const druga = { id: kid, imie: 'Klient', nazwisko: 'Testowy', email: ACCOUNTS.klubowicz.email, rozmiar: 'S', typ: 'męska', status_platnosci: 'nieoplacone', nr: `robot-nr-${Date.now()}` };
+    const zap = await rest('rpc/wydarzenie_koszulki_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [...przed, druga], p_poczatkowa: przed }, tokA);
+    const l1 = await zamowienia();
+    const nrA = z1?.nr;
+    record('admin', 'czynność', 'wydarzenia: każde zamówienie koszulki ma własny numer – dwie koszulki tej samej osoby to dwa osobne zamówienia',
+      z1?.ok === true && !!nrA && zap?.ok === true && l1.length === 2 && new Set(l1.map(z => z.nr)).size === 2 && l1.every(z => !!z.nr),
+      { note: `zamów ${JSON.stringify(z1).slice(0, 120)} | zapis ${JSON.stringify(zap)} | lista ${opis(l1)}` });
+
+    // 2. administrator (ekran): „Opłacone” przy drugiej koszulce zmienia tylko ją, bez komunikatu o błędzie
+    const pA = await ctxA.newPage();
+    const komunikaty = [];
+    pA.on('dialog', dl => { komunikaty.push(dl.message()); dl.accept().catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    await pA.locator(`[data-koszulka-nr="${druga.nr}"] [data-koszulka-przelacz]`).click({ timeout: 15000 });
+    await pA.waitForTimeout(2500);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_dwie_koszulki.png') }).catch(() => {});
+    const l2 = await zamowienia();
+    const a2 = l2.find(z => z.nr === nrA), b2 = l2.find(z => z.nr === druga.nr);
+    record('admin', 'czynność', 'wydarzenia: przełącznik „Opłacone” przy jednej z dwóch koszulek tej samej osoby zmienia tylko tę koszulkę (bez komunikatu „Nie znaleziono”)',
+      b2?.status_platnosci === 'calosc' && !!a2 && a2.status_platnosci !== 'calosc' && l2.length === 2 && komunikaty.length === 0,
+      { note: `lista ${opis(l2)} | komunikaty ${JSON.stringify(komunikaty).slice(0, 160)}` });
+
+    // 3. klubowicz: widzi swoją nieopłaconą koszulkę (XL) z „Zapłać / zmień rozmiar”; zmiana rozmiaru dotyczy tylko niej
+    const pK = await ctxK.newPage();
+    await login(pK, 'klubowicz');
+    await pK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pK);
+    await pK.getByText(tytul).first().click({ timeout: 20000 });
+    await pK.locator('[data-koszulka-zaplac-ponownie]').waitFor({ timeout: 15000 }).catch(() => {});
+    const zaplac = await pK.locator('[data-koszulka-zaplac-ponownie]').count();
+    const tekstK = await pK.getByText('Twoje zamówienie koszulki').first().locator('xpath=..').innerText().catch(() => '');
+    await pK.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_dwie_koszulki.png') }).catch(() => {});
+    const z3 = await rest('rpc/wydarzenie_koszulka_zamow', 'post', { p_wydarzenie_id: wid, p_rozmiar: 'M', p_typ: 'męska' }, tokK);
+    const l3 = await zamowienia();
+    const a3 = l3.find(z => z.nr === nrA), b3 = l3.find(z => z.nr === druga.nr);
+    record('klubowicz', 'czynność', 'wydarzenia: przy dwóch koszulkach klubowicz widzi swoją nieopłaconą (XL) z „Zapłać / zmień rozmiar”; zmiana rozmiaru zmienia tylko nieopłaconą, opłacona zostaje',
+      zaplac === 1 && /XL/.test(tekstK) && z3?.ok === true && z3?.nr === nrA && l3.length === 2
+        && a3?.rozmiar === 'M' && a3?.status_platnosci === 'nieoplacone' && b3?.rozmiar === 'S' && b3?.status_platnosci === 'calosc',
+      { note: `zapłać ${zaplac} | widok ${tekstK.replace(/\s+/g, ' ').slice(0, 80)} | zamów ${JSON.stringify(z3).slice(0, 100)} | lista ${opis(l3)}` });
+
+    // 4. administrator: po obejrzeniu wydarzenia brak „!”; kolejna koszulka tej samej osoby – „!” wraca
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().waitFor({ timeout: 20000 });
+    const wykrzyknikPrzed = await pA.locator(`[data-wykrzyknik="${wid}"]`).count();
+    const teraz = await zamowienia();
+    const trzecia = { ...druga, rozmiar: 'L', status_platnosci: 'nieoplacone', nr: `robot-nr3-${Date.now()}` };
+    await rest('rpc/wydarzenie_koszulki_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [...teraz, trzecia], p_poczatkowa: teraz }, tokA);
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().waitFor({ timeout: 20000 });
+    await pA.locator(`[data-wykrzyknik="${wid}"]`).waitFor({ timeout: 10000 }).catch(() => {});
+    const wykrzyknikPo = await pA.locator(`[data-wykrzyknik="${wid}"]`).count();
+    record('admin', 'czynność', 'wydarzenia: kolejna koszulka tej samej osoby pokazuje administratorowi „!” przy wydarzeniu (obejrzane zamówienia – bez „!”)',
+      wykrzyknikPrzed === 0 && wykrzyknikPo === 1,
+      { note: `przed ${wykrzyknikPrzed} | po ${wykrzyknikPo}` });
+  } catch (e) {
+    for (const [i, pg] of [...ctxA.pages(), ...ctxK.pages()].entries()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_koszulka_nr_blad_${i}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: numer koszulki – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxA.close().catch(() => {});
+    await ctxK.close().catch(() => {});
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok B (10.12.2026): umowa obozu podpisywana w aplikacji przy zapisie – po rezerwacji miejsca, przed zapłatą.
 // Wydarzenie testowe z wzorem umowy: „Zapłać zadatek” otwiera umowę (bank nie startuje), zabezpieczenia w bazie
 // (bez podpisu nie ma płatności online ani gotówki), podpis → PDF → zapłata, gotówka po podpisie, zmiana ceny przed
@@ -9709,7 +9808,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9748,6 +9847,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_PLAKIETKA) await flowWydarzeniaPlakietka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_RECZNY_CENA) await flowWydarzeniaRecznyCena(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DROBNE) await flowWydarzeniaDrobne(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_KOSZULKA_NR) await flowWydarzeniaKoszulkaNr(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10005,6 +10105,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPlakietka(browser, shotsDir);
   await flowWydarzeniaRecznyCena(browser, shotsDir);
   await flowWydarzeniaDrobne(browser, shotsDir);
+  await flowWydarzeniaKoszulkaNr(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);

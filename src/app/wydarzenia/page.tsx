@@ -209,7 +209,36 @@ export interface ZamowienieKoszulki {
   typ?: string;
   status_platnosci?: KoszulkaPaymentStatus;
   data_zamowienia?: string;
+  nr?: string; // własny numer zamówienia (11.12.2026) – dwie koszulki tej samej osoby się nie mylą
 }
+
+// numer nowego zamówienia koszulki (jak w bazie: losowy tekst)
+const nowyNrKoszulki = (): string => {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  } catch {}
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+};
+
+// „widziane” zamówienia koszulek u administratora: klucz po numerze zamówienia; stary klucz (osoba) wystarcza,
+// gdy ta osoba ma w wydarzeniu tylko jedno zamówienie – żeby po dodaniu numerów nie wróciły stare „!”
+const kluczOsobyKoszulki = (z: ZamowienieKoszulki) => String(z.id || z.email || z.imie);
+const koszulkaWidziana = (wid: string | number, z: ZamowienieKoszulki, wszystkie: ZamowienieKoszulki[]): boolean => {
+  try {
+    if (z.nr && localStorage.getItem(`seen_koszulka_order_${wid}_nr_${z.nr}`)) return true;
+    const osoba = kluczOsobyKoszulki(z);
+    const ile = wszystkie.filter(x => kluczOsobyKoszulki(x) === osoba).length;
+    return ile <= 1 && !!localStorage.getItem(`seen_koszulka_order_${wid}_${osoba}`);
+  } catch { return true; }
+};
+const oznaczKoszulkiWidziane = (wid: string | number, lista: ZamowienieKoszulki[]) => {
+  try {
+    lista.forEach(z => {
+      localStorage.setItem(`seen_koszulka_order_${wid}_${kluczOsobyKoszulki(z)}`, "true");
+      if (z.nr) localStorage.setItem(`seen_koszulka_order_${wid}_nr_${z.nr}`, "true");
+    });
+  } catch {}
+};
 
 export interface ProgCenowy {
   id?: number;
@@ -666,9 +695,8 @@ export default function WydarzeniaPage() {
       const eventUnseen = !localStorage.getItem(`seen_event_${w.id}`);
       let hasNewKoszulkaOrders = false;
       if (adminCheck && w.koszulki_zamowienia) {
-        hasNewKoszulkaOrders = w.koszulki_zamowienia.some(
-          z => !localStorage.getItem(`seen_koszulka_order_${w.id}_${z.id || z.email || z.imie}`)
-        );
+        const lista = w.koszulki_zamowienia;
+        hasNewKoszulkaOrders = lista.some(z => !koszulkaWidziana(w.id, z, lista));
       }
       return eventUnseen || hasNewKoszulkaOrders;
     });
@@ -681,11 +709,7 @@ export default function WydarzeniaPage() {
     
     if (isAdmin) {
       const ev = wydarzenia.find(w => w.id === eventId);
-      if (ev && ev.koszulki_zamowienia) {
-        ev.koszulki_zamowienia.forEach(z => {
-          localStorage.setItem(`seen_koszulka_order_${eventId}_${z.id || z.email || z.imie}`, "true");
-        });
-      }
+      if (ev && ev.koszulki_zamowienia) oznaczKoszulkiWidziane(eventId, ev.koszulki_zamowienia);
     }
 
     setReadVersion(v => v + 1);
@@ -700,9 +724,8 @@ export default function WydarzeniaPage() {
     const eventUnseen = !localStorage.getItem(`seen_event_${w.id}`);
     let newKoszulkaOrder = false;
     if (isAdmin && w.koszulki_zamowienia) {
-      newKoszulkaOrder = w.koszulki_zamowienia.some(
-        z => !localStorage.getItem(`seen_koszulka_order_${w.id}_${z.id || z.email || z.imie}`)
-      );
+      const lista = w.koszulki_zamowienia;
+      newKoszulkaOrder = lista.some(z => !koszulkaWidziana(w.id, z, lista));
     }
     return eventUnseen || newKoszulkaOrder;
   };
@@ -711,11 +734,7 @@ export default function WydarzeniaPage() {
     if (typeof window === "undefined") return;
     wydarzenia.forEach(w => {
       localStorage.setItem(`seen_event_${w.id}`, "true");
-      if (w.koszulki_zamowienia) {
-        w.koszulki_zamowienia.forEach(z => {
-          localStorage.setItem(`seen_koszulka_order_${w.id}_${z.id || z.email || z.imie}`, "true");
-        });
-      }
+      if (w.koszulki_zamowienia) oznaczKoszulkiWidziane(w.id, w.koszulki_zamowienia);
     });
     setReadVersion(v => v + 1);
     setHasUnreadEvents(false);
@@ -1058,11 +1077,14 @@ export default function WydarzeniaPage() {
 
   const userKoszulkaZamowienie = useMemo(() => {
     if (!selectedEvent || !selectedEvent.koszulki_zamowienia || (!currentUserEmail && !currentUserId)) return null;
-    // moje zamówienie: ten sam e-mail albo numer mojego profilu (jak w bazie)
-    return selectedEvent.koszulki_zamowienia.find(
+    // moje zamówienie: ten sam e-mail albo numer mojego profilu (jak w bazie); przy kilku koszulkach – ostatnia
+    // nieopłacona (tę zmienia „Zapłać / zmień rozmiar” i tę oznacza wpłata online), a gdy wszystkie opłacone – ostatnia
+    const moje = selectedEvent.koszulki_zamowienia.filter(
       z => (!!currentUserEmail && !!z.email && z.email.toLowerCase().trim() === currentUserEmail.toLowerCase())
         || (!!currentUserId && z.id !== undefined && z.id !== null && String(z.id) === String(currentUserId))
-    ) || null;
+    );
+    const nieoplacone = moje.filter(z => z.status_platnosci !== "calosc");
+    return nieoplacone[nieoplacone.length - 1] || moje[moje.length - 1] || null;
   }, [selectedEvent, currentUserEmail, currentUserId]);
 
   const koszulkiSizeBreakdown = useMemo(() => {
@@ -1530,7 +1552,8 @@ export default function WydarzeniaPage() {
           rozmiar: koszulkaSelectedRozmiar,
           typ: koszulkaSelectedTyp,
           status_platnosci: "nieoplacone",
-          data_zamowienia: new Date().toISOString()
+          data_zamowienia: new Date().toISOString(),
+          nr: nowyNrKoszulki()
         }
       ]
     }));
@@ -1550,7 +1573,8 @@ export default function WydarzeniaPage() {
           rozmiar: koszulkaSelectedRozmiar,
           typ: koszulkaSelectedTyp,
           status_platnosci: "nieoplacone",
-          data_zamowienia: new Date().toISOString()
+          data_zamowienia: new Date().toISOString(),
+          nr: nowyNrKoszulki()
         }
       ]
     }));
@@ -1581,12 +1605,17 @@ export default function WydarzeniaPage() {
 
     // zmiana jednego zamówienia w bazie (bez nadpisywania całej listy – wpłata z banku w tej samej chwili nie zginie);
     // baza bez tej funkcji (przed wgraniem zmiany) – jak dotąd
-    const wynik = await supabase.rpc("wydarzenie_koszulka_status", {
+    // zamówienie z numerem – po numerze (dwie koszulki tej samej osoby); baza bez numerów (przed wgraniem zmiany) – jak dotąd
+    const parametry = {
       p_wydarzenie_id: selectedEvent.id,
       p_id: target.id === undefined || target.id === null ? "" : String(target.id),
       p_email: target.email || "",
       p_status: nextStatus
-    });
+    };
+    let wynik = await supabase.rpc("wydarzenie_koszulka_status", target.nr ? { ...parametry, p_nr: target.nr } : parametry);
+    if (target.nr && wynik.error && (wynik.error.code === "PGRST202" || wynik.error.code === "42883")) {
+      wynik = await supabase.rpc("wydarzenie_koszulka_status", parametry);
+    }
     let error: { message: string } | null = wynik.error;
     if (wynik.error && (wynik.error.code === "PGRST202" || wynik.error.code === "42883")) {
       ({ error } = await supabase
@@ -4197,8 +4226,9 @@ export default function WydarzeniaPage() {
                             const isPaid = z.status_platnosci === "calosc";
                             return (
                               <div 
-                                key={zIdx} 
+                                key={z.nr ?? zIdx} 
                                 data-koszulka-zamowienie={z.id ?? zIdx}
+                                data-koszulka-nr={z.nr ?? ""}
                                 className="bg-sky-50/70 border border-sky-100/90 px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 transition-all"
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
