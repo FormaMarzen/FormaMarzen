@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { supabase } from '../raporty/klienci/supabase';
+import { stanPrzelaczenia } from '@/lib/kontoRodzinne';
 
 export default function UpdatePasswordPage() {
   const [password, setPassword] = useState('');
@@ -41,6 +42,15 @@ export default function UpdatePasswordPage() {
 
     setIsLoading(true);
     setMessage('');
+
+    // konto rodzinne: po przełączeniu na cudze konto nie można zmienić jego hasła
+    const przelaczenie = await stanPrzelaczenia(supabase);
+    if (przelaczenie.stan === 'aktywna' || przelaczenie.stan === 'zakonczona') {
+      setIsLoading(false);
+      setMessage('Jesteś przełączony(-a) na konto innej osoby – nie można zmienić jej hasła. Wróć na swoje konto.');
+      setIsSuccess(false);
+      return;
+    }
 
     const { error } = await supabase.auth.updateUser({
       password: password,

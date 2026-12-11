@@ -1161,3 +1161,31 @@ akceptuje (z oświadczeniem, że przekazuje decydowanie kontem i odpowiada za dz
 - Funkcje pomocnicze (`_nazwa`, `_sluzbowe`, `_zapisz_rejestr`, `_wygas`, `_opis`) bez dostępu z zewnątrz.
 Część 1 nie daje jeszcze żadnego dostępu do cudzych danych – przełączanie kont to część 2.
 Cofnięcie: `supabase/rollback/20261231278000_konto_rodzinne_zaproszenia.sql` (tabele zostają).
+
+## 11.12.2026 – Konto rodzinne, część 2: przełączanie kont
+
+Migracja `20261231279000_konto_rodzinne_przelaczanie.sql` + funkcja serwerowa (Edge Function)
+`supabase/functions/konto-rodzinne-przelacz`. Osoba z **aktywnym** dostępem przełącza się na konto właściciela
+(strona główna „Przełącz użytkownika” albo profil → „Przełącz na to konto”) i widzi aplikację dokładnie tak, jak
+właściciel – z jego uprawnieniami, nie większymi.
+- Jak to działa: funkcja serwerowa sprawdza zalogowaną osobę, wywołuje `konto_rodzinne_przelacz_start` (aktywne
+  powiązanie, właściciel nie jest kontem służbowym, osoba nie jest już przełączona), tworzy sesję logowania na konto
+  właściciela i zapisuje ją przez `konto_rodzinne_przelacz_zapisz` (tabela `konta_rodzinne_sesje` + wpis
+  „przełączenie” w rejestrze). Obie funkcje tylko dla `service_role`. Klucz serwisowy jest wyłącznie w funkcji
+  serwerowej (Supabase dodaje go sam), nigdy w przeglądarce.
+- Własna sesja osoby zarządzającej czeka w przeglądarce (`localStorage`, klucz `fm_konto_rodzinne_powrot`);
+  „Wróć na swoje konto” (`konto_rodzinne_powrot`) kończy sesję przełączenia, usuwa ją z `auth.sessions`
+  (stary token przestaje działać) i przywraca własną sesję. Wylogowanie na cudzym koncie najpierw wraca na swoje.
+- **Strażnik zapytań** `konto_rodzinne_straznik` (`pgrst.db_pre_request` roli `authenticator`): przy każdym zapytaniu
+  do API sprawdza, czy sesja jest przełączeniem. Zakończone (wycofanie przez właściciela, rezygnacja, usunięcie
+  powiązania, powrót) → błąd 401 od razu, bez czekania na wygaśnięcie tokenu. Aktywne → blokada funkcji konta
+  rodzinnego (`_szukaj`, `_popros`, `_odpowiedz`, `_zakoncz`) – na cudzym koncie nie da się zmieniać jego ustawień
+  konta rodzinnego ani przełączać dalej. Zwykłe sesje: jedno zapytanie po indeksie (klucz główny), nic więcej.
+- Wyzwalacz `konta_rodzinne_po_zmianie`: gdy powiązanie przestaje być aktywne albo zostaje usunięte, wszystkie jego
+  sesje przełączenia są kończone i usuwane z `auth.sessions`.
+- Na cudzym koncie aplikacja: nie zmienia hasła (strona zmiany hasła odmawia), nie zapisuje powiadomień push,
+  pokazuje stały pasek „Jesteś na koncie: …” i co minutę (oraz po powrocie do okna) sprawdza, czy dostęp trwa.
+- Tabela `konta_rodzinne_sesje`: RLS włączony, brak uprawnień dla anon/authenticated; `konto_rodzinne_sesja`
+  (zalogowani) zwraca tylko stan bieżącej sesji.
+Cofnięcie: `supabase/rollback/20261231279000_konto_rodzinne_przelaczanie.sql` – **najpierw** wyłącza strażnika
+(`alter role authenticator reset pgrst.db_pre_request`), potem usuwa funkcje; tabela sesji zostaje.

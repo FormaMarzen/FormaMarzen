@@ -13,6 +13,8 @@ import ClubChat from "../components/ClubChat";
 import StraznikWersji from "../components/StraznikWersji";
 import DaneDoUmowy from "../components/DaneDoUmowy";
 import KontoRodzinne from '@/components/KontoRodzinne';
+import KontoRodzinnePasek from '@/components/KontoRodzinnePasek';
+import { jestPrzelaczony, wrocNaSwojeKonto } from '@/lib/kontoRodzinne';
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -666,6 +668,8 @@ export default function RootLayout({
 
   const subscribeToPushNotifications = async (clientId: string | number) => {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
+    // konto rodzinne: po przełączeniu na cudze konto powiadomienia zostają u właściciela konta (nie na tym urządzeniu)
+    if (jestPrzelaczony()) return;
     try {
       const permission = await Notification.requestPermission();
       if (permission !== 'granted') return;
@@ -1769,6 +1773,11 @@ export default function RootLayout({
                                     localStorage.removeItem('fm_user_role');
                                     localStorage.removeItem('fm_user_email');
                                   }
+                                  // konto rodzinne: najpierw koniec przełączenia (inaczej wylogowanie dotknęłoby konta drugiej osoby)
+                                  if (jestPrzelaczony() && !(await wrocNaSwojeKonto(supabase))) {
+                                    router.push("/login");
+                                    return;
+                                  }
                                   await supabase.auth.signOut();
                                   router.push("/login");
                                 }}
@@ -1781,6 +1790,8 @@ export default function RootLayout({
                         </div>
                       </div>
                     </header>
+
+                    <KontoRodzinnePasek supabase={supabase} />
 
                     <main ref={mainScrollRef} className="flex-1 p-4 md:p-8 overflow-y-auto pb-[calc(1rem+env(safe-area-inset-bottom))]">
                       {children}
