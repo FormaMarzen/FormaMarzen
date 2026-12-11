@@ -1826,13 +1826,27 @@ export default function WydarzeniaPage() {
     setIsProcessingAutopay(true);
     let doBanku = false;
     try {
-      let { data, error } = await supabase.rpc("wydarzenie_zapisz_osoby", {
+      const zapisOsob = () => supabase.rpc("wydarzenie_zapisz_osoby", {
         p_wydarzenie_id: selectedEvent.id,
         p_rodzaj: rodzaj,
         p_osoby: lista,
         p_sposob: sposob,
         ...(koszulki ? { p_koszulki: koszulki } : {})
       });
+      let { data, error } = await zapisOsob();
+      // luka 2 (11.12.2026): aplikacja nie zna wieku – klubowicz raz potwierdza, że ma ukończone 18 lat
+      if (error?.hint === "potwierdz_wiek") {
+        const pelnoletni = confirm("Zapis na wydarzenie przez aplikację jest dla osób pełnoletnich.\n\n"
+          + "Czy w dniu rozpoczęcia wydarzenia będziesz mieć ukończone 18 lat?\n\n"
+          + "OK – tak, mam 18 lat\nAnuluj – nie (zapisze Cię klub albo rodzic lub opiekun przy swoim zapisie)");
+        if (!pelnoletni) {
+          throw new Error("Osobę niepełnoletnią zapisuje klub (napisz do nas) albo rodzic lub opiekun przy swoim zapisie (przycisk „+ Dodaj osobę” – umowę podpisze opiekun).");
+        }
+        const { data: osw, error: oswBlad } = await supabase.rpc("oswiadcz_pelnoletnosc");
+        if (oswBlad) throw new Error(oswBlad.message);
+        if (!osw?.ok) throw new Error(osw?.powod || "Nie udało się zapisać potwierdzenia.");
+        ({ data, error } = await zapisOsob());
+      }
       if (error && error.code === "PGRST202") {
         // baza jeszcze bez zapisu kilku osób (albo bez koszulki w bonusie) – zapis tylko siebie jak dotąd
         if (koszulki) throw new Error("Koszulka w bonusie będzie dostępna za kilka minut – odśwież stronę później.");

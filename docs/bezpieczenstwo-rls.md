@@ -1124,3 +1124,24 @@ albo zapisu jako PDF (A4 poziomo):
 Telefony pobierane z `klienci` tylko w chwili drukowania (administrator ma do nich dostęp – RLS bez zmian).
 Wydruk nie zawiera e-maili, PESEL-u ani adresów; w stopce: „Dokument zawiera dane osobowe – po wydarzeniu zniszcz go.”
 Robot: `ONLY_WYDARZENIA_DRUK` (flowWydarzeniaDruk; klubowicz nie ma przycisku).
+
+## 11.12.2026 – Wydarzenia: osoba niepełnoletnia nie zapisuje się sama (luka 2)
+
+Migracja `20261231276000_wydarzenia_niepelnoletni.sql`. Decyzja właściciela: poniżej 18 lat w dniu rozpoczęcia
+wydarzenia klubowicz nie zapisze się sam przez aplikację (online ani gotówką). Zapisuje go klub (administrator)
+albo rodzic lub opiekun przy swoim zapisie („+ Dodaj osobę” – umowę podpisuje opiekun przez link).
+- Wiek: `klient_data_urodzenia` – data urodzenia z profilu (`klienci."Urodziny"`), a gdy brak – z PESEL-u
+  (`dane_do_umowy`); `wydarzenie_pelnoletnosc` – pełnoletni / niepełnoletni / nieznany w dniu `data_od`.
+- Wyzwalacz `wydarzenia_uczestnicy_pelnoletnosc` (BEFORE INSERT): tylko gdy klubowicz (nie administrator, nie serwer)
+  wstawia wiersz z samym sobą – czyli każdy samodzielny zapis (`wydarzenie_zapisz_sie`, `_gotowka`,
+  `wydarzenie_zapisz_osoby`). Niepełnoletni – błąd (podpowiedź `niepelnoletni`), cały zapis cofnięty, miejsce w puli.
+  Wiek nieznany – błąd z podpowiedzią `potwierdz_wiek`; strona pyta „Czy masz ukończone 18 lat?” i po „OK” wywołuje
+  `oswiadcz_pelnoletnosc()` (tabela `pelnoletnosc_oswiadczenia`: klubowicz tylko przez funkcję, administrator
+  odczyt i usunięcie). Znana data urodzenia ma pierwszeństwo przed oświadczeniem.
+- Bez zmian: osoba dopisana przez administratora może zapłacić; dodatkowe osoby (bez konta) – bez sprawdzania.
+- Wyzwalacz `wydarzenia_umowy_pelnoletnosc` (BEFORE UPDATE OF status): umowy obozu nie podpisze sam klubowicz,
+  którego PESEL wskazuje na mniej niż 18 lat w dniu rozpoczęcia.
+Robot: `ONLY_WYDARZENIA_NIEPELNOLETNI` (flowWydarzeniaNiepelnoletni). Test SQL: dorosły, 15 lat (online, gotówka),
+18 lat w dniu rozpoczęcia / dzień później, administrator dopisuje, wiek nieznany + oświadczenie, osoba dodatkowa, umowa.
+Cofnięcie: `supabase/rollback/20261231276000_wydarzenia_niepelnoletni.sql`.
+Do decyzji: dziś rodzic dopisuje dziecko tylko razem ze sobą – zapis samego dziecka przez rodzica to osobna zmiana.
