@@ -1244,7 +1244,13 @@ export default function RootLayout({
           return dataKoniec >= dzisiajStr;
         });
         const hasUnseenEvent = futureEvents.some((w: any) => !localStorage.getItem(`seen_event_${w.id}`));
-        setHasUnreadWydarzenia(hasUnseenEvent);
+        // aneks do umowy obozu czeka na mój podpis – wykrzyknik zostaje do podpisania (błąd bazy = brak aneksów)
+        let aneksCzeka = false;
+        if (role !== 'admin') {
+          const { data: aneksyData, error: aneksyError } = await supabase.rpc('wydarzenia_aneksy_do_podpisu');
+          aneksCzeka = !aneksyError && Array.isArray(aneksyData) && (aneksyData as { ile?: number | string | null }[]).some(r => Number(r?.ile) > 0);
+        }
+        setHasUnreadWydarzenia(hasUnseenEvent || aneksCzeka);
       } else {
         setHasUnreadWydarzenia(false);
       }

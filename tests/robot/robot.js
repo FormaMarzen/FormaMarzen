@@ -1572,6 +1572,290 @@ async function flowWzoryUmow(browser, shotsDir) {
 }
 
 // Wydarzenia krok C (11.12.2026): umowa dodatkowej osoby podpisywana przez link (bez logowania), 2 dni na podpis.
+// Aneks do umowy obozu (krok D, 11.12.2026, ONLY_WYDARZENIA_ANEKS): administrator „Przygotuj aneks” (dokładne daty
+// z godzinami i termin dopłaty) – aneks dla każdej podpisanej umowy, wiadomość na czacie, czerwony wykrzyknik; klubowicz
+// podpisuje w aplikacji, dodatkowa osoba (także niepełnoletnia – rodzic) przez ten sam link; osoba podpisująca umowę
+// po ogłoszeniu terminu od razu podpisuje aneks; te same daty – bez nowego aneksu, inne – aneks nr 2; edytor wzorów aneksu.
+async function flowWydarzeniaAneks(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const blad = r => (r && r.message) || '';
+  const pl = d => `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}`;
+  const [wzor] = (await rest(`wydarzenia_umowy_wzory?select=id&rodzaj=eq.umowa&order=id&limit=1`, 'get', undefined, tokA)) || [];
+  const [wzorA] = (await rest(`wydarzenia_umowy_wzory?select=id,tytul&rodzaj=eq.aneks&order=id.desc&limit=1`, 'get', undefined, tokA)) || [];
+  if (!wzor || !wzorA) { record('admin', 'czynność', 'wydarzenia: aneks – brak wzoru umowy albo aneksu w bazie', false, { note: `umowa ${wzor?.id} aneks ${wzorA?.id}` }); return; }
+  const tytul = `${stamp()} obóz aneks`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test aneksu', umowa_wzor_id: wzor.id }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: aneks – dodanie wydarzenia testowego', false); return; }
+  const [kl] = (await rest(`klienci?select=id,"Urodziny"&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const stareUrodziny = kl ? kl.Urodziny : null;
+  const UR = '1990-09-05';
+  const seria = 1000 + (Date.now() % 8000);
+  const P1 = robotPesel(UR, seria);
+  const PB = robotPesel(`${Number(dzisWarszawa().slice(0, 4)) - 10}-06-15`, seria);
+  const PC = robotPesel('1987-04-21', seria);
+  const D1 = robotDowod('ANX', String(10000 + (Date.now() % 89999)));
+  const OD = dzisWarszawa(61), DO = dzisWarszawa(64), TERMIN = dzisWarszawa(31);
+  const aneksy = async () => (await rest(`wydarzenia_aneksy?select=id,umowa_id,klient_id,platnik_id,numer,status,data_od,godz_od,data_do,godz_do,termin_doplaty,reszta,tresc,podpis_email,szczegoly&wydarzenie_id=eq.${wid}&order=id`, 'get', undefined, tokA)) || [];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+  const ctxGosc = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+  try {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: UR }, tokA);
+    await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 6, miejsca_poczatkowe: 6, kolejnosc: 1 }, tokA);
+    const dane = await rest('rpc/dane_do_umowy_zapisz', 'post', { p_klient_id: kid, p_pesel: P1, p_nr_dowodu: D1, p_adres: 'ul. Aneksowa 1', p_kod_pocztowy: '72-600', p_miejscowosc: 'Świnoujście' }, tokK);
+
+    // 0. przed ogłoszeniem terminu: klubowicz + 2 osoby (gotówka), klubowicz i Bartek (niepełnoletni) podpisują umowy – aneksów brak
+    const zg = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_sposob: 'gotowka',
+      p_osoby: [{ imie: 'Bartek', nazwisko: 'Aneksowy' }, { imie: 'Celina', nazwisko: 'Późna' }] }, tokK);
+    const pr = await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const pod = await rest('rpc/wydarzenie_umowa_podpisz', 'post', { p_umowa_id: pr?.umowa?.id, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, tokK);
+    const linki = (await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, tokK)) || [];
+    const po = imie => (Array.isArray(linki) ? linki : []).find(l => l.osoba?.imie === imie);
+    const podB = await rest('rpc/wydarzenie_umowa_link_podpisz', 'post', { p_token: po('Bartek')?.token, p_pesel: PB, p_nr_dowodu: D1, p_adres: 'ul. Aneksowa 1', p_kod_pocztowy: '72-600', p_miejscowosc: 'Wałcz', p_opiekun_imie: 'Ewa', p_opiekun_nazwisko: 'Aneksowa', p_opiekun: true, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, TEST_ANON);
+    const przed = await aneksy();
+    record('klubowicz', 'czynność', 'wydarzenia: aneks – przed ogłoszeniem dokładnego terminu podpisane umowy (klubowicz, osoba niepełnoletnia przez link) nie mają aneksu',
+      dane?.ok !== false && zg?.ok === true && pod?.status === 'podpisana' && podB?.ok === true && przed.length === 0,
+      { note: `dane ${JSON.stringify(dane).slice(0, 60)} | zapis ${JSON.stringify(zg).slice(0, 50)} | umowa ${pod?.status || blad(pod)} | Bartek ${JSON.stringify(podB).slice(0, 60)} | aneksy ${przed.length}` });
+
+    // 1. zabezpieczenia: aneks przygotowuje tylko administrator; trener i gość nie widzą aneksów
+    const przK = await rest('rpc/wydarzenie_aneks_przygotuj', 'post', { p_wydarzenie_id: wid, p_wzor_id: wzorA.id, p_data_od: OD, p_godz_od: '15:00', p_data_do: DO, p_godz_do: '10:00', p_termin_doplaty: TERMIN }, tokK);
+    const przGosc = await rest('rpc/wydarzenie_aneks_przygotuj', 'post', { p_wydarzenie_id: wid, p_wzor_id: wzorA.id, p_data_od: OD, p_godz_od: '15:00', p_data_do: DO, p_godz_do: '10:00', p_termin_doplaty: TERMIN }, TEST_ANON);
+    const doPodpisuGosc = await rest('rpc/wydarzenia_aneksy_do_podpisu', 'post', {}, TEST_ANON);
+    const wprost = await rest('wydarzenia_aneksy', 'post', { umowa_id: pr?.umowa?.id, wydarzenie_id: wid, wzor_id: wzorA.id, numer: 1, status: 'podpisany', data_od: OD, data_do: DO }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: aneks – klubowicz i gość nie przygotują aneksu, gość nie sprawdzi aneksów do podpisu, klubowicz nie doda aneksu wprost do tabeli',
+      przK?.ok === false && /administrator/.test(przK?.powod || '') && !!blad(przGosc) && !!blad(doPodpisuGosc) && !(Array.isArray(wprost) && wprost.length),
+      { note: `klubowicz ${JSON.stringify(przK).slice(0, 60)} | gość ${blad(przGosc).slice(0, 40)} | do podpisu gość ${blad(doPodpisuGosc).slice(0, 40)} | wprost ${Array.isArray(wprost) && wprost.length ? 'PRZYJĘTE' : 'odmowa'}` });
+
+    // 2. administrator: „📝 Przygotuj aneks” – zły termin dopłaty odrzucony w oknie, potem poprawny
+    const pA = await ctx.newPage();
+    const alerty = [];
+    pA.on('dialog', d => { alerty.push(d.message()); d.accept().catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    const panel = pA.locator('[data-aneks-panel]');
+    await panel.waitFor({ timeout: 15000 });
+    await panel.locator('[data-aneks-przygotuj]').click();
+    const oknoP = pA.locator('[data-aneks-przygotuj-okno]');
+    await oknoP.waitFor({ timeout: 10000 });
+    await oknoP.locator('[data-aneks-wzor]').selectOption(String(wzorA.id));
+    await oknoP.locator('[data-aneks-data-od]').fill(OD);
+    await oknoP.locator('[data-aneks-godz-od]').fill('15:00');
+    await oknoP.locator('[data-aneks-data-do]').fill(DO);
+    await oknoP.locator('[data-aneks-godz-do]').fill('10:00');
+    await oknoP.locator('[data-aneks-termin]').fill(dzisWarszawa(62));
+    await oknoP.locator('[data-aneks-przygotuj-zapisz]').click();
+    await oknoP.locator('[data-aneks-przygotuj-blad]').waitFor({ timeout: 10000 }).catch(() => {});
+    const bladTerminu = await oknoP.locator('[data-aneks-przygotuj-blad]').innerText().catch(() => '');
+    await oknoP.locator('[data-aneks-termin]').fill(TERMIN);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_aneks_przygotuj.png') }).catch(() => {});
+    await oknoP.locator('[data-aneks-przygotuj-zapisz]').click();
+    await oknoP.waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+    await panel.locator('[data-aneks-stan]').waitFor({ timeout: 15000 });
+    await pA.locator('[data-aneks-obozu-admin="do_podpisu"]').first().waitFor({ timeout: 15000 });
+    const stanPanelu = (await panel.innerText()).replace(/\s+/g, ' ');
+    const adminCzeka = await pA.locator('[data-aneks-obozu-admin="do_podpisu"]').count();
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_aneks_panel.png') }).catch(() => {});
+    const [ev] = (await rest(`wydarzenia?select=data_od,data_do,reszta_do,aneks_wzor_id,aneks_data_od,aneks_godz_od,aneks_data_do,aneks_godz_do,aneks_termin_doplaty&id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const po2 = await aneksy();
+    const czatK = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*${encodeURIComponent(tytul)}*Aneks nr 1*`, 'get', undefined, tokK)) || [];
+    const czatLink = Array.isArray(czatK) && czatK.some(c => (c.tresc || '').includes(`umowa-obozu/${po('Bartek')?.token || '#'}`) && /musi podpisać Aneks nr 1/.test(c.tresc || ''))
+      && czatK.some(c => /Podpisz Aneks nr 1 do umowy/.test(c.tresc || ''));
+    record('admin', 'czynność', `wydarzenia: aneks – „Przygotuj aneks”: termin dopłaty po starcie odrzucony; potem daty ${pl(OD)} 15:00 – ${pl(DO)} 10:00 zapisane w wydarzeniu (termin dopłaty ${pl(TERMIN)}), aneks nr 1 dla klubowicza i osoby z linku, wiadomości na czacie, panel „czekają na podpis: 2”`,
+      /najpóźniej w dniu rozpoczęcia/.test(bladTerminu) && ev?.data_od === OD && ev?.data_do === DO && ev?.reszta_do === TERMIN && ev?.aneks_wzor_id === wzorA.id
+        && String(ev?.aneks_godz_od || '').startsWith('15:00') && ev?.aneks_termin_doplaty === TERMIN
+        && po2.length === 2 && po2.every(a => a.status === 'do_podpisu' && a.numer === 1 && a.data_od === OD && a.data_do === DO)
+        && Array.isArray(czatK) && czatK.length >= 2 && czatLink && /czekają na podpis: 2/.test(stanPanelu) && adminCzeka === 2
+        && alerty.some(t => /Nowe aneksy do podpisu: 2/.test(t)),
+      { note: `błąd „${bladTerminu.slice(0, 60)}” | wydarzenie ${JSON.stringify(ev).slice(0, 200)} | aneksy ${po2.map(a => `${a.numer}/${a.status}`).join(',')} | czat ${Array.isArray(czatK) ? czatK.length : '?'} link ${czatLink} | panel „${stanPanelu.slice(0, 160)}” | admin ${adminCzeka} | alert ${alerty.join(' / ').slice(0, 80)}` });
+
+    // 3. klubowicz: czerwony wykrzyknik przy wydarzeniu (zostaje mimo „przeczytane”), podpis aneksu w aplikacji, PDF
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.evaluate(id => localStorage.setItem(`seen_event_${id}`, 'true'), wid);
+    await page.reload();
+    await waitForApp(page);
+    await page.getByText(tytul).first().waitFor({ timeout: 20000 });
+    await page.locator(`[data-wykrzyknik="${wid}"]`).waitFor({ timeout: 15000 }).catch(() => {});
+    const wykrzyknikPrzed = await page.locator(`[data-wykrzyknik="${wid}"]`).count();
+    const kropkaMenu = await page.locator('[data-testid="menu-kropka-wydarzenia"]').count();
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    const ramka = page.locator('[data-aneks-obozu-podpisz]');
+    await ramka.waitFor({ timeout: 15000 });
+    const ramkaTekst = (await ramka.innerText()).replace(/\s+/g, ' ');
+    await page.locator('[data-link-aneks="do_podpisu"]').first().waitFor({ timeout: 15000 }).catch(() => {});
+    const linkAneksBartka = await page.locator('[data-link-aneks="do_podpisu"]').count();
+    await ramka.locator('button').click();
+    const okno = page.locator('[data-testid="aneks-okno"]');
+    await okno.waitFor({ timeout: 15000 });
+    await page.waitForFunction(() => (document.querySelector('[data-testid="aneks-tresc"]')?.textContent || '').includes('ANEKS NR'), null, { timeout: 15000 });
+    const trescK = await okno.locator('[data-testid="aneks-tresc"]').innerText();
+    const terminK = await okno.locator('[data-testid="aneks-termin"]').innerText();
+    const bezZgody = await okno.locator('[data-testid="aneks-podpisz"]').isDisabled();
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_aneks_okno.png') }).catch(() => {});
+    await okno.locator('[data-testid="aneks-zgoda"]').check();
+    await okno.locator('[data-testid="aneks-podpisz"]').click();
+    await okno.locator('[data-testid="aneks-gotowe"]').waitFor({ timeout: 15000 });
+    const [dlK] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), okno.locator('[data-testid="aneks-pdf"]').click()]);
+    const plikK = path.join(shotsDir, 'aneks_obozu_robot.pdf');
+    await dlK.saveAs(plikK);
+    const pdfK = fs.readFileSync(plikK).subarray(0, 5).toString() === '%PDF-' && fs.statSync(plikK).size > 5000;
+    await okno.locator('[data-testid="aneks-zamknij"]').click();
+    await page.locator('[data-aneks-obozu-moj]').first().waitFor({ timeout: 15000 });
+    const ramkaPo = await page.locator('[data-aneks-obozu-podpisz]').count();
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_aneks_podpisany.png') }).catch(() => {});
+    const aK = (await aneksy()).find(a => a.klient_id === kid);
+    record('klubowicz', 'czynność', 'wydarzenia: aneks – klubowicz widzi czerwony wykrzyknik przy wydarzeniu (mimo „przeczytane”) i ramkę „Podpisz aneks”; treść z datami, PESEL-em i dopłatą 1000,00 zł do terminu; bez zgody przycisk nieaktywny; podpis, PDF, „Aneks nr 1 podpisany ✓”',
+      wykrzyknikPrzed === 1 && kropkaMenu >= 1 && /Podpisz Aneks nr 1/.test(ramkaTekst) && linkAneksBartka === 1
+        && trescK.includes(`od dnia ${pl(OD)} r. (godz. 15:00) do dnia ${pl(DO)} r. (godz. 10:00)`) && trescK.includes(`PESEL: ${P1}`)
+        && trescK.includes('1000,00 zł') && trescK.includes(`${pl(TERMIN)} r. (30 dni przed`) && !/\{\{/.test(trescK)
+        && terminK.includes(`${pl(OD)} (godz. 15:00)`) && bezZgody && pdfK && ramkaPo === 0
+        && aK?.status === 'podpisany' && aK?.podpis_email === ACCOUNTS.klubowicz.email && Number(aK?.reszta) === 1000,
+      { note: `wykrzyknik ${wykrzyknikPrzed} menu ${kropkaMenu} | ramka „${ramkaTekst.slice(0, 80)}” | Bartek ${linkAneksBartka} | termin „${terminK.slice(0, 60)}” | zgoda ${bezZgody} | PDF ${pdfK} | po ${ramkaPo} | baza ${aK?.status} ${aK?.reszta}` });
+
+    const doPodpisuK = await rest('rpc/wydarzenia_aneksy_do_podpisu', 'post', {}, tokK);
+    const zaBartka = Array.isArray(doPodpisuK) ? doPodpisuK.find(r => Number(r.wydarzenie_id) === wid) : null;
+    record('klubowicz', 'czynność', 'wydarzenia: aneks – po podpisie klubowicza na liście „do podpisu” zostaje tylko aneks osoby z linku (wykrzyknik do czasu jej podpisu)',
+      Number(zaBartka?.ile) === 1 && Number(zaBartka?.moje) === 0,
+      { note: `do podpisu ${JSON.stringify(doPodpisuK).slice(0, 120)}` });
+
+    // 4. osoba niepełnoletnia przez link: aneks podpisuje rodzic (zaznaczenie wymagane), PDF
+    const pg = await ctxGosc.newPage();
+    await pg.goto(`${BASE_URL}/umowa-obozu/${po('Bartek')?.token}`);
+    await pg.locator('[data-testid="umowa-link"][data-stan="aneks"]').waitFor({ timeout: 20000 });
+    await pg.locator('[data-testid="umowa-link-aneks"]').waitFor({ timeout: 10000 });
+    const trescB = await pg.locator('[data-testid="umowa-link-aneks-tresc"]').innerText();
+    await pg.locator('[data-testid="umowa-link-aneks-zgoda"]').check();
+    const bezOpiekuna = await pg.locator('[data-testid="umowa-link-aneks-podpisz"]').isDisabled();
+    const bezOpiekunaBaza = await rest('rpc/wydarzenie_aneks_link_podpisz', 'post', { p_token: po('Bartek')?.token, p_zgoda: true, p_opiekun: false }, TEST_ANON);
+    await pg.locator('[data-testid="umowa-link-aneks-opiekun"]').check();
+    await pg.screenshot({ path: path.join(shotsDir, 'gosc_aneks_link.png'), fullPage: true }).catch(() => {});
+    await pg.locator('[data-testid="umowa-link-aneks-podpisz"]').click();
+    await pg.locator('[data-testid="umowa-link-aneks-gotowe"]').waitFor({ timeout: 15000 });
+    const [dlB] = await Promise.all([pg.waitForEvent('download', { timeout: 60000 }), pg.locator('[data-testid="umowa-link-aneks-pdf"]').click()]);
+    const plikB = path.join(shotsDir, 'aneks_obozu_link_robot.pdf');
+    await dlB.saveAs(plikB);
+    const pdfB = fs.readFileSync(plikB).subarray(0, 5).toString() === '%PDF-' && fs.statSync(plikB).size > 5000;
+    await pg.reload();
+    await pg.locator('[data-testid="umowa-link-aneks-juz"]').waitFor({ timeout: 15000 });
+    const aB = (await aneksy()).find(a => a.umowa_id === po('Bartek')?.umowa_id);
+    const czatB = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*Bartek*podpisał(a) Aneks nr 1*`, 'get', undefined, tokK)) || [];
+    record('gość', 'czynność', 'wydarzenia: aneks – link osoby niepełnoletniej: treść z danymi z umowy, bez zaznaczenia „rodzic / opiekun” przycisk nieaktywny (baza też odmawia), podpis, PDF; zapisujący dostaje wiadomość; po odświeżeniu „aneks też podpisany”',
+      trescB.includes(`PESEL: ${PB}`) && trescB.includes('Bartek Aneksowy') && bezOpiekuna && /opiekun/.test(blad(bezOpiekunaBaza)) && pdfB
+        && aB?.status === 'podpisany' && aB?.szczegoly?.podpis_przez_link === true && aB?.szczegoly?.podpisal_opiekun === 'Ewa Aneksowa' && aB?.podpis_email == null
+        && Array.isArray(czatB) && czatB.length >= 1,
+      { note: `opiekun ${bezOpiekuna} | baza ${blad(bezOpiekunaBaza).slice(0, 60)} | PDF ${pdfB} | aneks ${aB?.status} ${JSON.stringify(aB?.szczegoly)} | czat ${Array.isArray(czatB) ? czatB.length : '?'}` });
+
+    // 5. osoba, która podpisuje umowę po ogłoszeniu terminu – zaraz po umowie podpisuje aneks
+    await pg.goto(`${BASE_URL}/umowa-obozu/${po('Celina')?.token}`);
+    await pg.locator('[data-testid="umowa-link"][data-stan="do_podpisu"]').waitFor({ timeout: 20000 });
+    await pg.locator('[data-testid="umowa-link-pesel"]').fill(PC);
+    await pg.locator('[data-testid="umowa-link-dowod"]').fill(D1);
+    await pg.locator('[data-testid="umowa-link-adres"]').fill('ul. Późna 2');
+    await pg.locator('[data-testid="umowa-link-kod"]').fill('72-600');
+    await pg.locator('[data-testid="umowa-link-miejscowosc"]').fill('Wałcz');
+    await pg.waitForFunction(p => (document.querySelector('[data-testid="umowa-link-tresc"]')?.textContent || '').includes('PESEL: ' + p), PC, { timeout: 15000 });
+    await pg.locator('[data-testid="umowa-link-zgoda-umowa"]').check();
+    await pg.locator('[data-testid="umowa-link-zgoda-zadatek"]').check();
+    await pg.locator('[data-testid="umowa-link-zgoda-dane"]').check();
+    await pg.locator('[data-testid="umowa-link-podpisz"]').click();
+    await pg.locator('[data-testid="umowa-link-gotowe"]').waitFor({ timeout: 15000 });
+    await pg.locator('[data-testid="umowa-link-aneks"]').waitFor({ timeout: 15000 });
+    const trescC = await pg.locator('[data-testid="umowa-link-aneks-tresc"]').innerText();
+    const opiekunC = await pg.locator('[data-testid="umowa-link-aneks-opiekun"]').count();
+    await pg.locator('[data-testid="umowa-link-aneks-zgoda"]').check();
+    await pg.screenshot({ path: path.join(shotsDir, 'gosc_umowa_potem_aneks.png'), fullPage: true }).catch(() => {});
+    await pg.locator('[data-testid="umowa-link-aneks-podpisz"]').click();
+    await pg.locator('[data-testid="umowa-link-aneks-gotowe"]').waitFor({ timeout: 15000 });
+    const aC = (await aneksy()).find(a => a.umowa_id === po('Celina')?.umowa_id);
+    record('gość', 'czynność', 'wydarzenia: aneks – osoba podpisująca umowę po ogłoszeniu terminu od razu widzi i podpisuje Aneks nr 1 (dorosła – bez pola opiekuna)',
+      trescC.includes('Celina Późna') && trescC.includes(`od dnia ${pl(OD)}`) && opiekunC === 0 && aC?.status === 'podpisany' && aC?.numer === 1,
+      { note: `opiekun ${opiekunC} | aneks ${aC?.numer}/${aC?.status}` });
+    await pg.close().catch(() => {});
+
+    // wszyscy podpisali – wykrzyknik przy wydarzeniu znika (wydarzenie oznaczone jako przeczytane)
+    await page.reload();
+    await waitForApp(page);
+    await page.getByText(tytul).first().waitFor({ timeout: 20000 });
+    await page.waitForTimeout(1500);
+    const wykrzyknikPo = await page.locator(`[data-wykrzyknik="${wid}"]`).count();
+    const doPodpisuPo = await rest('rpc/wydarzenia_aneksy_do_podpisu', 'post', {}, tokK);
+    record('klubowicz', 'czynność', 'wydarzenia: aneks – gdy wszyscy podpisali aneks, czerwony wykrzyknik przy wydarzeniu znika',
+      wykrzyknikPo === 0 && Array.isArray(doPodpisuPo) && !doPodpisuPo.some(r => Number(r.wydarzenie_id) === wid),
+      { note: `wykrzyknik ${wykrzyknikPo} | do podpisu ${JSON.stringify(doPodpisuPo).slice(0, 120)}` });
+    await page.close().catch(() => {});
+
+    // 6. te same daty jeszcze raz – nic nowego; inne daty – Aneks nr 2 dla wszystkich; drugi podpis tego samego aneksu odrzucony
+    const tak = await rest('rpc/wydarzenie_aneks_przygotuj', 'post', { p_wydarzenie_id: wid, p_wzor_id: wzorA.id, p_data_od: OD, p_godz_od: '15:00', p_data_do: DO, p_godz_do: '10:00', p_termin_doplaty: TERMIN }, tokA);
+    const drugiPodpis = await rest('rpc/wydarzenie_aneks_podpisz', 'post', { p_aneks_id: aK?.id, p_zgoda: true }, tokK);
+    const inne = await rest('rpc/wydarzenie_aneks_przygotuj', 'post', { p_wydarzenie_id: wid, p_wzor_id: wzorA.id, p_data_od: OD, p_godz_od: '16:00', p_data_do: DO, p_godz_do: '11:00', p_termin_doplaty: TERMIN }, tokA);
+    const po6 = await aneksy();
+    // ta sama przeglądarka – klubowicz zalogował się po administratorze, więc administrator loguje się ponownie
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    await pA.locator('[data-aneks-obozu-admin="podpisany"]').first().waitFor({ timeout: 15000 });
+    const adminPodp = await pA.locator('[data-aneks-obozu-admin="podpisany"]').count();
+    const adminCzeka2 = await pA.locator('[data-aneks-obozu-admin="do_podpisu"]').count();
+    const [dlA] = await Promise.all([pA.waitForEvent('download', { timeout: 60000 }), pA.locator('[data-aneks-obozu-admin="podpisany"]').first().click()]);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_aneks_lista.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: aneks – te same daty: bez nowych aneksów (3 bez zmian); drugi podpis odrzucony; zmiana godzin – Aneks nr 2 dla 3 osób; administrator widzi „aneks nr 1 podpisany (PDF)” ×3 i „aneks nr 2 – czeka” ×3',
+      tak?.ok === true && Number(tak?.nowe) === 0 && Number(tak?.bez_zmian) === 3 && /nie czeka|już podpisany|odśwież/i.test(blad(drugiPodpis))
+        && inne?.ok === true && Number(inne?.nowe) === 3 && po6.filter(a => a.numer === 2 && a.status === 'do_podpisu').length === 3
+        && po6.filter(a => a.numer === 1 && a.status === 'podpisany').length === 3 && adminPodp === 3 && adminCzeka2 === 3 && /^Aneks_1_.*\.pdf$/.test(dlA.suggestedFilename()),
+      { note: `te same ${JSON.stringify(tak)} | drugi ${blad(drugiPodpis).slice(0, 50)} | inne ${JSON.stringify(inne)} | aneksy ${po6.map(a => `${a.numer}/${a.status}`).join(',')} | admin ${adminPodp}/${adminCzeka2} | PDF ${dlA.suggestedFilename()}` });
+
+    // 7. edytor wzorów: znaczek „Aneks”, „+ Nowy aneks” z polami aneksu (bez {{CENA}}), podgląd z przykładowymi datami
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.locator('[data-wzory-umow-otworz]').click({ timeout: 20000 });
+    await pA.locator('[data-testid="wzory-umow"] [data-wzor-wiersz]').first().waitFor({ timeout: 15000 });
+    const znaczki = await pA.locator('[data-wzor-rodzaj="aneks"]').count();
+    const pierwszyRodzaj = await pA.locator('[data-testid="wzory-umow"] [data-wzor-rodzaj]').first().getAttribute('data-wzor-rodzaj');
+    await pA.locator('[data-testid="wzor-nowy-aneks"]').click();
+    await pA.locator('[data-testid="wzor-edytor"]').waitFor({ timeout: 10000 });
+    const poleDataOd = await pA.locator('[data-wzor-pole="DATA_OD"]').count();
+    const poleCena = await pA.locator('[data-wzor-pole="CENA"]').count();
+    await pA.locator('[data-testid="wzor-podglad"]').click();
+    await pA.locator('[data-testid="wzor-podglad-tresc"]').waitFor({ timeout: 10000 });
+    await pA.waitForTimeout(500);
+    const podgladA = await pA.locator('[data-testid="wzor-podglad-tresc"]').innerText().catch(() => '');
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wzor_aneksu.png') }).catch(() => {});
+    await pA.locator('[data-testid="wzor-anuluj"]').click();
+    record('admin', 'czynność', 'wydarzenia: aneks – edytor wzorów: umowy na górze, aneksy ze znaczkiem „Aneks”; „+ Nowy aneks” ma pola aneksu (DATA_OD, bez CENA), podgląd z przykładowym terminem bez pustych pól',
+      znaczki >= 1 && pierwszyRodzaj === 'umowa' && poleDataOd === 1 && poleCena === 0 && /Jan Przykładowy/.test(podgladA) && /godz\. 15:00/.test(podgladA) && !/\{\{/.test(podgladA),
+      { note: `aneksy ${znaczki} | pierwszy ${pierwszyRodzaj} | pola ${poleDataOd}/${poleCena} | podgląd „${podgladA.slice(0, 120)}”` });
+    await pA.close().catch(() => {});
+
+    // 8. trener nie widzi aneksów; klubowicz widzi tylko swoje (bez aneksów osób z linku)
+    const widziT = await rest(`wydarzenia_aneksy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokT);
+    const widziK = await rest(`wydarzenia_aneksy?select=id,klient_id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK);
+    const trescT = await rest('rpc/wydarzenie_aneks_tresc', 'post', { p_aneks_id: aK?.id }, tokT);
+    record('trener', 'zabezpieczenie', 'wydarzenia: aneks – trener nie widzi aneksów ani ich treści; klubowicz widzi tylko swoje aneksy',
+      Array.isArray(widziT) && widziT.length === 0 && Array.isArray(widziK) && widziK.length === 2 && widziK.every(a => a.klient_id === kid)
+        && (trescT?.ok === false || !!blad(trescT)),
+      { note: `trener ${JSON.stringify(widziT).slice(0, 40)} | klubowicz ${JSON.stringify(widziK).slice(0, 80)} | treść trener ${JSON.stringify(trescT).slice(0, 60)}` });
+  } catch (e) {
+    for (const p of [...ctx.pages(), ...ctxGosc.pages()]) await p.screenshot({ path: path.join(shotsDir, `wydarzenia_aneks_blad_${Math.random().toString(36).slice(2, 6)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: aneks – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await ctxGosc.close().catch(() => {});
+    if (process.env.ROBOT_ANEKS_ZOSTAW) { record('admin', 'czynność', `wydarzenia: aneks – dane zostawione do sprawdzenia (wydarzenie ${wid})`, true); return; }
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&tresc=like.*${encodeURIComponent(tytul)}*`, 'delete', undefined, tokA);
+    await rest('rpc/dane_do_umowy_usun', 'post', { p_klient_id: kid }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { Urodziny: stareUrodziny }, tokA);
+  }
+}
+
 // Część 1 (ONLY_WYDARZENIA_LINKI): link przy zapisie gotówką, strona z linkiem (dorosły, niepełnoletni z opiekunem),
 // zabezpieczenia, widok zapisującego i administratora. Wygaśnięcie wymaga przesunięcia terminu w bazie (robot nie ma
 // prawa zapisu do umów): z ROBOT_LINKI_ZOSTAW=1 część 1 zostawia wydarzenie, termin przesuwa się zapytaniem SQL na TEST,
@@ -8290,7 +8574,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -8330,6 +8614,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_LINKI) await flowWydarzeniaLinki(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_LINKI_WYGAS) await flowWydarzeniaLinkiWygas(b, shotsDir, Number(process.env.ONLY_WYDARZENIA_LINKI_WYGAS));
     if (process.env.ONLY_WZORY_UMOW) await flowWzoryUmow(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_ANEKS) await flowWydarzeniaAneks(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KILKA_OSOB) await flowWydarzeniaKilkaOsob(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS) await flowWydarzeniaKoszulkaBonus(b, shotsDir);
     if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);

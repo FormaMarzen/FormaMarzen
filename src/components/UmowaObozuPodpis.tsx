@@ -8,6 +8,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import DaneDoUmowy from './DaneDoUmowy';
+import AneksObozuPodpis from './AneksObozuPodpis';
 import { daneKompletne, type DaneDoUmowy as Dane } from '@/lib/daneDoUmowy';
 import { cenaPL, dataICzasPL, komunikatBledu } from '@/lib/umowy';
 import { zapiszPlik } from '@/lib/umowaPdf';
@@ -47,6 +48,8 @@ export default function UmowaObozuPodpis({ supabase, wydarzenieId, tytul, dalejT
   const [zgoda3, setZgoda3] = useState(false);
   const [praca, setPraca] = useState(false);
   const [blad, setBlad] = useState('');
+  // krok D: aneks z dokładnym terminem – gdy termin jest już ogłoszony, baza tworzy go zaraz po podpisie umowy
+  const [aneksId, setAneksId] = useState<number | null>(null);
 
   // Baza tworzy (albo odświeża) umowę do podpisu i zwraca treść wypełnioną aktualnymi danymi
   const przygotuj = useCallback(async (): Promise<void> => {
@@ -75,6 +78,20 @@ export default function UmowaObozuPodpis({ supabase, wydarzenieId, tytul, dalejT
     });
     return () => { anulowano = true; };
   }, [supabase, wydarzenieId]);
+
+  const umowaId = umowa?.id ?? null;
+  useEffect(() => {
+    if (!podpisana || !umowaId) return;
+    let anulowano = false;
+    supabase.from('wydarzenia_aneksy').select('id').eq('umowa_id', umowaId).eq('status', 'do_podpisu')
+      .order('id', { ascending: false }).limit(1)
+      .then(({ data, error }) => {
+        // baza bez aneksów (przed wgraniem zmiany) – okno działa jak dotąd
+        if (anulowano || error || !Array.isArray(data) || !data[0]) return;
+        setAneksId(Number(data[0].id));
+      });
+    return () => { anulowano = true; };
+  }, [supabase, podpisana, umowaId]);
 
   // Dane do umowy zmienione w oknie → odśwież treść (PESEL, dowód i adres w umowie)
   const poZmianieDanych = useCallback((d: Dane | null) => {
@@ -164,6 +181,7 @@ export default function UmowaObozuPodpis({ supabase, wydarzenieId, tytul, dalejT
               </div>
 
               {podpisana ? (
+                <>
                 <div data-testid="umowa-obozu-gotowe" className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2">
                   <div className="font-black text-emerald-800">✅ Umowa zawarta</div>
                   <p className="text-xs text-emerald-900">Dziękujemy! Umowa jest zapisana w Twoim koncie (zakładka Wydarzenia, przy tym wydarzeniu). Możesz ją pobrać jako PDF.</p>
@@ -181,6 +199,10 @@ export default function UmowaObozuPodpis({ supabase, wydarzenieId, tytul, dalejT
                     )}
                   </div>
                 </div>
+                {aneksId != null && (
+                  <AneksObozuPodpis supabase={supabase} aneksId={aneksId} tryb="wbudowany" tytul={umowa.szczegoly?.tytul || tytul} />
+                )}
+                </>
               ) : (
                 <>
                   <div className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4">

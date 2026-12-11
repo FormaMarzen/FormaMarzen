@@ -78,6 +78,8 @@ export type LinkUmowyObozu = {
   przepadlo?: number | string | null;
   do_zwrotu?: number | string | null;
   zwrot_at?: string | null;
+  // krok D: ostatni aktualny aneks tej osoby (czeka na podpis albo podpisany)
+  aneks?: { id: number; numer: number; status: 'do_podpisu' | 'podpisany'; podpisano_at?: string | null } | null;
 };
 
 export const NAZWA_STATUSU_UMOWY_OBOZU: Record<StatusUmowyObozu, string> = {
@@ -171,4 +173,126 @@ export async function pdfUmowyObozu(u: UmowaObozu): Promise<{ nazwa: string; blo
   };
   const blob: Blob = await new Promise(res => pdfMake.createPdf(doc).getBlob((b: Blob) => res(b)));
   return { nazwa: nazwaPliku(u), blob };
+}
+
+// ── Aneks do umowy obozu (krok D, 11.12.2026): dokładny termin i dopłata reszty ─────────────────────────────
+// Zasady i zapis w bazie: supabase/migrations/20261231236000_wydarzenia_aneks.sql (tabela wydarzenia_aneksy).
+
+export type StatusAneksuObozu = 'do_podpisu' | 'podpisany' | 'zastapiony' | 'anulowany';
+
+export type AneksObozu = {
+  id: number;
+  umowa_id: number;
+  wydarzenie_id: number | null;
+  uczestnik_id: number | null;
+  klient_id: number | null;
+  platnik_id?: number | null;
+  wzor_id: number;
+  numer: number;
+  status: StatusAneksuObozu;
+  data_od: string;
+  godz_od?: string | null;
+  data_do: string;
+  godz_do?: string | null;
+  termin_doplaty?: string | null;
+  szczegoly?: { tytul?: string; osoba?: { imie?: string; nazwisko?: string } | null; podpis_przez_link?: boolean; podpisal_opiekun?: string } | null;
+  utworzono_at: string;
+  status_zmiana_at?: string | null;
+  dane_uczestnika?: UmowaObozu['dane_uczestnika'];
+  reszta?: number | string | null;
+  tresc?: string | null;
+  tresc_sha256?: string | null;
+  zgoda_aneks?: boolean | null;
+  podpisano_at?: string | null;
+  podpis_email?: string | null;
+  podpis_ip?: string | null;
+  podpis_urzadzenie?: string | null;
+};
+
+// Kolumny do list (bez treści – treść pobierana dopiero do PDF)
+export const KOLUMNY_ANEKSU_OBOZU = 'id, umowa_id, wydarzenie_id, uczestnik_id, klient_id, platnik_id, wzor_id, numer, status, '
+  + 'data_od, godz_od, data_do, godz_do, termin_doplaty, szczegoly, utworzono_at, podpisano_at';
+
+export const ZGODA_ANEKS_OBOZU = 'Zapoznałem(-am) się z treścią aneksu (dokładny termin wydarzenia i termin dopłaty reszty) i akceptuję go.';
+export const OPIEKUN_ANEKS_OBOZU = 'Podpisuję aneks jako rodzic / opiekun prawny niepełnoletniego uczestnika.';
+
+const dataPL = (d?: string | null) => (d && /^\d{4}-\d{2}-\d{2}/.test(d) ? `${d.slice(8, 10)}.${d.slice(5, 7)}.${d.slice(0, 4)}` : '');
+const godzPL = (g?: string | null) => (g ? g.slice(0, 5) : '');
+
+/** „29.06.2027 (godz. 15:00) – 02.07.2027 (godz. 10:00)” */
+export function terminAneksuPL(a: { data_od?: string | null; godz_od?: string | null; data_do?: string | null; godz_do?: string | null }): string {
+  const od = `${dataPL(a.data_od)}${a.godz_od ? ` (godz. ${godzPL(a.godz_od)})` : ''}`;
+  const doo = `${dataPL(a.data_do)}${a.godz_do ? ` (godz. ${godzPL(a.godz_do)})` : ''}`;
+  return `${od} – ${doo}`;
+}
+export { dataPL as dataAneksuPL };
+
+/** PDF podpisanego aneksu: treść dokładnie taka, jaką uczestnik podpisał + potwierdzenie podpisu w aplikacji. */
+export async function pdfAneksuObozu(a: AneksObozu): Promise<{ nazwa: string; blob: Blob }> {
+  if (!a.tresc || !a.podpisano_at) throw new Error('PDF jest dostępny dopiero po podpisaniu aneksu.');
+  const modPdf: any = await import('pdfmake/build/pdfmake');
+  const modFonty: any = await import('pdfmake/build/vfs_fonts');
+  const pdfMake = modPdf.default || modPdf;
+  const vfs = modFonty.default || modFonty;
+  if (typeof pdfMake.addVirtualFileSystem === 'function') pdfMake.addVirtualFileSystem(vfs); else pdfMake.vfs = vfs;
+
+  const content: any[] = [];
+  a.tresc.split('\n').forEach((linia, i) => {
+    const t = linia.trim();
+    if (!t) { content.push({ text: ' ', fontSize: 4 }); return; }
+    if (i === 0) { content.push({ text: t, style: 'tytul' }); return; }
+    if (/^§\s*\d/.test(t)) { content.push({ text: t, style: 'paragraf' }); return; }
+    content.push({ text: t, margin: [0, 0, 0, 2] });
+  });
+
+  const kto = [a.dane_uczestnika?.imie, a.dane_uczestnika?.nazwisko].filter(Boolean).join(' ');
+  const przezLink = !!a.szczegoly?.podpis_przez_link;
+  const opiekun = a.szczegoly?.podpisal_opiekun || '';
+  const wiersz = (x: string, y: string) => [{ text: x, color: '#475569' }, { text: y || '—', bold: true }];
+  content.push(
+    { text: 'Potwierdzenie podpisania aneksu w aplikacji Forma Marzeń', style: 'sekcja' },
+    {
+      table: {
+        widths: [150, '*'],
+        body: [
+          wiersz('Uczestnik', kto),
+          ...(opiekun ? [wiersz('W imieniu małoletniego podpisał(a)', `${opiekun} (rodzic / opiekun prawny)`)] : []),
+          wiersz('Wydarzenie', a.szczegoly?.tytul || ''),
+          wiersz('Termin', terminAneksuPL(a)),
+          wiersz('Pozostało do zapłaty', a.reszta != null ? cenaPL(a.reszta) : '—'),
+          wiersz('Podpisany (czas serwera)', dataICzasPL(a.podpisano_at)),
+          wiersz('Konto w aplikacji', przezLink ? (a.podpis_email || 'bez logowania (link)') : (a.podpis_email || '')),
+          wiersz('Adres IP', a.podpis_ip || ''),
+          wiersz('Urządzenie', a.podpis_urzadzenie || ''),
+          wiersz('Aneks / umowa / wzór', `nr ${a.numer} (id ${a.id}) / umowa ${a.umowa_id} / wzór nr ${a.wzor_id}`),
+          wiersz('Skrót treści (SHA-256)', a.tresc_sha256 || ''),
+        ],
+      },
+      layout: 'lightHorizontalLines',
+      fontSize: 8,
+      margin: [0, 0, 0, 8],
+    },
+    { text: `${a.zgoda_aneks ? 'TAK' : 'NIE'} – ${ZGODA_ANEKS_OBOZU}`, fontSize: 8, margin: [0, 0, 0, 6] },
+    { text: przezLink
+        ? 'Aneks podpisany w formie dokumentowej (§ 6 ust. 2 Umowy) na stronie z linkiem przekazanym przez osobę, która zapisała Uczestnika.'
+        : 'Aneks podpisany w formie dokumentowej (§ 6 ust. 2 Umowy) po zalogowaniu na konto Uczestnika.',
+      fontSize: 7.5, color: '#475569' },
+  );
+
+  const doc = {
+    pageSize: 'A4',
+    pageMargins: [40, 36, 40, 40],
+    defaultStyle: { font: 'Roboto', fontSize: 9, lineHeight: 1.15 },
+    styles: {
+      tytul: { fontSize: 12, bold: true, alignment: 'center', color: '#0C4A6E', margin: [0, 0, 0, 6] },
+      paragraf: { fontSize: 9.5, bold: true, color: '#0C4A6E', margin: [0, 4, 0, 2] },
+      sekcja: { fontSize: 10, bold: true, color: '#0C4A6E', margin: [0, 12, 0, 4] },
+    },
+    footer: (str: number, ile: number) => ({ text: `Aneks nr ${a.numer} do umowy obozu nr ${a.umowa_id} • ${kto} • strona ${str} z ${ile}`, alignment: 'center', fontSize: 7, color: '#94A3B8' }),
+    info: { title: `Aneks nr ${a.numer} – ${kto}`, author: 'Forma Marzeń' },
+    content,
+  };
+  const blob: Blob = await new Promise(res => pdfMake.createPdf(doc).getBlob((b: Blob) => res(b)));
+  const czysty = (kto || 'uczestnik').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/ł/g, 'l').replace(/Ł/g, 'L').replace(/[^A-Za-z0-9_-]+/g, '_');
+  return { nazwa: `Aneks_${a.numer}_umowa_${a.umowa_id}_${czysty}.pdf`, blob };
 }

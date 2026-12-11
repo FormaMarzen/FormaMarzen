@@ -5,9 +5,10 @@ import { supabase } from "../raporty/klienci/supabase";
 import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
 import UmowaObozuPodpis from '@/components/UmowaObozuPodpis';
+import AneksObozuPodpis from '@/components/AneksObozuPodpis';
 import WzoryUmowObozu from '@/components/WzoryUmowObozu';
 import { zapiszPlik } from '@/lib/umowaPdf';
-import { KOLUMNY_UMOWY_OBOZU, linkUmowyObozu, pdfUmowyObozu, type LinkUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
+import { KOLUMNY_UMOWY_OBOZU, KOLUMNY_ANEKSU_OBOZU, linkUmowyObozu, pdfUmowyObozu, pdfAneksuObozu, terminAneksuPL, type AneksObozu, type LinkUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
 
 export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
@@ -72,6 +73,9 @@ const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od
 const WYDARZENIA_COLS_KOSZULKA = WYDARZENIA_COLS + ", koszulka_bonus_cena";
 // + wzór umowy obozu (kolumna z 10.12.2026, krok B; gdy baza jej jeszcze nie ma – pobieramy bez niej)
 const WYDARZENIA_COLS_UMOWA = WYDARZENIA_COLS_KOSZULKA + ", umowa_wzor_id";
+// + aneks z dokładnym terminem (kolumny z 11.12.2026, krok D; gdy baza ich jeszcze nie ma – pobieramy bez nich)
+const WYDARZENIA_COLS_ANEKS = WYDARZENIA_COLS_UMOWA + ", aneks_wzor_id, aneks_data_od, aneks_godz_od, aneks_data_do, aneks_godz_do, " +
+  "aneks_termin_doplaty, aneks_przygotowano_at";
 
 const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   rowId: Number(r.id),
@@ -212,6 +216,13 @@ interface Wydarzenie {
   bonus_calosc_do?: string | null;
   koszulka_bonus_cena?: number | string | null; // cena koszulki przy opłacie całości (bonus)
   umowa_wzor_id?: number | null; // wzór umowy obozu – podpis przy zapisie, przed zapłatą (krok B)
+  aneks_wzor_id?: number | null; // aneks z dokładnym terminem (krok D) – ustawia „Przygotuj aneks”
+  aneks_data_od?: string | null;
+  aneks_godz_od?: string | null;
+  aneks_data_do?: string | null;
+  aneks_godz_do?: string | null;
+  aneks_termin_doplaty?: string | null;
+  aneks_przygotowano_at?: string | null;
   
   pokaz_whatsapp?: boolean;
   whatsapp_url?: string | null;
@@ -389,7 +400,7 @@ export default function WydarzeniaPage() {
   const [wydarzenia, setWydarzenia] = useState<Wydarzenie[]>([]);
   // umowy obozów: klubowicz – swoje, administrator – wszystkie (czekające na podpis i podpisane)
   const [umowyObozu, setUmowyObozu] = useState<UmowaObozu[]>([]);
-  const [wzoryUmowObozu, setWzoryUmowObozu] = useState<{ id: number; tytul: string }[]>([]);
+  const [wzoryUmowObozu, setWzoryUmowObozu] = useState<{ id: number; tytul: string; rodzaj?: string | null }[]>([]);
   // edytor wzorów umów (administrator)
   const [pokazWzoryUmow, setPokazWzoryUmow] = useState(false);
   // krok C: umowy dodatkowych osób podpisywane przez link – zapisujący (moje osoby) i administrator (wszystkie)
@@ -397,6 +408,12 @@ export default function WydarzeniaPage() {
   const [umowyDodatkowychAdmin, setUmowyDodatkowychAdmin] = useState<UmowaDodatkowejAdmin[]>([]);
   const [skopiowanyLink, setSkopiowanyLink] = useState<number | null>(null);
   // okno umowy obozu: co zrobić po podpisie (online – zapłata, gotówka – informacja)
+  const [aneksyObozu, setAneksyObozu] = useState<AneksObozu[]>([]);
+  const [aneksyDoPodpisu, setAneksyDoPodpisu] = useState<Record<number, number>>({});
+  const [oknoAneksu, setOknoAneksu] = useState<{ id: number; tytul: string } | null>(null);
+  const [oknoPrzygotujAneks, setOknoPrzygotujAneks] = useState<{ wzorId: string; dataOd: string; godzOd: string; dataDo: string; godzDo: string; terminDoplaty: string } | null>(null);
+  const [przygotowujeAneks, setPrzygotowujeAneks] = useState(false);
+  const [bladAneksu, setBladAneksu] = useState<string | null>(null);
   const [oknoUmowyObozu, setOknoUmowyObozu] = useState<{ dalejTekst?: string; dalejInfo?: string; onDalej?: () => void } | null>(null);
   const [klienciBaza, setKlienciBaza] = useState<KlientBaza[]>([]);
   const [hasUnreadEvents, setHasUnreadEvents] = useState(false);
@@ -576,6 +593,9 @@ export default function WydarzeniaPage() {
     checkUnreadEvents(wydarzenia);
   };
 
+  // jakikolwiek aneks czeka na mój podpis (moje albo osób, za które płacę)
+  const aneksCzeka = !isAdmin && Object.values(aneksyDoPodpisu).some(n => n > 0);
+
   const isEventUnread = (w: Wydarzenie) => {
     if (typeof window === "undefined") return false;
     const eventUnseen = !localStorage.getItem(`seen_event_${w.id}`);
@@ -604,8 +624,13 @@ export default function WydarzeniaPage() {
 
   // lista wzorów umów do wyboru w formularzu wydarzenia (administrator); odświeżana też po zmianach w edytorze wzorów
   const wczytajWzoryUmow = async () => {
-    const { data: wzory } = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true });
-    setWzoryUmowObozu(Array.isArray(wzory) ? wzory as { id: number; tytul: string }[] : []);
+    // rodzaj (umowa / aneks) – kolumna z 11.12.2026; gdy baza jej jeszcze nie ma – pobieramy bez niej
+    const res = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul, rodzaj").order("id", { ascending: true });
+    let dane: unknown = res.data;
+    if (res.error && res.error.code === "42703") {
+      dane = (await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true })).data;
+    }
+    setWzoryUmowObozu(Array.isArray(dane) ? dane as { id: number; tytul: string; rodzaj?: string | null }[] : []);
   };
 
   const fetchData = async () => {
@@ -619,8 +644,8 @@ export default function WydarzeniaPage() {
       // PRYWATNOŚĆ: lista wszystkich klientów potrzebna jest tylko administratorowi (dodawanie uczestników);
       // klubowicz pobiera wyłącznie swój profil (imię, nazwisko, rabat).
       const KLIENCI_COLS = 'id, "Imię", "Nazwisko", "E-mail", camp_discount_type, camp_discount_amount, camp_discount_unit, camp_discount_expiration';
-      const [wydarzeniaPierwsze, klienciRes, progiRes, uczestnicyRes, cenyDniaRes, umowyObozuRes] = await Promise.all([
-        supabase.from("wydarzenia").select(WYDARZENIA_COLS_UMOWA).order("data_od", { ascending: true }),
+      const [wydarzeniaPierwsze, klienciRes, progiRes, uczestnicyRes, cenyDniaRes, umowyObozuRes, aneksyObozuRes, aneksyDoPodpisuRes] = await Promise.all([
+        supabase.from("wydarzenia").select(WYDARZENIA_COLS_ANEKS).order("data_od", { ascending: true }),
         isAdminEmail(cleanEmail)
           ? supabase.from("klienci").select(KLIENCI_COLS)
           : supabase.from("klienci").select(KLIENCI_COLS).ilike("E-mail", exactEmailPattern(cleanEmail)).order("id", { ascending: true }).limit(1),
@@ -634,10 +659,18 @@ export default function WydarzeniaPage() {
         // cena dziś i jutro (liczona w bazie według czasu polskiego)
         supabase.rpc("wydarzenia_ceny_dnia"),
         // umowy obozów (baza pokazuje klubowiczowi tylko jego umowy, administratorowi wszystkie)
-        supabase.from("wydarzenia_umowy").select(KOLUMNY_UMOWY_OBOZU).in("status", ["do_podpisu", "podpisana"])
+        supabase.from("wydarzenia_umowy").select(KOLUMNY_UMOWY_OBOZU).in("status", ["do_podpisu", "podpisana"]),
+        // aneksy do umów (dokładny termin) – baza pokazuje klubowiczowi tylko jego, administratorowi wszystkie
+        supabase.from("wydarzenia_aneksy").select(KOLUMNY_ANEKSU_OBOZU).in("status", ["do_podpisu", "podpisany"])
+          .order("numer", { ascending: true }),
+        // aneksy czekające na mój podpis (moje i osób, za które płacę) – czerwony wykrzyknik
+        isAdminEmail(cleanEmail) ? Promise.resolve({ data: [], error: null }) : supabase.rpc("wydarzenia_aneksy_do_podpisu")
       ]);
       // baza bez nowych kolumn (przed wgraniem zmiany) – wydarzenia bez nich, jak dotąd
       let wydarzeniaRes = wydarzeniaPierwsze;
+      if (wydarzeniaRes.error && wydarzeniaRes.error.code === "42703") {
+        wydarzeniaRes = await supabase.from("wydarzenia").select(WYDARZENIA_COLS_UMOWA).order("data_od", { ascending: true });
+      }
       if (wydarzeniaRes.error && wydarzeniaRes.error.code === "42703") {
         wydarzeniaRes = await supabase.from("wydarzenia").select(WYDARZENIA_COLS_KOSZULKA).order("data_od", { ascending: true });
       }
@@ -645,6 +678,16 @@ export default function WydarzeniaPage() {
         wydarzeniaRes = await supabase.from("wydarzenia").select(WYDARZENIA_COLS).order("data_od", { ascending: true });
       }
       setUmowyObozu(!umowyObozuRes.error && Array.isArray(umowyObozuRes.data) ? umowyObozuRes.data as unknown as UmowaObozu[] : []);
+      setAneksyObozu(!aneksyObozuRes.error && Array.isArray(aneksyObozuRes.data) ? aneksyObozuRes.data as unknown as AneksObozu[] : []);
+      {
+        const mapa: Record<number, number> = {};
+        if (!aneksyDoPodpisuRes.error && Array.isArray(aneksyDoPodpisuRes.data)) {
+          for (const r of aneksyDoPodpisuRes.data as { wydarzenie_id: number; ile: number }[]) {
+            mapa[Number(r.wydarzenie_id)] = Number(r.ile) || 0;
+          }
+        }
+        setAneksyDoPodpisu(mapa);
+      }
       if (isAdminEmail(cleanEmail)) {
         await wczytajWzoryUmow();
         // umowy dodatkowych osób (link, termin podpisu, rozliczenie po wygaśnięciu); baza bez kroku C – pusta lista
@@ -1974,7 +2017,8 @@ export default function WydarzeniaPage() {
 
   const EventCard = ({ w, isPast = false }: { w: Wydarzenie; isPast?: boolean }) => {
     const zamkniete = isZapisyZamkniete(w);
-    const unread = !isPast && isEventUnread(w);
+    // czerwony wykrzyknik także, gdy czeka aneks do podpisu (znika dopiero po podpisaniu)
+    const unread = !isPast && (isEventUnread(w) || (!isAdmin && (aneksyDoPodpisu[w.id] || 0) > 0));
     const uczestnicyCount = Array.isArray(w.uczestnicy) ? w.uczestnicy.length : 0;
     const koszulkiCount = Array.isArray(w.koszulki_zamowienia) ? w.koszulki_zamowienia.length : 0;
     const oplaconeZadatekCount = Array.isArray(w.uczestnicy) ? w.uczestnicy.filter(u => u.status_platnosci === "zadatek").length : 0;
@@ -2003,7 +2047,7 @@ export default function WydarzeniaPage() {
         )}
 
         {unread && (
-          <div className={`absolute z-20 flex h-6 w-6 ${isAdmin ? 'top-3 left-3' : 'top-3 right-3'}`}>
+          <div data-wykrzyknik={w.id} className={`absolute z-20 flex h-6 w-6 ${isAdmin ? 'top-3 left-3' : 'top-3 right-3'}`}>
             <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
             <span className="relative inline-flex rounded-full h-6 w-6 bg-rose-600 text-xs font-black text-white items-center justify-center shadow-lg border border-white">
               !
@@ -2222,6 +2266,46 @@ export default function WydarzeniaPage() {
       alert(err instanceof Error ? err.message : "Nie udało się przygotować PDF.");
     }
   };
+  const pobierzAneksObozu = async (id: number) => {
+    try {
+      // pełny wiersz aneksu (treść i dane podpisu) – pobierany dopiero do PDF
+      const { data, error } = await supabase.from("wydarzenia_aneksy").select("*").eq("id", id).single();
+      if (error || !data) throw new Error(error?.message || "Nie znaleziono aneksu.");
+      const { nazwa, blob } = await pdfAneksuObozu(data as AneksObozu);
+      zapiszPlik(nazwa, blob);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "Nie udało się przygotować PDF.");
+    }
+  };
+  // aneksy do mojej umowy obozu: czekający na podpis i podpisane
+  const mojeAneksyObozu = mojaUmowaObozu ? aneksyObozu.filter(a => Number(a.umowa_id) === Number(mojaUmowaObozu.id)) : [];
+  const mojAneksDoPodpisu = mojeAneksyObozu.find(a => a.status === "do_podpisu") || null;
+  const mojeAneksyPodpisane = mojeAneksyObozu.filter(a => a.status === "podpisany");
+  const renderMojAneks = () => {
+    if (!selectedEvent || !mojaUmowaObozu) return null;
+    return (
+      <>
+        {mojAneksDoPodpisu && (
+          <div data-aneks-obozu-podpisz className="bg-rose-50 border border-rose-300 p-3 rounded-xl text-xs font-bold text-rose-950 space-y-2">
+            <div>❗ Znamy dokładny termin: {terminAneksuPL(mojAneksDoPodpisu)}. Podpisz Aneks nr {mojAneksDoPodpisu.numer} do umowy.
+              {mojAneksDoPodpisu.termin_doplaty ? ` Dopłata reszty do ${formatDatePL(mojAneksDoPodpisu.termin_doplaty)}.` : ""}</div>
+            <button type="button"
+              onClick={() => setOknoAneksu({ id: mojAneksDoPodpisu.id, tytul: selectedEvent.tytul })}
+              className="w-full sm:w-auto px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black">
+              ✍️ Podpisz aneks nr {mojAneksDoPodpisu.numer}
+            </button>
+          </div>
+        )}
+        {mojeAneksyPodpisane.map(a => (
+          <div key={a.id} data-aneks-obozu-moj className="bg-violet-50 border border-violet-200 p-3 rounded-xl text-xs font-bold text-violet-950 flex flex-wrap items-center justify-between gap-2">
+            <span>📝 Aneks nr {a.numer} podpisany ✓ – termin {terminAneksuPL(a)}</span>
+            <button type="button" onClick={() => pobierzAneksObozu(a.id)}
+              className="px-2.5 py-1 rounded-lg bg-violet-700 hover:bg-violet-800 text-white text-[11px] font-black">Pobierz PDF</button>
+          </div>
+        ))}
+      </>
+    );
+  };
   const minutyRezerwacji = mojaRezerwacja?.rezerwacja_do
     ? Math.max(0, Math.ceil((new Date(mojaRezerwacja.rezerwacja_do).getTime() - nowTimestamp) / 60000))
     : null;
@@ -2345,8 +2429,10 @@ export default function WydarzeniaPage() {
   const wyslijLink = async (l: LinkUmowyObozu) => {
     if (!l.token) return;
     const url = linkUmowyObozu(l.token);
-    const tekst = `Cześć! Zapisałem(-am) Cię na „${selectedEvent?.tytul || "wydarzenie"}”. Uzupełnij dane i podpisz umowę`
-      + (l.wazny_do ? ` do ${formatTerminPL(l.wazny_do)}` : "") + ` – bez podpisu zapis wygaśnie: ${url}`;
+    const tekst = l.status === "podpisana" && l.aneks?.status === "do_podpisu"
+      ? `Cześć! Znamy dokładny termin „${selectedEvent?.tytul || "wydarzenia"}”. Podpisz Aneks nr ${l.aneks.numer} do umowy: ${url}`
+      : `Cześć! Zapisałem(-am) Cię na „${selectedEvent?.tytul || "wydarzenie"}”. Uzupełnij dane i podpisz umowę`
+        + (l.wazny_do ? ` do ${formatTerminPL(l.wazny_do)}` : "") + ` – bez podpisu zapis wygaśnie: ${url}`;
     try {
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
         await navigator.share({ title: "Umowa – Forma Marzeń", text: tekst });
@@ -2374,7 +2460,29 @@ export default function WydarzeniaPage() {
     const l = linkiWybranego.find(x => u.rowId != null && Number(x.uczestnik_id) === Number(u.rowId));
     if (!l) return null;
     if (l.status === "podpisana") {
-      return <div data-link-umowy="podpisana" className="text-[11px] font-bold text-emerald-700">📄 umowa podpisana{l.podpisano_at ? ` ${formatTerminPL(l.podpisano_at)}` : ""}</div>;
+      const umowaPodpisana = <div data-link-umowy="podpisana" className="text-[11px] font-bold text-emerald-700">📄 umowa podpisana{l.podpisano_at ? ` ${formatTerminPL(l.podpisano_at)}` : ""}
+        {l.aneks?.status === "podpisany" ? <span data-link-aneks="podpisany" className="text-violet-700"> · 📝 aneks nr {l.aneks.numer} podpisany</span> : null}</div>;
+      if (l.aneks?.status !== "do_podpisu" || !l.token) return umowaPodpisana;
+      // znamy dokładny termin – osoba podpisuje aneks tym samym linkiem
+      return (
+        <>
+          {umowaPodpisana}
+          <div data-link-aneks="do_podpisu" className="bg-rose-50 border border-rose-200 rounded-lg p-2 space-y-1.5">
+            <div className="text-[11px] font-black text-rose-700">❗ czeka na podpis aneksu nr {l.aneks.numer} (dokładny termin)</div>
+            <div className="text-[10.5px] font-medium text-rose-900 leading-snug">
+              Wyślij tej osobie link – przeczyta aneks i go podpisze (za osobę niepełnoletnią podpisuje rodzic). Umowa i zapis zostają ważne.
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button type="button" data-link-wyslij onClick={() => wyslijLink(l)}
+                className="px-2.5 py-1 rounded-lg bg-sky-800 hover:bg-sky-900 text-white text-[11px] font-black">📤 Wyślij link</button>
+              <button type="button" data-link-kopiuj data-link-url={linkUmowyObozu(l.token)} onClick={() => kopiujLink(l)}
+                className="px-2.5 py-1 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-[11px] font-black">
+                {skopiowanyLink === l.umowa_id ? "✅ Skopiowano" : "🔗 Kopiuj link"}
+              </button>
+            </div>
+          </div>
+        </>
+      );
     }
     if (l.status !== "do_podpisu" || !l.token) return null;
     return (
@@ -2451,7 +2559,7 @@ export default function WydarzeniaPage() {
           <h1 className="text-2xl md:text-3xl font-black text-sky-950 uppercase tracking-tight flex items-center gap-3">
             <span className="p-2 bg-amber-500 rounded-xl shadow-sm text-slate-900">🎯</span>
             <span>Wydarzenia Klubowe</span>
-            {hasUnreadEvents && !isAdmin && (
+            {(hasUnreadEvents || aneksCzeka) && !isAdmin && (
               <span className="relative flex h-5 w-5 ml-1">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
                 <span className="relative inline-flex rounded-full h-5 w-5 bg-rose-600 text-xs font-black text-white items-center justify-center shadow">
@@ -2979,6 +3087,7 @@ export default function WydarzeniaPage() {
                           </button>
                         </div>
                       ))}
+                      {renderMojAneks()}
                       {renderMojeOsoby()}
                       {renderKoszulkiWybor()}
                       <div className="flex flex-col sm:flex-row gap-2">
@@ -3028,6 +3137,7 @@ export default function WydarzeniaPage() {
                             className="px-2.5 py-1 rounded-lg bg-sky-800 hover:bg-sky-900 text-white text-[11px] font-black">Pobierz PDF</button>
                         </div>
                       )}
+                      {renderMojAneks()}
                       {renderMojeOsoby()}
                       {mojeOsobyCzekaja.length > 0 ? (
                         <div data-osoby-czekaja className="space-y-2">
@@ -3169,6 +3279,57 @@ export default function WydarzeniaPage() {
                 </div>
               )}
 
+              {/* ADMINISTRATOR: ANEKS Z DOKŁADNYM TERMINEM (krok D) */}
+              {isAdmin && selectedEvent?.umowa_wzor_id && (() => {
+                const umowyWydarzenia = umowyObozu.filter(m => Number(m.wydarzenie_id) === Number(selectedEvent.id) && m.status === "podpisana");
+                const aneksyWydarzenia = aneksyObozu.filter(a => Number(a.wydarzenie_id) === Number(selectedEvent.id));
+                const podpisaneA = aneksyWydarzenia.filter(a => a.status === "podpisany").length;
+                const czekajaA = aneksyWydarzenia.filter(a => a.status === "do_podpisu").length;
+                const ogloszono = !!selectedEvent.aneks_przygotowano_at && !!selectedEvent.aneks_data_od;
+                return (
+                  <div data-aneks-panel className="bg-white p-5 sm:p-6 rounded-2xl sm:rounded-3xl shadow-sm border border-violet-200 space-y-2">
+                    <h3 className="font-black text-xs sm:text-sm text-violet-900 uppercase tracking-widest">📝 Aneks – dokładny termin</h3>
+                    {ogloszono ? (
+                      <div data-aneks-stan className="text-xs font-bold text-slate-700 space-y-0.5">
+                        <div>Termin w aneksie: <strong>{terminAneksuPL({
+                          data_od: selectedEvent.aneks_data_od!, godz_od: selectedEvent.aneks_godz_od ?? null,
+                          data_do: selectedEvent.aneks_data_do || selectedEvent.aneks_data_od!, godz_do: selectedEvent.aneks_godz_do ?? null
+                        })}</strong></div>
+                        {selectedEvent.aneks_termin_doplaty && <div>Dopłata reszty do: <strong>{formatDatePL(selectedEvent.aneks_termin_doplaty)}</strong></div>}
+                        <div>Podpisane umowy: {umowyWydarzenia.length} · aneksy podpisane: <strong className="text-emerald-700">{podpisaneA}</strong> · czekają na podpis: <strong className="text-rose-700">{czekajaA}</strong></div>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-slate-500 font-medium">Gdy znasz dokładny termin (daty i godziny), przygotuj aneks – każda osoba z podpisaną umową ({umowyWydarzenia.length}) dostanie wiadomość na czacie i podpisze aneks w aplikacji. Osoby zapisane później podpiszą go od razu po umowie.</p>
+                    )}
+                    <button type="button" data-aneks-przygotuj
+                      onClick={() => {
+                        const doGodz = (g?: string | null) => (g ? String(g).slice(0, 5) : "");
+                        const dataOd = selectedEvent.aneks_data_od || selectedEvent.data_od || "";
+                        let termin = selectedEvent.aneks_termin_doplaty || "";
+                        if (!termin && dataOd) {
+                          const d = new Date(`${dataOd}T12:00:00Z`);
+                          d.setUTCDate(d.getUTCDate() - 30);
+                          termin = d.toISOString().slice(0, 10);
+                          if (termin < dzisiajStr) termin = dzisiajStr;
+                        }
+                        const wzoryAneksu = wzoryUmowObozu.filter(w => w.rodzaj === "aneks");
+                        setBladAneksu(null);
+                        setOknoPrzygotujAneks({
+                          wzorId: selectedEvent.aneks_wzor_id != null ? String(selectedEvent.aneks_wzor_id) : (wzoryAneksu.length > 0 ? String(wzoryAneksu[wzoryAneksu.length - 1].id) : ""),
+                          dataOd,
+                          godzOd: doGodz(selectedEvent.aneks_godz_od),
+                          dataDo: selectedEvent.aneks_data_do || selectedEvent.data_do || dataOd,
+                          godzDo: doGodz(selectedEvent.aneks_godz_do),
+                          terminDoplaty: termin,
+                        });
+                      }}
+                      className="w-full sm:w-auto px-3 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-black">
+                      📝 {ogloszono ? "Zmień termin (nowy aneks)" : "Przygotuj aneks"}
+                    </button>
+                  </div>
+                );
+              })()}
+
               {/* ADMINISTRATOR: ZWROTY PO WYGASŁYCH UMOWACH DODATKOWYCH OSÓB (krok C) */}
               {isAdmin && selectedEvent && (() => {
                 const zwroty = umowyDodatkowychAdmin.filter(m => Number(m.wydarzenie_id) === Number(selectedEvent.id)
@@ -3305,6 +3466,16 @@ export default function WydarzeniaPage() {
                                 }
                                 return null;
                               })()}
+                              {isAdmin && selectedEvent?.umowa_wzor_id && u.rowId && aneksyObozu
+                                .filter(a => Number(a.uczestnik_id) === Number(u.rowId))
+                                .map(a => a.status === "podpisany" ? (
+                                  <button key={a.id} type="button" data-aneks-obozu-admin="podpisany" onClick={() => pobierzAneksObozu(a.id)}
+                                    className="block mt-0.5 text-[10px] font-black text-violet-700 underline leading-tight">📝 aneks nr {a.numer} podpisany (PDF)</button>
+                                ) : (
+                                  <div key={a.id} data-aneks-obozu-admin="do_podpisu" className="text-[10px] text-rose-700 font-black leading-tight mt-0.5">
+                                    ❗ aneks nr {a.numer} – czeka na podpis
+                                  </div>
+                                ))}
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
                               )}
@@ -3810,6 +3981,103 @@ export default function WydarzeniaPage() {
         />
       )}
 
+      {isAdmin && oknoPrzygotujAneks && selectedEvent && (
+        <div data-aneks-przygotuj-okno className="fixed inset-0 z-[90] bg-slate-950/70 flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-3">
+            <h3 className="font-black text-sm text-violet-900 uppercase tracking-widest">📝 Przygotuj aneks – {selectedEvent.tytul}</h3>
+            <p className="text-[11px] text-slate-600 font-medium leading-snug">
+              Aneks dostanie każda osoba z podpisaną umową (wiadomość na czacie + czerwony wykrzyknik). Zmienią się też daty wydarzenia i termin dopłaty reszty (przypomnienia o dopłacie).
+              Gdy ktoś nie podpisze aneksu – umowa zostaje ważna.
+            </p>
+            <label className="block text-xs font-bold text-slate-700">Wzór aneksu
+              <select data-aneks-wzor value={oknoPrzygotujAneks.wzorId}
+                onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, wzorId: e.target.value })}
+                className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm">
+                <option value="">– wybierz –</option>
+                {wzoryUmowObozu.filter(w => w.rodzaj === "aneks").map(w => (
+                  <option key={w.id} value={w.id}>{w.tytul}</option>
+                ))}
+              </select>
+            </label>
+            {wzoryUmowObozu.filter(w => w.rodzaj === "aneks").length === 0 && (
+              <p className="text-[11px] text-rose-700 font-bold">Brak wzoru aneksu – dodaj go w „📄 Wzory umów” (przycisk „+ Nowy aneks”).</p>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <label className="block text-xs font-bold text-slate-700">Początek – data
+                <input type="date" data-aneks-data-od value={oknoPrzygotujAneks.dataOd}
+                  onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, dataOd: e.target.value })}
+                  className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">godzina
+                <input type="time" data-aneks-godz-od value={oknoPrzygotujAneks.godzOd}
+                  onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, godzOd: e.target.value })}
+                  className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">Koniec – data
+                <input type="date" data-aneks-data-do value={oknoPrzygotujAneks.dataDo}
+                  onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, dataDo: e.target.value })}
+                  className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+              </label>
+              <label className="block text-xs font-bold text-slate-700">godzina
+                <input type="time" data-aneks-godz-do value={oknoPrzygotujAneks.godzDo}
+                  onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, godzDo: e.target.value })}
+                  className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+              </label>
+            </div>
+            <label className="block text-xs font-bold text-slate-700">Termin dopłaty reszty
+              <input type="date" data-aneks-termin value={oknoPrzygotujAneks.terminDoplaty}
+                onChange={(e) => setOknoPrzygotujAneks({ ...oknoPrzygotujAneks, terminDoplaty: e.target.value })}
+                className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+            </label>
+            {bladAneksu && <p data-aneks-przygotuj-blad className="text-xs text-rose-700 font-bold">{bladAneksu}</p>}
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button type="button" onClick={() => { setOknoPrzygotujAneks(null); setBladAneksu(null); }}
+                className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-black">Anuluj</button>
+              <button type="button" data-aneks-przygotuj-zapisz disabled={przygotowujeAneks}
+                onClick={async () => {
+                  const o = oknoPrzygotujAneks;
+                  if (!o.wzorId || !o.dataOd || !o.godzOd || !o.dataDo || !o.godzDo || !o.terminDoplaty) {
+                    setBladAneksu("Uzupełnij wzór, daty, godziny i termin dopłaty.");
+                    return;
+                  }
+                  setPrzygotowujeAneks(true);
+                  setBladAneksu(null);
+                  try {
+                    const { data, error } = await supabase.rpc("wydarzenie_aneks_przygotuj", {
+                      p_wydarzenie_id: selectedEvent.id, p_wzor_id: Number(o.wzorId),
+                      p_data_od: o.dataOd, p_godz_od: o.godzOd, p_data_do: o.dataDo, p_godz_do: o.godzDo,
+                      p_termin_doplaty: o.terminDoplaty,
+                    });
+                    if (error) throw new Error(error.message);
+                    const w = data as { ok?: boolean; powod?: string; nowe?: number; bez_zmian?: number } | null;
+                    if (!w?.ok) { setBladAneksu(w?.powod || "Nie udało się przygotować aneksu."); return; }
+                    setOknoPrzygotujAneks(null);
+                    alert(`Aneks przygotowany. Nowe aneksy do podpisu: ${w.nowe ?? 0}` + ((w.bez_zmian ?? 0) > 0 ? `, bez zmian (już podpisane): ${w.bez_zmian}` : "") + ".");
+                    fetchData();
+                  } catch (err) {
+                    setBladAneksu(err instanceof Error ? err.message : "Nie udało się przygotować aneksu.");
+                  } finally {
+                    setPrzygotowujeAneks(false);
+                  }
+                }}
+                className="px-3 py-2 rounded-xl bg-violet-700 hover:bg-violet-800 text-white text-xs font-black disabled:opacity-60">
+                {przygotowujeAneks ? "Przygotowuję…" : "📝 Przygotuj aneks"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {oknoAneksu && (
+        <AneksObozuPodpis
+          supabase={supabase}
+          aneksId={oknoAneksu.id}
+          tytul={oknoAneksu.tytul}
+          tryb="okno"
+          onZamknij={() => { setOknoAneksu(null); fetchData(); }}
+        />
+      )}
+
       {previewImage && (
         <div 
           onClick={() => setPreviewImage(null)} 
@@ -4206,7 +4474,7 @@ export default function WydarzeniaPage() {
                     className="w-full bg-white border border-sky-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-none focus:border-sky-500"
                   >
                     <option value="">Bez umowy (zapis jak dotąd)</option>
-                    {wzoryUmowObozu.map(w => (
+                    {wzoryUmowObozu.filter(w => w.rodzaj !== "aneks" || String(w.id) === form.umowa_wzor_id).map(w => (
                       <option key={w.id} value={String(w.id)}>{w.tytul}</option>
                     ))}
                   </select>
