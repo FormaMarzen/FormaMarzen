@@ -1080,3 +1080,21 @@ Bez zmian w bazie – tylko strona `src/app/wydarzenia/page.tsx`.
 7. Plakietki na karcie (zapisy zamknięte, „!”, zniżka, przyciski administratora) w jednym rzędzie – nie nachodzą na siebie.
 Robot: `ONLY_WYDARZENIA_DROBNE` (flowWydarzeniaDrobne).
 Osobno (następny PR, zmiana w bazie): druga zamówiona koszulka tej samej osoby.
+
+## 11.12.2026 – Wydarzenia: druga koszulka tej samej osoby (poprawka nr 8)
+
+Migracja `20261231274000_wydarzenia_koszulka_nr.sql`. Każde zamówienie koszulki na wydarzenie ma własny numer `nr`
+(istniejące zamówienia dostały go w migracji – dopisane tylko to pole). Wcześniej zamówienie rozpoznawała para
+numer klubowicza + e-mail, więc dwie koszulki tej samej osoby wyglądały tak samo.
+- `wydarzenie_koszulka_status` – nowy parametr `p_nr`: przełącznik „Opłacone / Do wpłaty” zmienia dokładnie jedno
+  zamówienie (bez `p_nr` – jak dotąd). Stara wersja z 4 parametrami usunięta (nowa ma 5., domyślny).
+- `wydarzenie_koszulki_zapisz` – zamówienia porównywane po `nr` (bez numeru – jak dotąd); brakujące numery nadawane przy zapisie.
+- `wydarzenie_koszulka_oplacona_online` (serwer, wpłata Autopay) – jedna wpłata oznacza jedną koszulkę: ostatnią nieopłaconą tej osoby
+  (wcześniej wszystkie jej koszulki).
+- `wydarzenie_koszulka_zamow` – klubowicz zmienia rozmiar swojej ostatniej nieopłaconej koszulki, pozostałe zostają;
+  odmowa „już opłacona” tylko, gdy nie ma żadnej nieopłaconej.
+- Ekran: nowe zamówienia dodawane przez administratora dostają numer; „!” przy nowym zamówieniu liczony po numerze
+  (dawny klucz osoby wystarcza, gdy osoba ma jedno zamówienie – stare „!” nie wracają); klubowiczowi pokazujemy
+  ostatnią nieopłaconą koszulkę (tę zmienia „Zapłać / zmień rozmiar”).
+Robot: `ONLY_WYDARZENIA_KOSZULKA_NR` (flowWydarzeniaKoszulkaNr). Wpłatę online (jedna wpłata = jedna koszulka) sprawdza test SQL.
+Cofnięcie: `supabase/rollback/20261231274000_wydarzenia_koszulka_nr.sql` (pole `nr` zostaje – stare funkcje go nie używają).
