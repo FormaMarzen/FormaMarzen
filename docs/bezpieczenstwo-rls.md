@@ -933,3 +933,15 @@ starcie i wpłatą 1 zł rozliczyć np. zapis na obóz. Wiersza dodanego wprost 
 a podpis do banku `/api/autopay/init` wystawia dopiero po udanym zapisie wiersza. Serwer (klucz serwera) i funkcje
 security definer – bez zmian. Robot `ONLY_API` (flowKlienciTylkoSwoje). Cofnięcie:
 `supabase/rollback/20261231248000_autopay_transakcje_bez_zmian.sql`.
+
+## 11.12.2026 – Płatności online za sklep, odzież i wpisowe: kwota sprawdzana w bazie
+
+Migracja `20261231250000_zakup_autopay_przygotuj.sql`. Funkcja `zakup_autopay_przygotuj(p_rodzaj, p_id, p_klient_id,
+p_kwota)` (security definer, tylko zalogowani; profil swój albo – administrator – dowolny; wpisowe za kogoś: trener
+albo administrator). `/api/autopay/init` woła ją przed bankiem dla `shop_order` / `sklep_zakup` (id zamówienia),
+`tshirt_purchase` / `odziez_zakup` (numer płatności zapisany w `odziez_zamowienia.autopay_order_id`) i `redukcja_fee`
+(id edycji). Sprawdza: czyje zamówienie, czy czeka na płatność online, kwotę (sklep – suma ilość × cena produktu;
+odzież – cena kampanii, pusta → 110 zł; wpisowe – kwota edycji, puste → 30 zł). Numery zamówienia / kampanii /
+edycji zapisywane przy płatności (i używane przez webhook) pochodzą z odpowiedzi funkcji, nie z przeglądarki.
+Gdy funkcji jeszcze nie ma (chwila między wdrożeniem strony a migracją) – płatność jak dotąd. Robot
+`ONLY_ZAKUPY_AUTOPAY` (także w `ONLY_API`). Cofnięcie: `supabase/rollback/20261231250000_zakup_autopay_przygotuj.sql`.
