@@ -38,6 +38,7 @@ interface Uczestnik {
   nadplata?: number | null; // wpłata ponad cenę (np. dwie płatności naraz) – do zwrotu przez klub (administrator)
   nadplata_zwrocono?: number | null;
   nadplata_zwrot_at?: string | null;
+  wplacono_online?: number | null; // część wpłaty zapłacona online (administrator) – takiej wpłaty nie da się cofnąć
 }
 
 // Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
@@ -67,6 +68,7 @@ interface UczestnikWiersz {
   nadplata?: number | string | null;
   nadplata_zwrocono?: number | string | null;
   nadplata_zwrot_at?: string | null;
+  wplacono_online?: number | string | null;
 }
 
 // Kolumny wydarzenia (uczestnicy są w tabeli wydarzenia_uczestnicy; stara kolumna „uczestnicy” usunięta 10.12.2026)
@@ -124,7 +126,9 @@ const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   // kolumny nadpłaty (od 11.12.2026; baza bez nich – brak informacji o nadpłacie)
   nadplata: r.nadplata === null || r.nadplata === undefined ? null : Number(r.nadplata),
   nadplata_zwrocono: r.nadplata_zwrocono === null || r.nadplata_zwrocono === undefined ? null : Number(r.nadplata_zwrocono),
-  nadplata_zwrot_at: r.nadplata_zwrot_at ?? null
+  nadplata_zwrot_at: r.nadplata_zwrot_at ?? null,
+  // część wpłaty online (od W3; baza bez kolumny – nie wiadomo, sprawdza to funkcja cofania w bazie)
+  wplacono_online: r.wplacono_online === null || r.wplacono_online === undefined ? null : Number(r.wplacono_online)
 });
 
 export interface OsobaDodatkowa {
@@ -1340,48 +1344,79 @@ export default function WydarzeniaPage() {
     });
   };
 
+  // W3 (11.12.2026): plakietka statusu wpłaty u administratora nie zmienia już statusu „po cichu”.
+  // „W górę” (Oczekuje → Zadatek → Całość) = wpłata gotówką z pytaniem o kwotę (jak przycisk 💵: wiadomość
+  // dla klubowicza i sprawdzenie umowy); na „Całości” kliknięcie pyta o cofnięcie wpłaty (bez wpłat online).
+  const NAZWY_STATUSU: Record<PaymentStatus, string> = { nieoplacone: "Oczekuje", zadatek: "Zadatek", calosc: "Całość" };
+
   const handleQuickPaymentToggle = async (participantIndex: number) => {
     if (!isAdmin || !selectedEvent || !selectedEvent.uczestnicy) return;
-
-    const currentUczestnicy = [...selectedEvent.uczestnicy];
-    const target = currentUczestnicy[participantIndex];
-    const nextStatusMap: Record<PaymentStatus, PaymentStatus> = {
-      nieoplacone: "zadatek",
-      zadatek: "calosc",
-      calosc: "nieoplacone"
-    };
-    const nextStatus: PaymentStatus = nextStatusMap[target.status_platnosci || "nieoplacone"];
-    
-    const updatedUczestnicy = currentUczestnicy.map((u, idx) => 
-      idx === participantIndex ? { ...u, status_platnosci: nextStatus } : u
-    );
-
-    setSelectedEvent({ ...selectedEvent, uczestnicy: updatedUczestnicy });
-    setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, uczestnicy: updatedUczestnicy } : w));
-
-    // Zmiana w tabeli uczestników; baza sama zapisuje datę wpłaty zadatku / całości
-    const { data: zmieniony, error } = target.rowId
-      ? await supabase
-          .from("wydarzenia_uczestnicy")
-          .update({ status_platnosci: nextStatus })
-          .eq("id", target.rowId)
-          .select("zadatek_data, calosc_data")
-          .single()
-      : { data: null, error: new Error("Brak wiersza uczestnika – odśwież stronę.") };
-
-    if (!error && zmieniony) {
-      const zDatami = updatedUczestnicy.map((u, idx) =>
-        idx === participantIndex ? { ...u, zadatek_data: zmieniony.zadatek_data, calosc_data: zmieniony.calosc_data } : u
-      );
-      setSelectedEvent({ ...selectedEvent, uczestnicy: zDatami });
-      setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, uczestnicy: zDatami } : w));
+    const u = selectedEvent.uczestnicy[participantIndex];
+    if (!u) return;
+    if (!u.rowId) {
+      alert("Brak wiersza uczestnika – odśwież stronę.");
+      return;
+    }
+    const status: PaymentStatus = u.status_platnosci || "nieoplacone";
+    const osoba = `${u.imie || ""} ${u.nazwisko || ""}`.trim() || "uczestnik";
+    if (status === "calosc") {
+      await handleWplataCofnij(u);
+      return;
     }
 
-    if (error) {
-      console.error("Błąd aktualizacji statusu płatności:", error);
-      setSelectedEvent({ ...selectedEvent, uczestnicy: currentUczestnicy });
-      setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, uczestnicy: currentUczestnicy } : w));
+    // osoba bez ceny (np. wpisana ręcznie) – tylko status, bez kwoty i bez wiadomości
+    if (u.cena == null) {
+      const nastepny: PaymentStatus = status === "nieoplacone" ? "zadatek" : "calosc";
+      if (!confirm(`${osoba} nie ma ceny. Zmienić status: ${NAZWY_STATUSU[status]} → ${NAZWY_STATUSU[nastepny]}?\n\nZapiszę tylko status – bez kwoty i bez wiadomości dla klubowicza.`)) return;
+      const { error } = await supabase.from("wydarzenia_uczestnicy").update({ status_platnosci: nastepny }).eq("id", u.rowId);
+      if (error) {
+        console.error("Błąd aktualizacji statusu płatności:", error);
+        alert(`Nie udało się zmienić statusu: ${error.message}`);
+      }
+      await fetchData();
+      return;
     }
+
+    const wplacono = Number(u.wplacono ?? 0);
+    const doZaplaty = Math.round((u.cena - wplacono) * 100) / 100;
+    if (doZaplaty <= 0) {
+      alert("Ten zapis jest już opłacony – odśwież stronę.");
+      await fetchData();
+      return;
+    }
+    const zadatekOk = !wplacono && u.zadatek != null && u.zadatek > 0 && u.zadatek < u.cena;
+    const kwota = zadatekOk ? Number(u.zadatek) : doZaplaty;
+    const nastepny: PaymentStatus = zadatekOk ? "zadatek" : "calosc";
+    const szczegoly = zadatekOk
+      ? `zadatek, cena ${formatCenaZl(u.cena)}`
+      : wplacono > 0
+      ? `reszta – cena ${formatCenaZl(u.cena)}, wpłacono już ${formatCenaZl(wplacono)}`
+      : `całość`;
+    if (!confirm(`${osoba}: ${NAZWY_STATUSU[status]} → ${NAZWY_STATUSU[nastepny]}?\n\nZapiszę wpłatę gotówką: ${formatCenaZl(kwota)} (${szczegoly}).\nKlubowicz dostanie wiadomość na czacie.`)) return;
+    await zapiszWplateGotowka(u, kwota);
+  };
+
+  // Administrator: cofnięcie wpłaty (pomyłka) – wpłaty online nie da się cofnąć (zwrot pieniędzy: „Rezygnacja”)
+  const handleWplataCofnij = async (u: Uczestnik) => {
+    if (!isAdmin || !u.rowId) return;
+    const osoba = `${u.imie || ""} ${u.nazwisko || ""}`.trim() || "uczestnik";
+    const wplacono = Math.round(Number(u.wplacono ?? 0) * 100) / 100;
+    const online = Math.min(Number(u.wplacono_online ?? 0), wplacono);
+    if (online > 0) {
+      alert(`${osoba} zapłaciła online ${formatCenaZl(online)} – takiej wpłaty nie da się cofnąć.\n\nJeśli trzeba oddać pieniądze, użyj przycisku „Rezygnacja”.`);
+      return;
+    }
+    const status: PaymentStatus = u.status_platnosci || "nieoplacone";
+    if (!confirm(`Cofnąć wpłatę: ${osoba} – ${wplacono > 0 ? formatCenaZl(wplacono) : "sam status (bez kwoty)"}?\n\n` +
+      `Status: ${NAZWY_STATUSU[status]} → Oczekuje. Klubowicz dostanie wiadomość na czacie` +
+      `${wplacono > 0 ? ", a w transakcjach zostanie zapis o cofniętej wpłacie" : ""}.`)) return;
+    const { data, error } = await supabase.rpc("wydarzenie_wplata_cofnij", { p_uczestnik_id: u.rowId });
+    if (error || !data?.ok) {
+      alert(error?.code === "PGRST202"
+        ? "Cofanie wpłaty będzie dostępne za kilka minut – odśwież stronę później."
+        : (error?.message || data?.powod || "Nie udało się cofnąć wpłaty."));
+    }
+    await fetchData();
   };
 
   const handleAddKoszulkaFromDB = (k: KlientBaza) => {
@@ -1783,6 +1818,12 @@ export default function WydarzeniaPage() {
   const handleWplataGotowka = async (u: Uczestnik, kwota: number, opis: string) => {
     if (!isAdmin || !u.rowId) return;
     if (!confirm(`Potwierdzić wpłatę gotówką: ${u.imie} ${u.nazwisko} – ${opis} ${formatCenaZl(kwota)}?`)) return;
+    await zapiszWplateGotowka(u, kwota);
+  };
+
+  // wpłata gotówką w bazie (przycisk 💵 albo plakietka statusu) – wiadomość dla klubowicza i sprawdzenie umowy robi baza
+  const zapiszWplateGotowka = async (u: Uczestnik, kwota: number) => {
+    if (!isAdmin || !u.rowId) return;
     const { data, error } = await supabase.rpc("wydarzenie_gotowka_wplata", { p_uczestnik_id: u.rowId, p_kwota: kwota });
     if (error || !data?.ok) {
       alert(error?.code === "PGRST202"
@@ -3765,6 +3806,13 @@ export default function WydarzeniaPage() {
                                   </button>
                                 </div>
                               )}
+                              {isAdmin && u.rowId && (u.status_platnosci || "nieoplacone") !== "nieoplacone" && (
+                                <button type="button" data-wplata-cofnij={u.rowId} onClick={() => handleWplataCofnij(u)}
+                                  title="Pomyłka przy wpłacie gotówką albo przy statusie – wpłaty online nie da się cofnąć"
+                                  className="mt-1 mr-1 px-1.5 py-0.5 rounded-md text-[10px] font-black border border-slate-300 bg-white text-slate-700 hover:bg-slate-50">
+                                  ↩️ Cofnij wpłatę
+                                </button>
+                              )}
                               {isAdmin && u.rowId && rezygnacje !== null && (
                                 <button type="button" data-rezygnacja-otworz={u.rowId}
                                   onClick={() => {
@@ -3784,7 +3832,10 @@ export default function WydarzeniaPage() {
                           {isAdmin ? (
                             <button
                               onClick={() => handleQuickPaymentToggle(idx)}
-                              title="Kliknij, aby przełączyć: Oczekuje -> Zadatek -> Całość"
+                              data-status-plakietka={u.rowId}
+                              title={(u.status_platnosci || "nieoplacone") === "calosc"
+                                ? "Kliknij, aby cofnąć wpłatę (zapyta o potwierdzenie)"
+                                : "Kliknij, aby przyjąć wpłatę gotówką (zapyta o kwotę): Oczekuje → Zadatek → Całość"}
                               className={`px-2 py-0.5 rounded-lg text-[10px] font-black border transition-all cursor-pointer flex items-center gap-1 shadow-xs hover:scale-105 shrink-0 ${badge.bg}`}
                             >
                               <span className="text-[9px]">{badge.icon}</span>

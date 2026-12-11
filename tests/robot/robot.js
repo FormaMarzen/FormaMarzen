@@ -2566,6 +2566,103 @@ async function flowWydarzeniaNadplata(browser, shotsDir) {
   }
 }
 
+// Wydarzenia W3 (11.12.2026, ONLY_WYDARZENIA_PLAKIETKA): plakietka statusu wpłaty u administratora nie zmienia statusu
+// „po cichu”: kliknięcie pyta o kwotę i zapisuje wpłatę gotówką (wiadomość dla klubowicza), „Anuluj” nic nie zmienia;
+// na „Całości” kliknięcie cofa wpłatę (pytanie, wiadomość, zapis w transakcjach); wpłaty online cofnąć się nie da.
+async function flowWydarzeniaPlakietka(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const tytul = `${stamp()} obóz plakietka`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1000', zadatek: '300 zł', status: 'aktywne', data_od: dzisWarszawa(40), data_do: dzisWarszawa(42), zadatek_do: dzisWarszawa(20), reszta_do: dzisWarszawa(30), opis: 'test plakietki statusu' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: plakietka statusu – dodanie wydarzenia testowego', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const wiersz = async (id) => ((await rest(`wydarzenia_uczestnicy?select=status_platnosci,wplacono,wplacono_gotowka,wplacono_online&id=eq.${id}`, 'get', undefined, tokA)) || [])[0] || {};
+  const czat = async () => ((await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&nadawca_id=eq.5000&order=id.desc&limit=10`, 'get', undefined, tokK)) || [])
+    .map(c => c.tresc || '').filter(t => t.includes(tytul));
+  try {
+    // klubowicz (cena 1000 zł, zadatek 300 zł, nic nie wpłacił) i osoba wpisana ręcznie, która zapłaciła online 300 zł
+    const [kl] = await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: (kl?.['Imię'] || 'Klubowicz').trim(), nazwisko: (kl?.['Nazwisko'] || '').trim(), status_platnosci: 'nieoplacone' },
+      { imie: 'Online', nazwisko: 'Plakietka', status_platnosci: 'nieoplacone' },
+    ], p_znane: [] }, tokA);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'patch', { cena: 1000, zadatek: 300 }, tokA);
+    const wiersze = (await rest(`wydarzenia_uczestnicy?select=id,klient_id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const rowK = wiersze.find(r => r.klient_id === kid)?.id;
+    const rowO = wiersze.find(r => r.klient_id == null)?.id;
+    await rest(`wydarzenia_uczestnicy?id=eq.${rowO}`, 'patch', { status_platnosci: 'zadatek', wplacono: 300, wplacono_online: 300 }, tokA);
+
+    const pA = await ctx.newPage();
+    const okna = [];
+    let odpowiedz = 'accept';
+    pA.on('dialog', dl => { okna.push(dl.message()); (odpowiedz === 'dismiss' ? dl.dismiss() : dl.accept()).catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    const plakietka = pA.locator(`[data-status-plakietka="${rowK}"]`);
+    await plakietka.waitFor({ timeout: 15000 });
+    const kliknij = async (loc, odp) => { odpowiedz = odp; const n = okna.length; await loc.click({ timeout: 10000 }); await pA.waitForTimeout(3500); return okna.slice(n); };
+
+    // 1. „Anuluj” – nic się nie zmienia; „OK” – zadatek 300 zł gotówką + wiadomość
+    const o1 = await kliknij(plakietka, 'dismiss');
+    const po1 = await wiersz(rowK);
+    const o2 = await kliknij(plakietka, 'accept');
+    const po2 = await wiersz(rowK);
+    const czat2 = await czat();
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_plakietka_zadatek.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: plakietka statusu – kliknięcie pyta „Oczekuje → Zadatek? Zapiszę wpłatę gotówką: 300 PLN”; „Anuluj” nic nie zmienia, „OK” = wpłata gotówką 300 zł i wiadomość dla klubowicza',
+      /Oczekuje → Zadatek\?/.test(o1.join(' ')) && /Zapiszę wpłatę gotówką: 300 PLN \(zadatek, cena 1000 PLN\)/.test(o1.join(' '))
+        && po1.status_platnosci === 'nieoplacone' && Number(po1.wplacono) === 0
+        && po2.status_platnosci === 'zadatek' && Number(po2.wplacono) === 300 && Number(po2.wplacono_gotowka) === 300 && o2.length === 1
+        && czat2.some(t => /Wpłacono 300\.00 zł \(gotówka\)/.test(t)),
+      { note: `okna ${JSON.stringify([...o1, ...o2]).slice(0, 220)} | po1 ${JSON.stringify(po1)} | po2 ${JSON.stringify(po2)} | czat ${czat2.length}` });
+
+    // 2. „Zadatek → Całość” – reszta 700 zł gotówką
+    const o3 = await kliknij(plakietka, 'accept');
+    const po3 = await wiersz(rowK);
+    record('admin', 'czynność', 'wydarzenia: plakietka statusu – „Zadatek → Całość? Zapiszę wpłatę gotówką: 700 PLN (reszta…)” – po „OK” całość 1000 zł',
+      /Zadatek → Całość\?/.test(o3.join(' ')) && /Zapiszę wpłatę gotówką: 700 PLN \(reszta – cena 1000 PLN, wpłacono już 300 PLN\)/.test(o3.join(' '))
+        && po3.status_platnosci === 'calosc' && Number(po3.wplacono) === 1000 && Number(po3.wplacono_gotowka) === 1000,
+      { note: `okna ${JSON.stringify(o3).slice(0, 220)} | po3 ${JSON.stringify(po3)}` });
+
+    // 3. na „Całości” kliknięcie = cofnięcie wpłaty (pytanie z kwotą) – Oczekuje, 0 zł, wiadomość, zapis −1000 zł w transakcjach
+    const o4 = await kliknij(plakietka, 'accept');
+    const po4 = await wiersz(rowK);
+    const czat4 = await czat();
+    const trans = (await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka&kwota=lt.0&order=id.desc&limit=3`, 'get', undefined, tokA)) || [];
+    const przyciskCofnijK = await pA.locator(`[data-wplata-cofnij="${rowK}"]`).count();
+    record('admin', 'czynność', 'wydarzenia: plakietka „Całość” – kliknięcie pyta „Cofnąć wpłatę … 1000 PLN?”; po „OK” status Oczekuje, 0 zł, wiadomość „Klub cofnął wpłatę”, zapis −1000 zł w transakcjach',
+      /Cofnąć wpłatę: .* – 1000 PLN\?/.test(o4.join(' ')) && /Całość → Oczekuje/.test(o4.join(' '))
+        && po4.status_platnosci === 'nieoplacone' && Number(po4.wplacono) === 0 && Number(po4.wplacono_gotowka) === 0
+        && czat4.some(t => /↩️ Klub cofnął wpłatę 1000\.00 zł/.test(t))
+        && trans.some(t => Number(t.kwota) === -1000 && /Cofnięcie wpłaty za wydarzenie/.test(t.opis || '')) && przyciskCofnijK === 0,
+      { note: `okna ${JSON.stringify(o4).slice(0, 220)} | po4 ${JSON.stringify(po4)} | czat ${czat4.length} | trans ${JSON.stringify(trans).slice(0, 120)} | przycisk ${przyciskCofnijK}` });
+
+    // 4. osoba z wpłatą online: „Cofnij wpłatę” tylko informuje (bez cofnięcia); klubowicz nie cofnie wpłaty przez bazę
+    const o5 = await kliknij(pA.locator(`[data-wplata-cofnij="${rowO}"]`), 'accept');
+    const po5 = await wiersz(rowO);
+    const cofK = await rest('rpc/wydarzenie_wplata_cofnij', 'post', { p_uczestnik_id: rowO }, tokK);
+    const cofA = await rest('rpc/wydarzenie_wplata_cofnij', 'post', { p_uczestnik_id: rowO }, tokA);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_plakietka_online.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: wpłaty online nie da się cofnąć – „Cofnij wpłatę” pokazuje „zapłaciła online 300 PLN… użyj „Rezygnacja””, baza też odmawia; klubowicz nie cofa wpłat',
+      o5.length === 1 && /zapłaciła online 300 PLN – takiej wpłaty nie da się cofnąć/.test(o5[0] || '') && /Rezygnacja/.test(o5[0] || '')
+        && po5.status_platnosci === 'zadatek' && Number(po5.wplacono) === 300
+        && cofK?.ok === false && /tylko administrator/.test(cofK?.powod || '')
+        && cofA?.ok === false && Number(cofA?.online) === 300,
+      { note: `okna ${JSON.stringify(o5).slice(0, 200)} | po5 ${JSON.stringify(po5)} | klubowicz ${JSON.stringify(cofK).slice(0, 80)} | admin ${JSON.stringify(cofA).slice(0, 80)}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_plakietka_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: plakietka statusu – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&nadawca_id=eq.5000&tresc=like.*plakietka*`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok 5a (10.12.2026): zapis online klubowicza – rezerwacja miejsca na 30 minut, płatność Autopay
 // (zadatek albo całość), anulowanie, wygasanie rezerwacji, formularz administratora nie kasuje zapisów online.
 // Rozliczenie płatności (klucz serwera) sprawdzane w bazie TEST zapytaniami SQL – robot nie ma klucza serwera.
@@ -9144,7 +9241,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9180,6 +9277,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PO_TERMINIE) await flowWydarzeniaPoTerminie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NADPLATA) await flowWydarzeniaNadplata(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_PLAKIETKA) await flowWydarzeniaPlakietka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_REZYGNACJA) await flowWydarzeniaRezygnacja(b, shotsDir);
@@ -9432,6 +9530,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowWydarzeniaPoTerminie(browser, shotsDir);
   await flowWydarzeniaNadplata(browser, shotsDir);
+  await flowWydarzeniaPlakietka(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaRezygnacja(browser, shotsDir);
   await flowWydarzeniaStrefa(browser, shotsDir);
