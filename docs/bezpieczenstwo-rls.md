@@ -1053,3 +1053,17 @@ administrator, zapis tylko funkcje w bazie). Wyzwalacz `wydarzenia_uczestnicy_go
 przy nowej rezerwacji gotówką klubowicza (administrator i serwer bez limitu); przy odmowie cały zapis jest cofany,
 a klubowicz widzi komunikat. Wiadomość na czacie po wygaśnięciu: „Możesz zapisać się ponownie z płatnością online”.
 Robot: `ONLY_WYDARZENIA_GOTOWKA` (flowWydarzeniaGotowkaLimit). Cofnięcie: `supabase/rollback/20261231270000_wydarzenia_gotowka_limit.sql`.
+
+## 11.12.2026 – Wydarzenia: osoba dopisana przez administratora ma cenę i miejsce w puli (W8)
+
+Migracja `20261231272000_wydarzenia_reczny_uczestnik_cena.sql` (nowa wersja `wydarzenie_uczestnicy_zapisz`).
+Decyzje właściciela: w formularzu wydarzenia pole „Cena” podpowiada dzisiejszą cenę (z puli, a bez pul – cenę
+wydarzenia), administrator może ją zmienić, puste pole = osoba bez ceny. Cena dotyczy wpisu ręcznego i klubowicza
+z wyszukiwarki. Osoba z ceną zaczyna od „Oczekuje” (wpłatę zapisuje przycisk 💵 na liście uczestników), dostaje
+zadatek z wydarzenia i opis „cena ustalona przez administratora”. Każda nowa osoba dopisana przez administratora
+zajmuje miejsce w puli: w bieżącej, a gdy jest pełna – w następnej z wolnymi miejscami. Gdy wolnych miejsc nie ma,
+osoba i tak jest dopisana (ponad limit), a administrator dostaje komunikat „Brak wolnych miejsc w pulach”
+(funkcja zwraca `bez_miejsca`). Lista uczestników zapisuje się teraz po pulach, więc działa też w nowym wydarzeniu.
+Usunięcie osoby z formularza oddaje jej miejsce do puli (jak dotąd). Robot: `ONLY_WYDARZENIA_RECZNY_CENA`
+(flowWydarzeniaRecznyCena) i krok 3b w `ONLY_WYDARZENIA_UCZESTNICY`.
+Cofnięcie: `supabase/rollback/20261231272000_wydarzenia_reczny_uczestnik_cena.sql`.
