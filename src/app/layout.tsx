@@ -12,6 +12,7 @@ import { ZAKLADKA_WYNIKI, ZAKLADKA_WYZWANIA } from "@/lib/funkcjeKlubu";
 import ClubChat from "../components/ClubChat";
 import StraznikWersji from "../components/StraznikWersji";
 import DaneDoUmowy from "../components/DaneDoUmowy";
+import KontoRodzinne from '@/components/KontoRodzinne';
 
 function urlBase64ToUint8Array(base64String: string) {
   const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
@@ -2034,6 +2035,9 @@ export default function RootLayout({
                       </details>
                     )
                   )}
+
+                  {/* Konto rodzinne – prośby o dostęp do kont innych osób i dostęp do mojego konta */}
+                  {currentClientId && <KontoRodzinne supabase={supabase} tryb="klubowicz" />}
 
                   <div className="pt-4 flex items-center justify-end gap-2 border-t border-sky-100">
                     <button 

@@ -13,6 +13,7 @@ import OplacRateUmowy from '@/components/OplacRateUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import OdliczanieZawodow from '@/components/hyrox/OdliczanieZawodow';
 import UmowaDoPodpisuBaner from '@/components/UmowaDoPodpisuBaner';
+import KontoRodzinneBaner from '@/components/KontoRodzinneBaner';
 import SprzedazWydarzeniaBaner from '@/components/SprzedazWydarzeniaBaner';
 import UmowyNiesprawdzone from '@/components/UmowyNiesprawdzone';
 import PrzedluzenieUmowyBaner from '@/components/PrzedluzenieUmowyBaner';
@@ -5728,6 +5729,7 @@ export default function DashboardPage() {
 
       {/* UMOWA DO PODPISANIA (KLUBOWICZ – TYLKO SWOJA) */}
       <UmowaDoPodpisuBaner supabase={supabase} klientId={currentUser?.id} urodziny={currentUser?.birthDate} />
+      <KontoRodzinneBaner supabase={supabase} klientId={currentUser?.id} />
 
       {/* PRZEDŁUŻENIE UMOWY 12M: 14 DNI PRZED KOŃCEM I W CZASIE BONUSU (KLUBOWICZ – TYLKO SWOJA) */}
       {appRole !== 'admin' && <PrzedluzenieUmowyBaner supabase={supabase} klientId={currentUser?.id} />}

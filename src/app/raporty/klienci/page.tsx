@@ -10,6 +10,7 @@ import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } fr
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import DaneDoUmowy from '@/components/DaneDoUmowy';
+import KontoRodzinne from '@/components/KontoRodzinne';
 import UmowyKlienta from '@/components/UmowyKlienta';
 import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
 import WypowiedzenieUmowy from '@/components/WypowiedzenieUmowy';
@@ -4165,6 +4166,9 @@ export default function KlienciPage() {
                   tryb="admin"
                 />
               </div>
+
+              {/* Konto rodzinne – powiązania klienta (administrator widzi i może usunąć) */}
+              <KontoRodzinne key={`konto-rodzinne-${profileClient.id}`} supabase={supabase} tryb="admin" klientId={profileClient.id} />
 
               {/* Przedłużenie umowy 12M za klubowicza (klubowicz ma 3 dni na podpis) – tylko gdy można */}
               <PrzedluzenieUmowy

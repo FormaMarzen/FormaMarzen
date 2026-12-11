@@ -1144,4 +1144,20 @@ albo rodzic lub opiekun przy swoim zapisie („+ Dodaj osobę” – umowę podp
 Robot: `ONLY_WYDARZENIA_NIEPELNOLETNI` (flowWydarzeniaNiepelnoletni). Test SQL: dorosły, 15 lat (online, gotówka),
 18 lat w dniu rozpoczęcia / dzień później, administrator dopisuje, wiek nieznany + oświadczenie, osoba dodatkowa, umowa.
 Cofnięcie: `supabase/rollback/20261231276000_wydarzenia_niepelnoletni.sql`.
-Do decyzji: dziś rodzic dopisuje dziecko tylko razem ze sobą – zapis samego dziecka przez rodzica to osobna zmiana.
+Decyzja właściciela (11.12.2026): zostaje jak jest – rodzic dopisuje dziecko tylko razem ze sobą.
+
+## 11.12.2026 – Konto rodzinne, część 1: zaproszenia
+
+Migracja `20261231278000_konto_rodzinne_zaproszenia.sql`. Klubowicz prosi o dostęp do konta innej osoby; ta osoba
+akceptuje (z oświadczeniem, że przekazuje decydowanie kontem i odpowiada za działania) albo odrzuca.
+- Tabela `konta_rodzinne` (właściciel konta, osoba zarządzająca, status, 7 dni na odpowiedź) i
+  `konta_rodzinne_rejestr` (rejestr decyzji): RLS włączony, **brak uprawnień** dla anon/authenticated – wszystko przez
+  funkcje `security definer`. Rejestr jest niezmienny (wyzwalacz blokuje UPDATE, DELETE i TRUNCATE dla każdego).
+- Funkcje dla zalogowanych: `konto_rodzinne_szukaj` (imię i nazwisko, bez siebie, administratora i trenerów),
+  `_popros`, `_odpowiedz` (akceptacja wymaga oświadczenia), `_zakoncz` (właściciel: odrzuć/wycofaj; zarządzający:
+  anuluj/zrezygnuj), `_moje`, `_rejestr` (tylko strony powiązania i administrator); administrator: `_admin`, `_admin_usun`.
+- Nie można prosić o dostęp do konta administratora ani trenera (`konto_rodzinne_sluzbowe` – sprawdzane przy prośbie
+  i przy akceptacji). Limit 5 (oczekujące + aktywne) dla każdej osoby w każdą stronę.
+- Funkcje pomocnicze (`_nazwa`, `_sluzbowe`, `_zapisz_rejestr`, `_wygas`, `_opis`) bez dostępu z zewnątrz.
+Część 1 nie daje jeszcze żadnego dostępu do cudzych danych – przełączanie kont to część 2.
+Cofnięcie: `supabase/rollback/20261231278000_konto_rodzinne_zaproszenia.sql` (tabele zostają).
