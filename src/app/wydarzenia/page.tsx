@@ -6,7 +6,7 @@ import { isAdminEmail, exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
 import UmowaObozuPodpis from '@/components/UmowaObozuPodpis';
 import { zapiszPlik } from '@/lib/umowaPdf';
-import { KOLUMNY_UMOWY_OBOZU, pdfUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
+import { KOLUMNY_UMOWY_OBOZU, linkUmowyObozu, pdfUmowyObozu, type LinkUmowyObozu, type UmowaObozu } from '@/lib/umowaObozu';
 
 export type PaymentStatus = "nieoplacone" | "zadatek" | "calosc";
 export type KoszulkaPaymentStatus = "nieoplacone" | "calosc";
@@ -128,6 +128,22 @@ export const czyRezerwacjaGotowka = (u?: Uczestnik | null): boolean => czyRezerw
 const formatTerminPL = (iso: string) => new Date(iso).toLocaleString("pl-PL", {
   timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
 });
+
+// Umowa dodatkowej osoby widziana przez administratora (krok C: podpis przez link, rozliczenie po wygaśnięciu)
+type UmowaDodatkowejAdmin = {
+  id: number;
+  wydarzenie_id: number | null;
+  uczestnik_id: number | null;
+  status: string;
+  szczegoly?: { osoba?: { imie?: string; nazwisko?: string } | null; brak_podpisu?: boolean; podpisal_opiekun?: string } | null;
+  platnik_id: number | null;
+  podpis_wazny_do?: string | null;
+  przepadlo?: number | string | null;
+  do_zwrotu?: number | string | null;
+  zwrot_at?: string | null;
+  status_zmiana_at?: string | null;
+};
+const nazwaOsobyUmowy = (o?: { imie?: string; nazwisko?: string } | null) => [o?.imie, o?.nazwisko].filter(Boolean).join(" ").trim() || "osoba";
 
 export interface ZamowienieKoszulki {
   id?: string | number;
@@ -373,6 +389,10 @@ export default function WydarzeniaPage() {
   // umowy obozów: klubowicz – swoje, administrator – wszystkie (czekające na podpis i podpisane)
   const [umowyObozu, setUmowyObozu] = useState<UmowaObozu[]>([]);
   const [wzoryUmowObozu, setWzoryUmowObozu] = useState<{ id: number; tytul: string }[]>([]);
+  // krok C: umowy dodatkowych osób podpisywane przez link – zapisujący (moje osoby) i administrator (wszystkie)
+  const [linkiMoje, setLinkiMoje] = useState<{ wydarzenieId: number; lista: LinkUmowyObozu[] } | null>(null);
+  const [umowyDodatkowychAdmin, setUmowyDodatkowychAdmin] = useState<UmowaDodatkowejAdmin[]>([]);
+  const [skopiowanyLink, setSkopiowanyLink] = useState<number | null>(null);
   // okno umowy obozu: co zrobić po podpisie (online – zapłata, gotówka – informacja)
   const [oknoUmowyObozu, setOknoUmowyObozu] = useState<{ dalejTekst?: string; dalejInfo?: string; onDalej?: () => void } | null>(null);
   const [klienciBaza, setKlienciBaza] = useState<KlientBaza[]>([]);
@@ -456,6 +476,17 @@ export default function WydarzeniaPage() {
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Linki do umów osób, za które płacę (baza przy okazji zamyka umowy po terminie podpisu)
+  const idWydarzeniaZUmowa = selectedEvent?.umowa_wzor_id && !isAdmin ? selectedEvent.id : null;
+  const wczytajLinkiMoje = (wydarzenieId: number) =>
+    supabase.rpc("wydarzenie_linki_moje", { p_wydarzenie_id: wydarzenieId }).then(({ data, error }) => {
+      // baza bez kroku C (przed wgraniem zmiany) – brak linków, reszta działa jak dotąd
+      setLinkiMoje({ wydarzenieId, lista: !error && Array.isArray(data) ? data as LinkUmowyObozu[] : [] });
+    });
+  useEffect(() => {
+    if (idWydarzeniaZUmowa) wczytajLinkiMoje(idWydarzeniaZUmowa);
+  }, [idWydarzeniaZUmowa, selectedEvent]);
 
   // Cena dziś i jutro dla wydarzeń z pulami (liczona w bazie); odświeżana po zmianie dnia
   const [cenyDnia, setCenyDnia] = useState<Record<number, { dzis: CenaDnia | null; jutro: CenaDnia | null }>>({});
@@ -608,6 +639,11 @@ export default function WydarzeniaPage() {
       if (isAdminEmail(cleanEmail)) {
         const { data: wzory } = await supabase.from("wydarzenia_umowy_wzory").select("id, tytul").order("id", { ascending: true });
         setWzoryUmowObozu(Array.isArray(wzory) ? wzory as { id: number; tytul: string }[] : []);
+        // umowy dodatkowych osób (link, termin podpisu, rozliczenie po wygaśnięciu); baza bez kroku C – pusta lista
+        const { data: dodatkowe, error: bladDodatkowych } = await supabase.from("wydarzenia_umowy")
+          .select("id, wydarzenie_id, uczestnik_id, status, szczegoly, platnik_id, podpis_wazny_do, przepadlo, do_zwrotu, zwrot_at, status_zmiana_at")
+          .not("platnik_id", "is", null).order("id", { ascending: true });
+        setUmowyDodatkowychAdmin(!bladDodatkowych && Array.isArray(dodatkowe) ? dodatkowe as unknown as UmowaDodatkowejAdmin[] : []);
       }
       setCurrentUserEmail(cleanEmail);
       
@@ -1575,6 +1611,15 @@ export default function WydarzeniaPage() {
     await fetchData();
   };
 
+  // Administrator: zwrot pieniędzy po wygasłej umowie dodatkowej osoby oznaczony jako zrobiony
+  const handleZwrotOznacz = async (m: UmowaDodatkowejAdmin) => {
+    if (!isAdmin) return;
+    if (!confirm(`Potwierdzić zwrot ${formatCenaZl(Number(m.do_zwrotu))} za: ${nazwaOsobyUmowy(m.szczegoly?.osoba)}?`)) return;
+    const { data, error } = await supabase.rpc("wydarzenie_zwrot_oznacz", { p_umowa_id: m.id });
+    if (error || !data?.ok) alert(error?.message || data?.powod || "Nie udało się zapisać zwrotu.");
+    await fetchData();
+  };
+
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
@@ -2286,17 +2331,89 @@ export default function WydarzeniaPage() {
     </div>
   );
 
+  // Umowy moich osób (krok C): link do podpisu, podpisane i wygasłe (zapis usunięty, rozliczenie pieniędzy)
+  const linkiWybranego = linkiMoje && selectedEvent && linkiMoje.wydarzenieId === selectedEvent.id ? linkiMoje.lista : [];
+  const linkiWygasle = linkiWybranego.filter(l => l.status === "wygasla");
+  const wyslijLink = async (l: LinkUmowyObozu) => {
+    if (!l.token) return;
+    const url = linkUmowyObozu(l.token);
+    const tekst = `Cześć! Zapisałem(-am) Cię na „${selectedEvent?.tytul || "wydarzenie"}”. Uzupełnij dane i podpisz umowę`
+      + (l.wazny_do ? ` do ${formatTerminPL(l.wazny_do)}` : "") + ` – bez podpisu zapis wygaśnie: ${url}`;
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
+        await navigator.share({ title: "Umowa – Forma Marzeń", text: tekst });
+        return;
+      }
+    } catch (err) {
+      // zamknięte okno udostępniania – nic nie robimy
+      if (err instanceof DOMException && err.name === "AbortError") return;
+    }
+    // komputer bez udostępniania – kopiujemy link do wklejenia w SMS / WhatsApp
+    kopiujLink(l);
+  };
+  const kopiujLink = async (l: LinkUmowyObozu) => {
+    if (!l.token) return;
+    const url = linkUmowyObozu(l.token);
+    try {
+      await navigator.clipboard.writeText(url);
+      setSkopiowanyLink(l.umowa_id);
+      setTimeout(() => setSkopiowanyLink(prev => (prev === l.umowa_id ? null : prev)), 2500);
+    } catch {
+      window.prompt("Skopiuj link do umowy:", url);
+    }
+  };
+  const renderUmowaOsoby = (u: Uczestnik) => {
+    const l = linkiWybranego.find(x => u.rowId != null && Number(x.uczestnik_id) === Number(u.rowId));
+    if (!l) return null;
+    if (l.status === "podpisana") {
+      return <div data-link-umowy="podpisana" className="text-[11px] font-bold text-emerald-700">📄 umowa podpisana{l.podpisano_at ? ` ${formatTerminPL(l.podpisano_at)}` : ""}</div>;
+    }
+    if (l.status !== "do_podpisu" || !l.token) return null;
+    return (
+      <div data-link-umowy="do_podpisu" className="bg-amber-50 border border-amber-200 rounded-lg p-2 space-y-1.5">
+        <div className="text-[11px] font-black text-rose-700">
+          ✍️ czeka na podpis umowy{l.wazny_do ? <> – do <span data-link-termin>{formatTerminPL(l.wazny_do)}</span></> : null}
+        </div>
+        <div className="text-[10.5px] font-medium text-amber-900 leading-snug">
+          Wyślij tej osobie link – uzupełni dane i podpisze umowę (za osobę niepełnoletnią podpisuje rodzic). Bez podpisu w terminie zapis wygaśnie: zadatek wpłacony online przepada, gotówkę oddamy.
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          <button type="button" data-link-wyslij onClick={() => wyslijLink(l)}
+            className="px-2.5 py-1 rounded-lg bg-sky-800 hover:bg-sky-900 text-white text-[11px] font-black">📤 Wyślij link</button>
+          <button type="button" data-link-kopiuj data-link-url={linkUmowyObozu(l.token)} onClick={() => kopiujLink(l)}
+            className="px-2.5 py-1 rounded-lg border border-sky-300 bg-white hover:bg-sky-50 text-sky-900 text-[11px] font-black">
+            {skopiowanyLink === l.umowa_id ? "✅ Skopiowano" : "🔗 Kopiuj link"}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   // Osoby zapisane przeze mnie (płacę za nie): cena i stan wpłaty
-  const renderMojeOsoby = () => mojeOsoby.length > 0 ? (
+  const renderMojeOsoby = () => mojeOsoby.length > 0 || linkiWygasle.length > 0 ? (
     <div data-moje-osoby className="bg-slate-50 border border-slate-200 p-3 rounded-xl space-y-1.5">
       <div className="text-[11px] font-black text-slate-500 uppercase tracking-wider">Osoby zapisane przez Ciebie (płacisz za nie)</div>
       {mojeOsoby.map((u, i) => (
-        <div key={u.rowId ?? i} className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
-          <span className="min-w-0 break-words">{u.imie} {u.nazwisko}{u.koszulka_rozmiar ? <span className="text-emerald-700"> · 👕 {u.koszulka_rozmiar}{u.koszulka_typ ? ` ${u.koszulka_typ}` : ""}</span> : null}</span>
-          <span className="shrink-0 text-slate-600">
-            {u.cena != null ? `${formatCenaZl(u.cena)} · ` : ""}
-            {czyRezerwacjaGotowka(u) ? "czeka na gotówkę" : czyRezerwacja(u) ? "rezerwacja" : u.status_platnosci === "calosc" ? "opłacone" : u.status_platnosci === "zadatek" ? "zadatek opłacony" : "nieopłacone"}
-          </span>
+        <div key={u.rowId ?? i} className="space-y-1">
+          <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-800">
+            <span className="min-w-0 break-words">{u.imie} {u.nazwisko}{u.koszulka_rozmiar ? <span className="text-emerald-700"> · 👕 {u.koszulka_rozmiar}{u.koszulka_typ ? ` ${u.koszulka_typ}` : ""}</span> : null}</span>
+            <span className="shrink-0 text-slate-600">
+              {u.cena != null ? `${formatCenaZl(u.cena)} · ` : ""}
+              {czyRezerwacjaGotowka(u) ? "czeka na gotówkę" : czyRezerwacja(u) ? "rezerwacja" : u.status_platnosci === "calosc" ? "opłacone" : u.status_platnosci === "zadatek" ? "zadatek opłacony" : "nieopłacone"}
+            </span>
+          </div>
+          {renderUmowaOsoby(u)}
+        </div>
+      ))}
+      {linkiWygasle.map(l => (
+        <div key={`w${l.umowa_id}`} data-link-umowy="wygasla" className="text-[11px] font-bold text-slate-700 bg-white border border-slate-200 rounded-lg p-2 leading-snug">
+          ⌛ {nazwaOsobyUmowy(l.osoba)} – umowa niepodpisana w terminie, zapis wygasł.
+          {Number(l.przepadlo) > 0 ? <> Zadatek wpłacony online przepadł: <strong>{formatCenaZl(Number(l.przepadlo))}</strong>.</> : null}
+          {Number(l.do_zwrotu) > 0
+            ? (l.zwrot_at
+              ? <> Zwrócono <strong>{formatCenaZl(Number(l.do_zwrotu))}</strong> ({formatTerminPL(l.zwrot_at)}).</>
+              : <> Do zwrotu: <strong data-link-do-zwrotu>{formatCenaZl(Number(l.do_zwrotu))}</strong> – odbierzesz w klubie.</>)
+            : null}
         </div>
       ))}
     </div>
@@ -3033,6 +3150,40 @@ export default function WydarzeniaPage() {
                 </div>
               )}
 
+              {/* ADMINISTRATOR: ZWROTY PO WYGASŁYCH UMOWACH DODATKOWYCH OSÓB (krok C) */}
+              {isAdmin && selectedEvent && (() => {
+                const zwroty = umowyDodatkowychAdmin.filter(m => Number(m.wydarzenie_id) === Number(selectedEvent.id)
+                  && m.status === "wygasla" && m.szczegoly?.brak_podpisu && (Number(m.do_zwrotu) > 0 || Number(m.przepadlo) > 0));
+                if (zwroty.length === 0) return null;
+                return (
+                  <div data-zwroty-admin className="bg-white p-5 sm:p-6 rounded-2xl sm:rounded-3xl shadow-sm border border-amber-200 space-y-2">
+                    <h3 className="font-black text-xs sm:text-sm text-amber-900 uppercase tracking-widest">💸 Niepodpisane umowy – rozliczenie</h3>
+                    <p className="text-[11px] text-slate-500 font-medium">Dodatkowe osoby, które nie podpisały umowy w 2 dni: zapis wygasł, miejsce wróciło do puli. Zadatek wpłacony online przepada, reszta (i cała gotówka) do zwrotu zapisującemu.</p>
+                    {zwroty.map(m => {
+                      const platnik = klienciBaza.find(k => Number(k.id) === Number(m.platnik_id));
+                      return (
+                        <div key={m.id} data-zwrot-umowa={m.id} className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800 bg-amber-50/60 border border-amber-100 rounded-xl px-3 py-2">
+                          <span className="min-w-0">
+                            {nazwaOsobyUmowy(m.szczegoly?.osoba)}
+                            <span className="text-slate-500 font-medium"> · zapisał(a): {platnik ? `${platnik.imie} ${platnik.nazwisko}`.trim() : `klubowicz nr ${m.platnik_id}`}</span>
+                            {Number(m.przepadlo) > 0 && <span className="text-slate-500 font-medium"> · przepadło {formatCenaZl(Number(m.przepadlo))}</span>}
+                          </span>
+                          {Number(m.do_zwrotu) > 0 && (m.zwrot_at ? (
+                            <span data-zwrot-zrobiony className="text-emerald-700 text-[11px] font-black">✅ zwrócono {formatCenaZl(Number(m.do_zwrotu))} ({formatTerminPL(m.zwrot_at)})</span>
+                          ) : (
+                            <span className="flex items-center gap-2">
+                              <span className="text-rose-700 font-black">do zwrotu {formatCenaZl(Number(m.do_zwrotu))}</span>
+                              <button type="button" data-zwrot-oznacz onClick={() => handleZwrotOznacz(m)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black">Zwrócone</button>
+                            </span>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {/* KOMPAKTOWA LISTA UCZESTNIKÓW */}
               {(selectedEvent?.uczestnicy || []).length > 0 && (
                 <div className="bg-white p-5 sm:p-8 rounded-2xl sm:rounded-3xl shadow-sm border border-sky-100 space-y-4">
@@ -3114,6 +3265,26 @@ export default function WydarzeniaPage() {
                                     📄 umowa niepodpisana – wpłatę przyjmiesz po podpisie
                                   </div>
                                 );
+                              })()}
+                              {isAdmin && selectedEvent?.umowa_wzor_id && u.rowId && u.id == null && u.platnik_id && (() => {
+                                // dodatkowa osoba: umowa podpisywana przez link (krok C)
+                                const um = umowyDodatkowychAdmin.find(m => Number(m.uczestnik_id) === Number(u.rowId) && (m.status === "podpisana" || m.status === "do_podpisu"));
+                                if (um?.status === "podpisana") {
+                                  return (
+                                    <button type="button" data-umowa-obozu-admin="podpisana" onClick={() => pobierzUmoweObozu(um.id)}
+                                      className="mt-0.5 text-[10px] font-black text-sky-800 underline leading-tight">
+                                      📄 umowa podpisana{um.szczegoly?.podpisal_opiekun ? " (przez opiekuna)" : ""} (PDF)
+                                    </button>
+                                  );
+                                }
+                                if (um?.status === "do_podpisu") {
+                                  return (
+                                    <div data-umowa-obozu-admin="link" className="text-[10px] text-rose-700 font-black leading-tight mt-0.5">
+                                      ✍️ czeka na podpis przez link{um.podpis_wazny_do ? ` do ${formatTerminPL(um.podpis_wazny_do)}` : ""}
+                                    </div>
+                                  );
+                                }
+                                return null;
                               })()}
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>

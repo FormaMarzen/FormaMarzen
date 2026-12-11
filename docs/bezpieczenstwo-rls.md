@@ -836,3 +836,22 @@ wyzwalacz przy usunięciu zapisu (umowa bez wpłaty – „wygasła”, z wpłat
 konto przed pierwszą wpłatą; osoby dodane przez administratora i dodatkowe osoby bez konta – bez zmian (krok C).
 Zmiana ceny przed wpłatą = stara umowa „zastąpiona”, nowa do podpisu. Robot `ONLY_WYDARZENIA_UMOWA`.
 Cofnięcie: `supabase/rollback/20261231220000_wydarzenia_umowa_obozu.sql` (tabele z podpisanymi umowami zostają).
+
+**11.12.2026 – Wydarzenia krok C: umowa dodatkowej osoby podpisywana przez link (migracja
+`20261231230000_wydarzenia_linki_dodatkowych.sql`).** Gdy klubowicz zapisuje dodatkową osobę (bez konta) na wydarzenie
+z wybranym wzorem umowy, baza tworzy jej umowę do podpisu i link (losowe 64 znaki) – przy zapisie gotówką od razu,
+przy zapisie online dopiero po zaksięgowaniu wpłaty. Termin podpisu: 2 dni. Nowa tabela `wydarzenia_umowy_linki`
+(RLS włączone, bez zasad i bez uprawnień dla `anon`/`authenticated` – tylko funkcje). Nowe kolumny:
+`wydarzenia_umowy.platnik_id`, `podpis_wazny_do`, `przepadlo`, `do_zwrotu`, `zwrot_at`, `zwrot_przez`;
+`wydarzenia_uczestnicy.wplacono_gotowka`. Funkcje dla niezalogowanych (`anon`): tylko `wydarzenie_umowa_link`
+(stan i podgląd treści – bez zapisu, bez danych płatnika poza imieniem i inicjałem) i `wydarzenie_umowa_link_podpisz`
+(podpis – walidacja PESEL/dowodu/adresu jak w danych do umowy; osoba niepełnoletnia według PESEL-u: wymagane imię
+i nazwisko rodzica/opiekuna i zaznaczenie; ten sam PESEL nie podpisze drugiej umowy na to samo wydarzenie). Oba
+wymagają poprawnego linku. `wydarzenie_linki_moje` (zalogowany: tylko osoby, za które płaci), `wydarzenie_zwrot_oznacz`
+(tylko administrator). Wewnętrzne (bez uprawnień): `wydarzenie_umowa_dodatkowej_utworz`, wyzwalacz
+`wydarzenia_uczestnicy_umowa_dodatkowej`, `wydarzenia_linki_wygas` (co 5 minut na produkcji): brak podpisu w terminie –
+zapis usunięty, miejsce wraca do puli, zadatek wpłacony online przepada, reszta i cała gotówka do zwrotu (administrator
+oznacza „Zwrócone”), wiadomość na czacie do płatnika. Strona `/umowa-obozu/<link>` jest publiczna (AuthGuard, layout) i
+używa osobnego klienta bez sesji – podpis nigdy nie trafia na konto osoby, która akurat jest zalogowana. Zmieniona
+`wydarzenie_wplata_zaksieguj` (liczy wpłaty gotówką; po wpłacie online tworzy umowę dodatkowej osoby).
+Robot `ONLY_WYDARZENIA_LINKI`. Cofnięcie: `supabase/rollback/20261231230000_wydarzenia_linki_dodatkowych.sql`.

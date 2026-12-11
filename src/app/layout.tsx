@@ -340,7 +340,8 @@ export default function RootLayout({
       cleanPath === '/login' || 
       cleanPath.startsWith('/rejestracja') || 
       cleanPath === '/grafik-publiczny' || 
-      cleanPath.startsWith('/grafik-publiczny')
+      cleanPath.startsWith('/grafik-publiczny') ||
+      cleanPath.startsWith('/umowa-obozu/')
     );
   })();
 
