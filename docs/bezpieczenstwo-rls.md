@@ -999,3 +999,13 @@ wpłata 0, wiadomość dla klubowicza, w transakcjach zapis z kwotą ujemną za 
 `wplacono_online` (liczy ją `wydarzenie_wplata_zaksieguj`): wpłaty online nie da się cofnąć – zwrot pieniędzy
 tylko przez „Rezygnację”. Osoba bez ceny (wpis ręczny): plakietka zmienia sam status, po pytaniu.
 Robot: `ONLY_WYDARZENIA_PLAKIETKA`. Cofnięcie: `supabase/rollback/20261231260000_wydarzenia_wplata_cofnij.sql`.
+
+## 11.12.2026 – Wydarzenia: usuwanie osób z wpłatą i wydarzeń, błędy zapisu (W4)
+
+Migracja `20261231262000_wydarzenia_formularz_nie_usuwa_wplat.sql`. `wydarzenie_uczestnicy_zapisz` (tylko
+administrator) nie usuwa osoby z wpłatą (`wplacono > 0`) – zostaje na liście, odpowiedź podaje ją w `zostawieni`,
+a strona prosi o „🚪 Rezygnację” (zapisuje zwrot). „✕” przy takiej osobie w formularzu od razu to wyjaśnia.
+Usunięcie wydarzenia (RLS: tylko administrator, bez zmian) najpierw pokazuje liczbę uczestników, wpłaty
+(online / gotówką) i podpisane umowy, przy wpłatach pyta drugi raz; wynik usunięcia jest sprawdzany. Błąd zapisu
+wydarzenia jest pokazywany (dotąd tylko w konsoli), formularz zostaje otwarty.
+Robot: `ONLY_WYDARZENIA_USUWANIE`. Cofnięcie: `supabase/rollback/20261231262000_wydarzenia_formularz_nie_usuwa_wplat.sql`.

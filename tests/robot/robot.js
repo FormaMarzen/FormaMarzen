@@ -2566,6 +2566,130 @@ async function flowWydarzeniaNadplata(browser, shotsDir) {
   }
 }
 
+// Wydarzenia W4 (11.12.2026, ONLY_WYDARZENIA_USUWANIE): „✕” w formularzu nie usuwa osoby z wpłatą (komunikat
+// o „Rezygnacji”, baza też jej nie usunie), osoba bez wpłaty usuwana jak dotąd; usunięcie wydarzenia pokazuje
+// uczestników i wpłaty, przy wpłatach pyta drugi raz; błąd zapisu wydarzenia jest widoczny, a formularz zostaje otwarty.
+async function flowWydarzeniaUsuwanie(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const tytul = `${stamp()} obóz usuwanie`;
+  const tytul2 = `${stamp()} obóz kasowanie bez wpłat`; // nazwa nie może zawierać pierwszej (wyszukiwanie po tekście)
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1000', status: 'aktywne', data_od: dzisWarszawa(40), data_do: dzisWarszawa(42), opis: 'test usuwania' }, tokA)) || [];
+  const [w2] = (await rest('wydarzenia', 'post', { tytul: tytul2, cena: '1000', status: 'aktywne', data_od: dzisWarszawa(40), data_do: dzisWarszawa(42), opis: 'test usuwania' }, tokA)) || [];
+  const wid = w?.id, wid2 = w2?.id;
+  if (!wid || !wid2) { record('admin', 'czynność', 'wydarzenia: usuwanie – dodanie wydarzeń testowych', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const istnieje = async (id) => ((await rest(`wydarzenia?select=id&id=eq.${id}`, 'get', undefined, tokA)) || []).length === 1;
+  try {
+    const [kl] = await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: (kl?.['Imię'] || 'Klubowicz').trim(), nazwisko: (kl?.['Nazwisko'] || '').trim(), status_platnosci: 'nieoplacone' },
+      { imie: 'Bez', nazwisko: 'Wpłaty', status_platnosci: 'nieoplacone' },
+    ], p_znane: [] }, tokA);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'patch', { cena: 1000 }, tokA);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}&klient_id=eq.${kid}`, 'patch', { status_platnosci: 'zadatek', wplacono: 300, wplacono_gotowka: 300 }, tokA);
+    const wiersze = (await rest(`wydarzenia_uczestnicy?select=id,klient_id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const rowK = wiersze.find(r => r.klient_id === kid)?.id;
+    const rowB = wiersze.find(r => r.klient_id == null)?.id;
+
+    const pA = await ctx.newPage();
+    const okna = [];
+    let odpowiedzi = [];
+    pA.on('dialog', dl => { okna.push(dl.message()); (odpowiedzi.shift() === 'dismiss' ? dl.dismiss() : dl.accept()).catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const otworzEdycje = async () => {
+      const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+      await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+      await pA.locator(`[data-usun-uczestnika="${rowK}"]`).waitFor({ timeout: 15000 });
+    };
+
+    // 1. formularz: „✕” przy osobie z wpłatą – komunikat, osoba zostaje; „✕” przy osobie bez wpłaty – usunięta po zapisie
+    await otworzEdycje();
+    let n = okna.length;
+    await pA.locator(`[data-usun-uczestnika="${rowK}"]`).click({ timeout: 10000 });
+    await pA.waitForTimeout(800);
+    const komunikat = okna.slice(n).join(' ');
+    const zostalWFormularzu = await pA.locator(`[data-usun-uczestnika="${rowK}"]`).count();
+    await pA.locator(`[data-usun-uczestnika="${rowB}"]`).click({ timeout: 10000 });
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3500);
+    const po1 = (await rest(`wydarzenia_uczestnicy?select=id,wplacono&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'wydarzenia: „✕” w formularzu przy osobie z wpłatą 300 zł – komunikat „nie usuwam… 🚪 Rezygnacja”, osoba zostaje; osoba bez wpłaty usunięta po zapisie',
+      /wpłaciła 300 PLN – nie usuwam jej z listy/.test(komunikat) && /Rezygnacja/.test(komunikat) && zostalWFormularzu === 1
+        && po1.length === 1 && po1[0]?.id === rowK && Number(po1[0]?.wplacono) === 300,
+      { note: `komunikat: ${komunikat.slice(0, 160)} | w formularzu ${zostalWFormularzu} | baza ${JSON.stringify(po1)}` });
+
+    // 2. baza: lista bez osoby z wpłatą (np. stary formularz) – osoba zostaje, odpowiedź „zostawieni”
+    const zapis = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [], p_znane: [rowK] }, tokA);
+    const po2 = (await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    record('admin', 'czynność', 'wydarzenia: baza nie usuwa osoby z wpłatą przy zapisie listy (odpowiedź „zostawieni”)',
+      zapis?.ok === true && Array.isArray(zapis?.zostawieni) && zapis.zostawieni.length === 1 && po2.length === 1,
+      { note: `${JSON.stringify(zapis).slice(0, 160)} | wierszy ${po2.length}` });
+
+    // 3. błąd zapisu wydarzenia – komunikat, formularz zostaje otwarty
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await otworzEdycje();
+    await pA.route(/\/rest\/v1\/wydarzenia\?/, route => route.request().method() === 'PATCH'
+      ? route.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ code: 'XX000', message: 'błąd testowy robota', details: null, hint: null }) })
+      : route.continue());
+    n = okna.length;
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(2500);
+    const bladZapisu = okna.slice(n).join(' ');
+    const formularzOtwarty = await pA.getByRole('button', { name: /Zapisz do bazy/ }).count();
+    await pA.unroute(/\/rest\/v1\/wydarzenia\?/);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_blad_zapisu.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: błąd zapisu wydarzenia – komunikat „Nie udało się zapisać wydarzenia…”, formularz zostaje otwarty',
+      /Nie udało się zapisać wydarzenia: błąd testowy robota/.test(bladZapisu) && formularzOtwarty >= 1,
+      { note: `okna: ${bladZapisu.slice(0, 160)} | formularz ${formularzOtwarty}` });
+
+    // 4. usunięcie wydarzenia z wpłatą: podsumowanie; „Anuluj” przy 1. i przy 2. pytaniu – zostaje; „OK” ×2 – usunięte
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const kosz = async (t) => pA.locator('div').filter({ hasText: t }).filter({ has: pA.locator('button[title="Usuń"]') }).last().locator('button[title="Usuń"]').first();
+    n = okna.length;
+    odpowiedzi = ['dismiss'];
+    await (await kosz(tytul)).click({ timeout: 15000 });
+    await pA.waitForTimeout(2500);
+    const pytanie1 = okna.slice(n);
+    const poAnuluj1 = await istnieje(wid);
+    n = okna.length;
+    odpowiedzi = ['accept', 'dismiss'];
+    await (await kosz(tytul)).click({ timeout: 15000 });
+    await pA.waitForTimeout(2500);
+    const pytanie2 = okna.slice(n);
+    const poAnuluj2 = await istnieje(wid);
+    n = okna.length;
+    odpowiedzi = ['accept', 'accept'];
+    await (await kosz(tytul)).click({ timeout: 15000 });
+    await pA.waitForTimeout(3000);
+    const poUsunieciu = await istnieje(wid);
+    record('admin', 'czynność', 'wydarzenia: usunięcie wydarzenia z wpłatami – pytanie z liczbą uczestników i wpłatami (300 PLN gotówką), drugie „Na pewno?”; „Anuluj” zostawia wydarzenie',
+      pytanie1.length === 1 && /Uczestnicy: 1 \(z wpłatą: 1\)/.test(pytanie1[0] || '') && /Wpłacono: 300 PLN \(online 0 PLN, gotówką 300 PLN\)/.test(pytanie1[0] || '')
+        && poAnuluj1 && pytanie2.length === 2 && /Na pewno\? Uczestnicy wpłacili 300 PLN/.test(pytanie2[1] || '') && poAnuluj2 && !poUsunieciu,
+      { note: `p1 ${JSON.stringify(pytanie1).slice(0, 200)} | p2 ${JSON.stringify(pytanie2).slice(-120)} | ${poAnuluj1}/${poAnuluj2}/${poUsunieciu}` });
+
+    // 5. wydarzenie bez wpłat – jedno pytanie
+    n = okna.length;
+    odpowiedzi = ['accept'];
+    await (await kosz(tytul2)).click({ timeout: 15000 });
+    await pA.waitForTimeout(3000);
+    const pytania3 = okna.slice(n);
+    record('admin', 'czynność', 'wydarzenia: usunięcie wydarzenia bez wpłat – jedno pytanie („Wpłacono: 0 PLN”), wydarzenie usunięte',
+      pytania3.length === 1 && /Uczestnicy: 0/.test(pytania3[0] || '') && /Wpłacono: 0 PLN/.test(pytania3[0] || '') && !(await istnieje(wid2)),
+      { note: JSON.stringify(pytania3).slice(0, 200) });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_usuwanie_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: usuwanie – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=in.(${wid},${wid2})`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia W3 (11.12.2026, ONLY_WYDARZENIA_PLAKIETKA): plakietka statusu wpłaty u administratora nie zmienia statusu
 // „po cichu”: kliknięcie pyta o kwotę i zapisuje wpłatę gotówką (wiadomość dla klubowicza), „Anuluj” nic nie zmienia;
 // na „Całości” kliknięcie cofa wpłatę (pytanie, wiadomość, zapis w transakcjach); wpłaty online cofnąć się nie da.
@@ -9241,7 +9365,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9278,6 +9402,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_PO_TERMINIE) await flowWydarzeniaPoTerminie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NADPLATA) await flowWydarzeniaNadplata(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PLAKIETKA) await flowWydarzeniaPlakietka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_REZYGNACJA) await flowWydarzeniaRezygnacja(b, shotsDir);
@@ -9531,6 +9656,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPoTerminie(browser, shotsDir);
   await flowWydarzeniaNadplata(browser, shotsDir);
   await flowWydarzeniaPlakietka(browser, shotsDir);
+  await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaRezygnacja(browser, shotsDir);
   await flowWydarzeniaStrefa(browser, shotsDir);
