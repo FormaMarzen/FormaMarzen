@@ -1727,6 +1727,79 @@ async function flowWydarzeniaKoszulkaNr(browser, shotsDir) {
   }
 }
 
+// Wydarzenia – luka 1 (11.12.2026, ONLY_WYDARZENIA_DATY): sprawdzenie dat w formularzu wydarzenia.
+// Daty niemożliwe (koniec przed początkiem, reszta przed zadatkiem) – czerwona ramka i zapis zablokowany;
+// daty nietypowe (zadatek po rozpoczęciu) – żółta ramka i pytanie „Zapisać mimo to?” (Anuluj – bez zapisu, OK – zapis).
+async function flowWydarzeniaDaty(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tytul = `${stamp()} daty`;
+  const [w] = (await rest('wydarzenia', 'post', {
+    tytul, cena: '1000', zadatek: '300 zł', status: 'aktywne', opis: 'test dat',
+    data_od: dzisWarszawa(30), data_do: dzisWarszawa(33), zadatek_do: dzisWarszawa(10), reszta_do: dzisWarszawa(20),
+  }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: daty – dodanie wydarzenia testowego', false); return; }
+  const wBazie = async () => ((await rest(`wydarzenia?select=data_od,data_do,zadatek_do,reszta_do&id=eq.${wid}`, 'get', undefined, tokA)) || [])[0] || {};
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const page = await ctx.newPage();
+    const komunikaty = [];
+    let odpowiedz = 'accept';
+    page.on('dialog', dl => { komunikaty.push(dl.message()); (odpowiedz === 'accept' ? dl.accept() : dl.dismiss()).catch(() => {}); });
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    const karta = page.locator('div').filter({ hasText: tytul }).filter({ has: page.locator('button[title="Edytuj"]') }).last();
+    await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    const zapisz = page.getByRole('button', { name: /Zapisz do bazy/ });
+    await zapisz.waitFor({ timeout: 10000 });
+    const pole = k => page.locator(`[data-pole-daty="${k}"]`);
+    const ramkiNaStart = (await page.locator('[data-bledy-dat]').count()) + (await page.locator('[data-ostrzezenia-dat]').count());
+
+    // 1. koniec przed początkiem – czerwona ramka, zapis zablokowany (baza bez zmian)
+    await pole('data_do').fill(dzisWarszawa(28));
+    const ramka1 = await page.locator('[data-bledy-dat]').innerText({ timeout: 5000 }).catch(() => '');
+    await zapisz.click();
+    await page.waitForTimeout(2000);
+    const b1 = await wBazie();
+    // 2. reszta przed zadatkiem – też błąd
+    await pole('data_do').fill(dzisWarszawa(33));
+    await pole('reszta_do').fill(dzisWarszawa(5));
+    const ramka2 = await page.locator('[data-bledy-dat]').innerText({ timeout: 5000 }).catch(() => '');
+    await pole('reszta_do').fill(dzisWarszawa(20));
+    const poPoprawie = await page.locator('[data-bledy-dat]').count();
+    await page.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_daty_bledy.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: formularz – koniec przed początkiem albo reszta przed zadatkiem: czerwona ramka „Popraw daty”, zapis zablokowany; po poprawie ramka znika',
+      ramkiNaStart === 0 && /wcześniejsza niż data rozpoczęcia/.test(ramka1) && komunikaty.some(m => /Popraw daty/.test(m))
+        && b1.data_do === dzisWarszawa(33) && /reszty .* wcześniejszy niż termin zadatku/.test(ramka2) && poPoprawie === 0,
+      { note: `na start ${ramkiNaStart} | ramka1 ${ramka1.replace(/\s+/g, ' ').slice(0, 90)} | komunikaty ${JSON.stringify(komunikaty).slice(0, 120)} | baza ${b1.data_do} | ramka2 ${ramka2.replace(/\s+/g, ' ').slice(0, 90)} | po poprawie ${poPoprawie}` });
+
+    // 3. zadatek po rozpoczęciu – żółta ramka; „Anuluj” – bez zapisu, „OK” – zapis
+    komunikaty.length = 0;
+    await pole('reszta_do').fill(dzisWarszawa(32));
+    await pole('zadatek_do').fill(dzisWarszawa(31));
+    const ramka3 = await page.locator('[data-ostrzezenia-dat]').innerText({ timeout: 5000 }).catch(() => '');
+    odpowiedz = 'dismiss';
+    await zapisz.click();
+    await page.waitForTimeout(2000);
+    const b3 = await wBazie();
+    odpowiedz = 'accept';
+    await zapisz.click();
+    await page.waitForTimeout(4000);
+    const b4 = await wBazie();
+    record('admin', 'czynność', 'wydarzenia: formularz – termin zadatku po rozpoczęciu: żółta ramka i pytanie „Zapisać mimo to?” – Anuluj nie zapisuje, OK zapisuje',
+      /po rozpoczęciu wydarzenia/.test(ramka3) && komunikaty.some(m => /Zapisać mimo to/.test(m))
+        && b3.zadatek_do === dzisWarszawa(10) && b4.zadatek_do === dzisWarszawa(31) && b4.reszta_do === dzisWarszawa(32) && b4.data_do === dzisWarszawa(33),
+      { note: `ramka ${ramka3.replace(/\s+/g, ' ').slice(0, 90)} | komunikaty ${JSON.stringify(komunikaty).slice(0, 120)} | po Anuluj ${b3.zadatek_do} | po OK ${b4.zadatek_do} ${b4.data_do}` });
+  } catch (e) {
+    for (const [i, pg] of ctx.pages().entries()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_daty_blad_${i}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: daty – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok B (10.12.2026): umowa obozu podpisywana w aplikacji przy zapisie – po rezerwacji miejsca, przed zapłatą.
 // Wydarzenie testowe z wzorem umowy: „Zapłać zadatek” otwiera umowę (bank nie startuje), zabezpieczenia w bazie
 // (bez podpisu nie ma płatności online ani gotówki), podpis → PDF → zapłata, gotówka po podpisie, zmiana ceny przed
@@ -9808,7 +9881,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9848,6 +9921,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_RECZNY_CENA) await flowWydarzeniaRecznyCena(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DROBNE) await flowWydarzeniaDrobne(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_NR) await flowWydarzeniaKoszulkaNr(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_DATY) await flowWydarzeniaDaty(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10106,6 +10180,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaRecznyCena(browser, shotsDir);
   await flowWydarzeniaDrobne(browser, shotsDir);
   await flowWydarzeniaKoszulkaNr(browser, shotsDir);
+  await flowWydarzeniaDaty(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);
