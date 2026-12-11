@@ -885,3 +885,12 @@ rodzic/opiekun – wymagane zaznaczenie, że podpisuje rodzic/opiekun). Wewnętr
 anulowany). Brak podpisu aneksu nie zmienia umowy ani zapisu. Edytor wzorów obsługuje aneksy (własne pola `{{…}}`,
 obowiązkowe UCZESTNIK, PESEL, DATA_OD, DATA_DO). Robot `ONLY_WYDARZENIA_ANEKS`.
 Cofnięcie: `supabase/rollback/20261231236000_wydarzenia_aneks.sql` (tabela, wzory i podpisane aneksy zostają).
+
+## 11.12.2026 – Medicover: 7 dni bez zapisu, 10 dni bez obecności
+
+Migracja `20261231239000_medicover_7_10_dni.sql` zmienia tylko dwie funkcje serwera (bez uprawnień dla
+`anon`/`authenticated`, jak dotąd): `medicover_do_usuniecia` – nowe terminy (7 dni od zakupu bez żadnego zapisu,
+lista rezerwowa się nie liczy; 10 dni bez obecności od zakupu / ostatniego treningu / końca zawieszenia, zapis na
+przyszłe zajęcia nie chroni) i `medicover_usun` – treść wiadomości w czacie zależna od powodu. Harmonogram, strażnik
+profilu i wypisywanie z przyszłych zajęć bez zmian. Tekst powiadomienia push (`/api/medicover`) obejmuje oba powody.
+Cofnięcie: `supabase/rollback/20261231239000_medicover_7_10_dni.sql` (przywraca 14 / 21 dni).

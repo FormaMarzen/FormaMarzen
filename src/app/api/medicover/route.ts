@@ -33,7 +33,7 @@ export async function POST(request: Request) {
   const doWyslania = [...new Set((wpisy || []).map((w: { klient_id: number }) => Number(w.klient_id)))];
   const dostarczone = await wyslijPushDoKlientow(doWyslania, {
     title: 'Forma Marzeń',
-    body: 'Twój karnet Medicover został usunięty z powodu braku obecności na treningach. Szczegóły w czacie.',
+    body: 'Twój karnet Medicover został usunięty z powodu braku zapisów lub obecności na treningach. Szczegóły w czacie.',
     url: '/karnet',
     typ: 'MEDICOVER',
   });
