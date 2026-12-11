@@ -890,14 +890,19 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
     await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
     await pA.getByPlaceholder('Imię').first().fill('Dopisany');
     await pA.getByPlaceholder('Nazwisko').first().fill('Formularzem');
+    // W8: pole „Cena” podpowiada cenę wydarzenia (bez pul – 1080 zł); puste pole = osoba bez ceny (jak dotąd)
+    const cenaPole = pA.locator('[data-cena-nowej-osoby]').first();
+    const cenaPodpowiedz = await cenaPole.inputValue({ timeout: 10000 }).catch(() => '');
+    await cenaPole.fill('').catch(() => {});
     await pA.getByRole('button', { name: 'Dopisz', exact: true }).click({ timeout: 10000 });
     await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
     await pA.waitForTimeout(3000);
-    const po = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci,zadatek_data,zrodlo&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    const po = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci,zadatek_data,zrodlo,cena,pula_id&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
     const zachowane = przed.every(p => po.some(q => q.id === p.id && q.status_platnosci === p.status_platnosci && q.zadatek_data === p.zadatek_data));
-    record('admin', 'czynność', 'wydarzenia: formularz – dopisanie osoby i zapis; dotychczasowi uczestnicy zachowują status i daty wpłat',
-      po.length === 3 && zachowane && po[2]?.imie === 'Dopisany' && po[2]?.status_platnosci === 'nieoplacone',
-      { note: `przed ${przed.length}, po ${po.map(q => `${q.imie}/${q.status_platnosci}/${q.zadatek_data ? 'data' : '-'}`).join(', ')}` });
+    record('admin', 'czynność', 'wydarzenia: formularz – dopisanie osoby i zapis; dotychczasowi uczestnicy zachowują status i daty wpłat; pole „Cena” podpowiada cenę wydarzenia, puste = bez ceny',
+      po.length === 3 && zachowane && po[2]?.imie === 'Dopisany' && po[2]?.status_platnosci === 'nieoplacone'
+        && cenaPodpowiedz === '1080' && po[2]?.cena == null && po[2]?.pula_id == null,
+      { note: `podpowiedź ceny „${cenaPodpowiedz}” | przed ${przed.length}, po ${po.map(q => `${q.imie}/${q.status_platnosci}/${q.zadatek_data ? 'data' : '-'}/${q.cena ?? '-'}`).join(', ')}` });
 
     // 3c. (K2, 11.12.2026) formularz otwarty, a w tym czasie wpłata online i rezygnacja: zapis formularza nie cofa
     // wpłaty i nie dodaje usuniętej osoby z powrotem; administrator dostaje ostrzeżenie z nazwiskiem
@@ -2896,6 +2901,107 @@ async function flowWydarzeniaPlakietka(browser, shotsDir) {
     await ctx.close().catch(() => {});
     await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&nadawca_id=eq.5000&tresc=like.*plakietka*`, 'delete', undefined, tokA);
     await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
+// Wydarzenia W8 (11.12.2026, ONLY_WYDARZENIA_RECZNY_CENA): osoba dopisana przez administratora w formularzu dostaje cenę
+// (pole „Cena” podpowiada dzisiejszą cenę z puli, administrator może ją zmienić, puste = bez ceny) i zajmuje miejsce
+// w puli (bieżąca, a gdy pełna – następna); brak miejsc = dopisanie ponad limit z komunikatem; osoba z ceną ma
+// w formularzu plakietkę „Oczekuje”, a na liście uczestników przyciski 💵.
+async function flowWydarzeniaRecznyCena(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const klNazwisko = (kl?.['Nazwisko'] || '').trim();
+  const tytul = `${stamp()} obóz ręczna cena`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '900 zł', zadatek: '300 zł', status: 'aktywne', data_od: dzisWarszawa(45), data_do: dzisWarszawa(48), opis: 'test ceny osoby dopisanej ręcznie' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: cena osoby dopisanej ręcznie – dodanie wydarzenia testowego', false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    // pula 1: 1000 zł, 1 miejsce (bieżąca); pula 2: 1100 zł, 1 miejsce (następna)
+    const [p1] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 1, miejsca_poczatkowe: 1, kolejnosc: 1 }, tokA)) || [];
+    const [p2] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 1, miejsca_poczatkowe: 1, kolejnosc: 2 }, tokA)) || [];
+    const cd = await rest('rpc/wydarzenie_cena_dnia', 'post', { p_wydarzenie_id: wid, p_dzien: dzisWarszawa(0) }, tokA);
+    const oczekiwana = String(Math.round(Number(cd?.cena)));
+
+    const pA = await ctx.newPage();
+    const okna = [];
+    pA.on('dialog', dl => { okna.push(dl.message()); dl.accept().catch(() => {}); });
+    await login(pA, 'admin');
+    const otworzFormularz = async () => {
+      await pA.goto(BASE_URL + '/wydarzenia');
+      await waitForApp(pA);
+      await pA.waitForTimeout(2500);
+      const karta = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+      await karta.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+      return pA.locator('[data-cena-nowej-osoby]').first().inputValue({ timeout: 10000 }).catch(() => '');
+    };
+    let podpowiedz = await otworzFormularz();
+    if (podpowiedz !== oczekiwana) {
+      // ceny dnia mogły się jeszcze nie wczytać – drugie otwarcie
+      await pA.getByRole('button', { name: 'Anuluj', exact: true }).first().click({ timeout: 5000 }).catch(() => {});
+      podpowiedz = await otworzFormularz();
+    }
+    const cenaPole = pA.locator('[data-cena-nowej-osoby]').first();
+    // 1. wpis ręczny z podpowiedzianą ceną
+    await pA.getByPlaceholder('Imię').first().fill('Wpisany');
+    await pA.getByPlaceholder('Nazwisko').first().fill('Cenowy');
+    await pA.getByRole('button', { name: 'Dopisz', exact: true }).click({ timeout: 10000 });
+    // 2. klubowicz z wyszukiwarki ze zmienioną ceną 1050 zł
+    await cenaPole.fill('1050');
+    await pA.getByPlaceholder(/Szukaj klubowicza z bazy/).first().fill(klNazwisko);
+    await pA.locator('div.cursor-pointer').filter({ hasText: klNazwisko }).filter({ hasText: '+ Dodaj' }).first().click({ timeout: 10000 });
+    // 3. wpis ręczny bez ceny (puste pole) – pule już pełne
+    await cenaPole.fill('');
+    await pA.getByPlaceholder('Imię').first().fill('Bez');
+    await pA.getByPlaceholder('Nazwisko').first().fill('Ceny');
+    await pA.getByRole('button', { name: 'Dopisz', exact: true }).click({ timeout: 10000 });
+    const nowe = pA.locator('[data-status-formularz="nowa"]');
+    const noweLiczba = await nowe.count().catch(() => 0);
+    const noweTekst = (await nowe.allInnerTexts().catch(() => [])).join(' | ');
+    await nowe.first().scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_reczny_cena_formularz.png') }).catch(() => {});
+    const n = okna.length;
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(4000);
+    const komunikat = okna.slice(n).join(' ');
+    const wiersze = (await rest(`wydarzenia_uczestnicy?select=id,klient_id,imie,cena,zadatek,status_platnosci,wplacono,pula_id,cena_opis,zrodlo&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA)) || [];
+    const pule = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA)) || [];
+    // klubowicz z wyszukiwarki: pierwszy wynik dla nazwiska (konta testowe mogą mieć to samo nazwisko)
+    const wA = wiersze.find(r => r.imie === 'Wpisany'), wK = wiersze.find(r => r.klient_id != null), wB = wiersze.find(r => r.imie === 'Bez');
+    record('admin', 'czynność', 'wydarzenia: osoba dopisana ręcznie – pole „Cena” podpowiada dzisiejszą cenę, administrator może ją zmienić; osoba z ceną zajmuje miejsce w puli (pełna pula → następna), zaczyna od „Oczekuje”, zadatek z wydarzenia',
+      !!p1?.id && !!p2?.id && Number(oczekiwana) >= 1000 && podpowiedz === oczekiwana && noweLiczba === 2 && /Oczekuje/.test(noweTekst)
+        && Number(wA?.cena) === Number(oczekiwana) && wA?.pula_id === p1.id && wA?.status_platnosci === 'nieoplacone' && Number(wA?.wplacono) === 0 && Number(wA?.zadatek) === 300
+        && new RegExp(`cena ustalona przez administratora: ${oczekiwana} zł`).test(wA?.cena_opis || '') && wA?.zrodlo === 'admin'
+        && Number(wK?.cena) === 1050 && wK?.pula_id === p2.id && wK?.status_platnosci === 'nieoplacone'
+        && pule.length === 2 && pule.every(p => p.liczba_miejsc === 0),
+      { note: `podpowiedź „${podpowiedz}” (cena dnia ${oczekiwana}) | w formularzu ${noweLiczba}: ${noweTekst.replace(/\s+/g, ' ').slice(0, 120)} | ${wiersze.map(r => `${r.imie}/${r.cena ?? '-'}/${r.pula_id === p1?.id ? 'p1' : r.pula_id === p2?.id ? 'p2' : '-'}/${r.status_platnosci}`).join(', ')} | pule ${pule.map(p => p.liczba_miejsc).join('/')}` });
+    record('admin', 'czynność', 'wydarzenia: osoba dopisana ręcznie bez wolnych miejsc w pulach – dopisana ponad limit (bez ceny, bez puli), administrator dostaje komunikat „Brak wolnych miejsc w pulach”',
+      wiersze.length === 3 && !!wB && wB.cena == null && wB.pula_id == null && /Brak wolnych miejsc w pulach/.test(komunikat) && /Bez Ceny/.test(komunikat),
+      { note: `komunikat: ${komunikat.replace(/\s+/g, ' ').slice(0, 200)} | Bez: ${JSON.stringify(wB).slice(0, 120)}` });
+
+    // 4. lista uczestników: przy osobach z ceną przyciski 💵 (zadatek 300 zł i całość)
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    await pA.locator('[data-gotowka-admin]').first().waitFor({ timeout: 15000 }).catch(() => {});
+    const gotowka = pA.locator('[data-gotowka-admin]');
+    const gotowkaLiczba = await gotowka.count().catch(() => 0);
+    const gotowkaTekst = (await gotowka.allInnerTexts().catch(() => [])).join(' | ');
+    await gotowka.first().scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_reczny_cena_lista.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: osoba dopisana ręcznie z ceną ma na liście uczestników przyciski 💵 (zadatek i całość), osoba bez ceny – nie',
+      gotowkaLiczba === 2 && /💵 zadatek 300 PLN/.test(gotowkaTekst) && new RegExp(`💵 całość ${oczekiwana} PLN`).test(gotowkaTekst) && /💵 całość 1050 PLN/.test(gotowkaTekst),
+      { note: `przyciski ${gotowkaLiczba}: ${gotowkaTekst.replace(/\s+/g, ' ').slice(0, 200)}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_reczny_cena_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: cena osoby dopisanej ręcznie – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia_progi_cenowe?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
     await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
   }
 }
@@ -9478,7 +9584,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9515,6 +9621,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_PO_TERMINIE) await flowWydarzeniaPoTerminie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NADPLATA) await flowWydarzeniaNadplata(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PLAKIETKA) await flowWydarzeniaPlakietka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_RECZNY_CENA) await flowWydarzeniaRecznyCena(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -9770,6 +9877,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPoTerminie(browser, shotsDir);
   await flowWydarzeniaNadplata(browser, shotsDir);
   await flowWydarzeniaPlakietka(browser, shotsDir);
+  await flowWydarzeniaRecznyCena(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);

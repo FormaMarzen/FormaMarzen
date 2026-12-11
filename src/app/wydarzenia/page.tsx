@@ -536,6 +536,8 @@ export default function WydarzeniaPage() {
   const [klientSearch, setKlientSearch] = useState("");
   const [manualImie, setManualImie] = useState("");
   const [manualNazwisko, setManualNazwisko] = useState("");
+  // W8 (11.12.2026): cena dla osoby dopisywanej przez administratora – podpowiedź: dzisiejsza cena wydarzenia
+  const [manualCena, setManualCena] = useState("");
 
   const [koszulkaKlientSearch, setKoszulkaKlientSearch] = useState("");
   const [koszulkaManualImie, setKoszulkaManualImie] = useState("");
@@ -1127,6 +1129,7 @@ export default function WydarzeniaPage() {
     wczytaneStatusyRef.current = {};
     koszulkiPoczatkoweRef.current = "[]";
     wczytanePuleRef.current = {};
+    setManualCena("");
     setKlientSearch("");
     setKoszulkaKlientSearch("");
     setIsAdminModalOpen(true);
@@ -1144,6 +1147,12 @@ export default function WydarzeniaPage() {
     wczytanePuleRef.current = Object.fromEntries(
       (w.progi_cenowe || []).filter(p => p.id).map(p => [Number(p.id), Math.max(0, Number(p.liczba_miejsc) || 0)])
     );
+    // W8: podpowiedź ceny dla dopisywanej osoby – cena z dzisiejszej puli, a bez pul – cena wydarzenia
+    const cenaDzis = cenyDnia[Number(w.id)]?.dzis;
+    const cenaPodpowiedz = cenaDzis && (cenaDzis.etap === "trwa" || cenaDzis.etap === "przed") && Number(cenaDzis.cena) > 0
+      ? Math.round(Number(cenaDzis.cena))
+      : Math.round(Number((String(w.cena || "").replace(/\s/g, "").match(/\d+(?:[.,]\d{1,2})?/)?.[0] || "0").replace(",", "."))) || 0;
+    setManualCena(cenaPodpowiedz > 0 ? String(cenaPodpowiedz) : "");
     setForm({
       tytul: w.tytul || "",
       data_od: w.data_od || dzisiajStr,
@@ -1327,18 +1336,27 @@ export default function WydarzeniaPage() {
     }));
   };
 
+  // W8: cena z pola „Cena” (puste lub 0 = bez ceny)
+  const cenaNowejOsoby = (): number | null => {
+    const tekst = manualCena.trim().replace(",", ".");
+    if (!/^\d{1,7}(\.\d{1,2})?$/.test(tekst)) return null;
+    const cena = Number(tekst);
+    return cena > 0 ? cena : null;
+  };
+
   const handleAddParticipantFromDB = (k: KlientBaza) => {
     if (form.uczestnicy.some(u => (u.id && u.id === k.id) || (u.email && u.email.toLowerCase() === k.email?.toLowerCase()))) {
       return;
     }
     setForm(prev => ({
       ...prev,
-      uczestnicy: [...prev.uczestnicy, { 
-        id: k.id, 
-        imie: k.imie, 
-        nazwisko: k.nazwisko, 
-        email: k.email, 
-        status_platnosci: "nieoplacone" 
+      uczestnicy: [...prev.uczestnicy, {
+        id: k.id,
+        imie: k.imie,
+        nazwisko: k.nazwisko,
+        email: k.email,
+        status_platnosci: "nieoplacone",
+        cena: cenaNowejOsoby()
       }]
     }));
     setKlientSearch("");
@@ -1350,8 +1368,9 @@ export default function WydarzeniaPage() {
       ...prev,
       uczestnicy: [...prev.uczestnicy, { 
         imie: manualImie.trim(), 
-        nazwisko: manualNazwisko.trim(), 
-        status_platnosci: "nieoplacone" 
+        nazwisko: manualNazwisko.trim(),
+        status_platnosci: "nieoplacone",
+        cena: cenaNowejOsoby()
       }]
     }));
     setManualImie("");
@@ -2040,59 +2059,6 @@ export default function WydarzeniaPage() {
       }
 
       if (targetEventId) {
-        // Lista uczestników – w osobnej tabeli (kolejność jak w formularzu, usunięci kasowani, nowi dodawani).
-        // Usuwani są tylko ci, których administrator widział w formularzu – zapisy online z tego czasu zostają.
-        const listaUczestnikow = form.uczestnicy.map((u) => ({
-          rowId: u.rowId ?? null,
-          id: u.id ?? null,
-          imie: u.imie,
-          nazwisko: u.nazwisko || "",
-          email: u.email || null,
-          status_platnosci: u.status_platnosci || "nieoplacone",
-          status_przed: editingId && u.rowId ? (wczytaneStatusyRef.current[Number(u.rowId)] ?? null) : null
-        }));
-        let { data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
-          p_wydarzenie_id: targetEventId,
-          p_lista: listaUczestnikow,
-          p_znane: editingId ? znaniUczestnicyRef.current : []
-        });
-        if (uczestnicyError && uczestnicyError.code === "PGRST202") {
-          // baza jeszcze bez zmiany z 10.12.2026 (zapis online) – poprzednia wersja funkcji
-          ({ data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
-            p_wydarzenie_id: targetEventId,
-            p_lista: listaUczestnikow
-          }));
-        }
-        if (uczestnicyError) {
-          console.error("Błąd zapisu listy uczestników:", uczestnicyError);
-          alert(`Wydarzenie zapisane, ale lista uczestników nie: ${uczestnicyError.message}`);
-        } else {
-          // zmiany z czasu edycji (wpłata online, gotówka, rezygnacja) – baza ich nie nadpisała; informujemy administratora
-          const wynik = (uczestnicyWynik && typeof uczestnicyWynik === "object" ? uczestnicyWynik : {}) as {
-            konflikty?: unknown; pominieci?: unknown; zostawieni?: unknown; bez_zmiany_statusu?: unknown;
-          };
-          const bezZmiany = Array.isArray(wynik.bez_zmiany_statusu) ? wynik.bez_zmiany_statusu.map(String) : [];
-          const konflikty = Array.isArray(wynik.konflikty) ? wynik.konflikty.map(String) : [];
-          const pominieci = Array.isArray(wynik.pominieci) ? wynik.pominieci.map(String) : [];
-          const zostawieni = Array.isArray(wynik.zostawieni) ? wynik.zostawieni.map(String) : [];
-          const uwagi: string[] = [];
-          if (zostawieni.length) {
-            uwagi.push(`Te osoby mają wpłatę i nie zostały usunięte z listy: ${zostawieni.join(", ")}. Jeśli rezygnują, użyj przy nich „🚪 Rezygnacja” (zapisze zwrot pieniędzy).`);
-          }
-          if (bezZmiany.length) {
-            uwagi.push(`Status wpłaty nie został zmieniony (osoba z ceną – wpłatę zapisuje przycisk 💵, a cofa ↩️ na liście uczestników): ${bezZmiany.join(", ")}.`);
-          }
-          if (konflikty.length) {
-            uwagi.push(`Status płatności nie został zmieniony (w czasie edycji zmienił się w bazie, np. wpłata online): ${konflikty.join(", ")}.`);
-          }
-          if (pominieci.length) {
-            uwagi.push(`Te osoby zostały w czasie edycji usunięte z listy (np. rezygnacja) i nie zostały dodane ponownie: ${pominieci.join(", ")}.`);
-          }
-          if (uwagi.length) {
-            alert(`Wydarzenie zapisane. Uwaga:\n\n${uwagi.join("\n\n")}\n\nSprawdź aktualną listę uczestników.`);
-          }
-        }
-
         const validProgi = getSortedProgi(
           form.progi_cenowe.filter((p) => p.cena.trim() !== "" && p.data_do)
         );
@@ -2154,6 +2120,67 @@ export default function WydarzeniaPage() {
             alert(`Wydarzenie zapisane, ale pule cenowe nie: ${progiError.message}`);
           }
         }
+        }
+
+        // W8 (11.12.2026): lista uczestników zapisywana po pulach – osoba dopisana ręcznie zajmuje miejsce w puli
+        // (także w nowym wydarzeniu, którego pule powstały chwilę wcześniej)
+        // Lista uczestników – w osobnej tabeli (kolejność jak w formularzu, usunięci kasowani, nowi dodawani).
+        // Usuwani są tylko ci, których administrator widział w formularzu – zapisy online z tego czasu zostają.
+        const listaUczestnikow = form.uczestnicy.map((u) => ({
+          rowId: u.rowId ?? null,
+          id: u.id ?? null,
+          imie: u.imie,
+          nazwisko: u.nazwisko || "",
+          email: u.email || null,
+          status_platnosci: u.status_platnosci || "nieoplacone",
+          status_przed: editingId && u.rowId ? (wczytaneStatusyRef.current[Number(u.rowId)] ?? null) : null,
+          // W8: nowa osoba z ceną – baza zapisze cenę i zajmie miejsce w puli
+          ...(!u.rowId && u.cena != null ? { cena: String(u.cena) } : {})
+        }));
+        let { data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+          p_wydarzenie_id: targetEventId,
+          p_lista: listaUczestnikow,
+          p_znane: editingId ? znaniUczestnicyRef.current : []
+        });
+        if (uczestnicyError && uczestnicyError.code === "PGRST202") {
+          // baza jeszcze bez zmiany z 10.12.2026 (zapis online) – poprzednia wersja funkcji
+          ({ data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+            p_wydarzenie_id: targetEventId,
+            p_lista: listaUczestnikow
+          }));
+        }
+        if (uczestnicyError) {
+          console.error("Błąd zapisu listy uczestników:", uczestnicyError);
+          alert(`Wydarzenie zapisane, ale lista uczestników nie: ${uczestnicyError.message}`);
+        } else {
+          // zmiany z czasu edycji (wpłata online, gotówka, rezygnacja) – baza ich nie nadpisała; informujemy administratora
+          const wynik = (uczestnicyWynik && typeof uczestnicyWynik === "object" ? uczestnicyWynik : {}) as {
+            konflikty?: unknown; pominieci?: unknown; zostawieni?: unknown; bez_zmiany_statusu?: unknown; bez_miejsca?: unknown;
+          };
+          const bezMiejsca = Array.isArray(wynik.bez_miejsca) ? wynik.bez_miejsca.map(String) : [];
+          const bezZmiany = Array.isArray(wynik.bez_zmiany_statusu) ? wynik.bez_zmiany_statusu.map(String) : [];
+          const konflikty = Array.isArray(wynik.konflikty) ? wynik.konflikty.map(String) : [];
+          const pominieci = Array.isArray(wynik.pominieci) ? wynik.pominieci.map(String) : [];
+          const zostawieni = Array.isArray(wynik.zostawieni) ? wynik.zostawieni.map(String) : [];
+          const uwagi: string[] = [];
+          if (zostawieni.length) {
+            uwagi.push(`Te osoby mają wpłatę i nie zostały usunięte z listy: ${zostawieni.join(", ")}. Jeśli rezygnują, użyj przy nich „🚪 Rezygnacja” (zapisze zwrot pieniędzy).`);
+          }
+          if (bezZmiany.length) {
+            uwagi.push(`Status wpłaty nie został zmieniony (osoba z ceną – wpłatę zapisuje przycisk 💵, a cofa ↩️ na liście uczestników): ${bezZmiany.join(", ")}.`);
+          }
+          if (bezMiejsca.length) {
+            uwagi.push(`Brak wolnych miejsc w pulach – dopisano ponad limit: ${bezMiejsca.join(", ")}. Jeśli trzeba, zwiększ liczbę miejsc w puli.`);
+          }
+          if (konflikty.length) {
+            uwagi.push(`Status płatności nie został zmieniony (w czasie edycji zmienił się w bazie, np. wpłata online): ${konflikty.join(", ")}.`);
+          }
+          if (pominieci.length) {
+            uwagi.push(`Te osoby zostały w czasie edycji usunięte z listy (np. rezygnacja) i nie zostały dodane ponownie: ${pominieci.join(", ")}.`);
+          }
+          if (uwagi.length) {
+            alert(`Wydarzenie zapisane. Uwaga:\n\n${uwagi.join("\n\n")}\n\nSprawdź aktualną listę uczestników.`);
+          }
         }
       }
 
@@ -5036,16 +5063,30 @@ export default function WydarzeniaPage() {
                     placeholder="Nazwisko" 
                     value={manualNazwisko} 
                     onChange={(e) => setManualNazwisko(e.target.value)} 
-                    className="w-full sm:flex-1 min-w-0 bg-white border border-sky-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-sky-500" 
+                    className="w-full sm:flex-1 min-w-0 bg-white border border-sky-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-sky-500"
                   />
-                  <button 
-                    type="button" 
-                    onClick={handleAddManualParticipant} 
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="Cena (zł)"
+                    aria-label="Cena dla dopisywanej osoby (zł)"
+                    data-cena-nowej-osoby
+                    value={manualCena}
+                    onChange={(e) => setManualCena(e.target.value.replace(/[^\d.,]/g, ""))}
+                    className="w-full sm:w-28 min-w-0 bg-white border border-sky-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-sky-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddManualParticipant}
                     className="w-full sm:w-auto bg-sky-900 hover:bg-sky-950 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer transition-colors shrink-0"
                   >
                     Dopisz
                   </button>
                 </div>
+                <p data-cena-nowej-osoby-info className="text-[10px] font-semibold text-slate-500 leading-snug">
+                  Cena dla dopisywanej osoby (także klubowicza z wyszukiwarki) – podpowiadamy dzisiejszą cenę; puste pole = bez ceny.
+                  Osoba zajmie miejsce w puli, a wpłatę zapiszesz przyciskiem 💵 na liście uczestników.
+                </p>
 
                 {/* Lista zapisanych */}
                 {form.uczestnicy.length > 0 && (
@@ -5057,10 +5098,11 @@ export default function WydarzeniaPage() {
                           <span className="truncate">{u.imie} {u.nazwisko}</span>
                           
                           <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
-                            {u.rowId && u.cena != null ? (
+                            {u.cena != null ? (
                               // osoba z ceną: status wynika z wpłat – zmiana tylko przyciskami na liście uczestników (💵 / ↩️)
+                              // (W8: także nowa osoba dopisana z ceną – przyciski pojawią się po zapisaniu wydarzenia)
                               <span
-                                data-status-formularz={u.rowId}
+                                data-status-formularz={u.rowId ?? "nowa"}
                                 title="Wpłatę zapisujesz przyciskiem 💵, a cofasz przyciskiem ↩️ na liście uczestników (po zamknięciu formularza)."
                                 className={`px-2 py-1 rounded-md text-[10px] font-black border ${
                                   currentStatus === "calosc" ? "bg-emerald-50 text-emerald-800 border-emerald-200"
