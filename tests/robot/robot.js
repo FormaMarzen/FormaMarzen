@@ -1727,6 +1727,77 @@ async function flowWydarzeniaKoszulkaNr(browser, shotsDir) {
   }
 }
 
+// Wydarzenia – luka 3 (11.12.2026, ONLY_WYDARZENIA_DRUK): administrator drukuje listę uczestników (nowe okno z tabelą:
+// imię i nazwisko, telefon, wpłata, do zapłaty, kto zapisał, obecność; osobno koszulki). Klubowicz nie ma przycisku.
+async function flowWydarzeniaDruk(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tytul = `${stamp()} druk listy`;
+  const [w] = (await rest('wydarzenia', 'post', {
+    tytul, cena: '1000', zadatek: '300 zł', status: 'aktywne', opis: 'test wydruku', data_od: dzisWarszawa(40), data_do: dzisWarszawa(42),
+    pokaz_koszulki: true, koszulki_cena: '89 zł', koszulki_zamowienia: [],
+  }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: druk listy – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const [u1] = (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, klient_id: kid, imie: 'Robot', nazwisko: 'Drukowany', status_platnosci: 'calosc', cena: 1000, wplacono: 1000, zrodlo: 'admin', kolejnosc: 1 }, tokA)) || [];
+    const [u2] = (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, klient_id: null, platnik_id: kid, imie: 'Dodatkowa', nazwisko: 'Drukowana', status_platnosci: 'zadatek', cena: 1000, wplacono: 300, zrodlo: 'admin', kolejnosc: 2 }, tokA)) || [];
+    const [u3] = (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, klient_id: null, imie: 'Ręczny', nazwisko: 'Wpis', status_platnosci: 'nieoplacone', cena: 800, wplacono: 0, zrodlo: 'admin', kolejnosc: 3 }, tokA)) || [];
+    if (!u1?.id || !u2?.id || !u3?.id) throw new Error('nie dodano uczestników testowych');
+    const zk = await rest('rpc/wydarzenie_koszulki_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { imie: 'Ręczny', nazwisko: 'Wpis', rozmiar: 'XL', typ: 'męska', status_platnosci: 'nieoplacone', nr: `robot-druk-${Date.now()}` },
+    ], p_poczatkowa: [] }, tokA);
+    const [kl] = (await rest(`klienci?select=${encodeURIComponent('"Numer tel."')}&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+    const telefon = String(kl?.['Numer tel.'] || '').trim();
+
+    const pA = await ctxA.newPage();
+    const komunikaty = [];
+    pA.on('dialog', dl => { komunikaty.push(dl.message()); dl.accept().catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    const przycisk = pA.locator('[data-drukuj-liste]');
+    await przycisk.waitFor({ timeout: 15000 });
+    const [okno] = await Promise.all([ctxA.waitForEvent('page', { timeout: 15000 }), przycisk.click()]);
+    await okno.locator('[data-druk-uczestnicy]').waitFor({ timeout: 15000 });
+    const wiersze = await okno.locator('[data-druk-uczestnicy] tbody tr').allInnerTexts();
+    const koszulki = await okno.locator('[data-druk-koszulki] tbody tr').allInnerTexts().catch(() => []);
+    const naglowek = await okno.locator('h1').innerText().catch(() => '');
+    const info = await okno.locator('.info').innerText().catch(() => '');
+    await okno.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_druk_listy.png'), fullPage: true }).catch(() => {});
+    const w1 = wiersze[0] || '', w2 = wiersze[1] || '', w3 = wiersze[2] || '';
+    record('admin', 'czynność', 'wydarzenia: „Drukuj listę” – okno z tabelą uczestników (wpłata, do zapłaty, kto zapisał, telefon) i koszulkami',
+      naglowek.includes(tytul) && wiersze.length === 3
+        && /Robot Drukowany/.test(w1) && /Całość/.test(w1) && (!telefon || w1.includes(telefon))
+        && /Dodatkowa Drukowana/.test(w2) && /zapisał\(a\)/.test(w2) && /Zadatek/.test(w2) && /700 PLN/.test(w2)
+        && /Ręczny Wpis/.test(w3) && /Oczekuje/.test(w3) && /800 PLN/.test(w3)
+        && /Uczestników: 3/.test(info) && /Do zapłaty razem: 1500 PLN/.test(info)
+        && koszulki.length === 1 && /XL/.test(koszulki[0]) && komunikaty.length === 0,
+      { note: `koszulki zapis ${JSON.stringify(zk).slice(0, 60)} | nagłówek ${naglowek.slice(0, 60)} | info ${info.replace(/\s+/g, ' ').slice(0, 140)} | wiersze ${JSON.stringify(wiersze).slice(0, 300)} | koszulki ${JSON.stringify(koszulki).slice(0, 100)} | tel ${telefon ? 'jest' : 'brak'} ${telefon && w1.includes(telefon) ? 'w wydruku' : ''} | komunikaty ${JSON.stringify(komunikaty).slice(0, 100)}` });
+    await okno.close().catch(() => {});
+
+    // klubowicz zapisany na wydarzenie widzi listę, ale nie ma przycisku drukowania (dane innych osób)
+    const pK = await ctxK.newPage();
+    await login(pK, 'klubowicz');
+    await pK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pK);
+    await pK.getByText(tytul).first().click({ timeout: 20000 });
+    await pK.getByText(/Lista uczestników/).first().waitFor({ timeout: 15000 });
+    const przyciskK = await pK.locator('[data-drukuj-liste]').count();
+    record('klubowicz', 'prywatność', 'wydarzenia: klubowicz nie ma przycisku „Drukuj listę”', przyciskK === 0, { note: `przyciski ${przyciskK}` });
+  } catch (e) {
+    for (const [i, pg] of [...ctxA.pages(), ...ctxK.pages()].entries()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_druk_blad_${i}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: druk listy – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxA.close().catch(() => {});
+    await ctxK.close().catch(() => {});
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia – luka 1 (11.12.2026, ONLY_WYDARZENIA_DATY): sprawdzenie dat w formularzu wydarzenia.
 // Daty niemożliwe (koniec przed początkiem, reszta przed zadatkiem) – czerwona ramka i zapis zablokowany;
 // daty nietypowe (zadatek po rozpoczęciu) – żółta ramka i pytanie „Zapisać mimo to?” (Anuluj – bez zapisu, OK – zapis).
@@ -9881,7 +9952,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9922,6 +9993,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_DROBNE) await flowWydarzeniaDrobne(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_NR) await flowWydarzeniaKoszulkaNr(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DATY) await flowWydarzeniaDaty(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_DRUK) await flowWydarzeniaDruk(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10181,6 +10253,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaDrobne(browser, shotsDir);
   await flowWydarzeniaKoszulkaNr(browser, shotsDir);
   await flowWydarzeniaDaty(browser, shotsDir);
+  await flowWydarzeniaDruk(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);

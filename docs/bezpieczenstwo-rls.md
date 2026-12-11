@@ -1111,3 +1111,16 @@ Formularz wydarzenia (administrator) sprawdza daty na bieżąco i przy „Zapisz
   To tylko ostrzeżenia, bo bywają celowe (np. sprzedaż ostatniej puli w trakcie obozu).
 Daty aneksu sprawdza już baza (`wydarzenie_aneks_przygotuj`) – bez zmian.
 Robot: `ONLY_WYDARZENIA_DATY` (flowWydarzeniaDaty).
+
+## 11.12.2026 – Wydarzenia: drukowanie listy uczestników (luka 3)
+
+Bez zmian w bazie – tylko strona `src/app/wydarzenia/page.tsx` (funkcja `drukujListeUczestnikow`).
+Przycisk „🖨️ Drukuj listę” w oknie wydarzenia widzi tylko administrator. Otwiera nowe okno z tabelą do druku
+albo zapisu jako PDF (A4 poziomo):
+- uczestnicy: imię i nazwisko, kto zapisał (dodatkowa osoba), telefon (klubowicza; przy dodatkowej osobie – płatnika),
+  wpłata (Całość / Zadatek / Oczekuje / Rezerwacja / Czeka na gotówkę), do zapłaty, koszulka w bonusie, umowa obozu
+  (gdy wydarzenie ma wzór umowy), kratka „Obecność” i pole „Uwagi”; na górze liczby i suma do zapłaty;
+- koszulki: zamówione osobno i w bonusie za całość, z podsumowaniem rozmiarów i kratką „Wydano”.
+Telefony pobierane z `klienci` tylko w chwili drukowania (administrator ma do nich dostęp – RLS bez zmian).
+Wydruk nie zawiera e-maili, PESEL-u ani adresów; w stopce: „Dokument zawiera dane osobowe – po wydarzeniu zniszcz go.”
+Robot: `ONLY_WYDARZENIA_DRUK` (flowWydarzeniaDruk; klubowicz nie ma przycisku).
