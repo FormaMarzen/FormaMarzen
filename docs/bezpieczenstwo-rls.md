@@ -855,3 +855,15 @@ oznacza „Zwrócone”), wiadomość na czacie do płatnika. Strona `/umowa-obo
 używa osobnego klienta bez sesji – podpis nigdy nie trafia na konto osoby, która akurat jest zalogowana. Zmieniona
 `wydarzenie_wplata_zaksieguj` (liczy wpłaty gotówką; po wpłacie online tworzy umowę dodatkowej osoby).
 Robot `ONLY_WYDARZENIA_LINKI`. Cofnięcie: `supabase/rollback/20261231230000_wydarzenia_linki_dodatkowych.sql`.
+
+**11.12.2026 – Edytor wzorów umów obozów (migracja `20261231233000_wydarzenia_umowy_wzory_edytor.sql`).**
+Administrator dodaje, kopiuje, poprawia i usuwa wzory umów w zakładce Wydarzenia („📄 Wzory umów”). Tabela
+`wydarzenia_umowy_wzory` bez zmian w uprawnieniach (odczyt tylko administrator, zapis wprost – nikt); zmiany wyłącznie
+przez funkcje dla zalogowanych, każda sprawdza `is_admin()`: `wydarzenie_umowy_wzory_lista` (wzory + gdzie wybrane,
+liczba umów podpisanych / do podpisu), `wydarzenie_umowa_wzor_podglad` (treść z przykładowymi danymi),
+`wydarzenie_umowa_wzor_zapisz` (nowy albo poprawka), `wydarzenie_umowa_wzor_usun`. Zasady: wzoru z podpisanymi
+(także rozwiązanymi) umowami nie można zmienić – tylko kopia; usunąć można tylko wzór niewybrany w żadnym wydarzeniu
+i bez żadnej umowy; pola `{{…}}` tylko ze znanej listy, bez niedomkniętych nawiasów, obowiązkowe: UCZESTNIK, PESEL,
+DOWOD, ADRES, CENA, ZADATEK (wewnętrzna `wydarzenie_umowa_wzor_blad`, bez uprawnień). Nowe kolumny
+`zmieniono_at`, `zmienil`. Robot `ONLY_WZORY_UMOW`.
+Cofnięcie: `supabase/rollback/20261231233000_wydarzenia_umowy_wzory_edytor.sql` (wzory dodane w aplikacji zostają).
