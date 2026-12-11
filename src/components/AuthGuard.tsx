@@ -32,7 +32,8 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
       lowerPath === '/login' || 
       lowerPath.startsWith('/rejestracja') || 
       lowerPath === '/grafik-publiczny' || 
-      lowerPath.startsWith('/grafik-publiczny')
+      lowerPath.startsWith('/grafik-publiczny') ||
+      lowerPath.startsWith('/umowa-obozu/')
     );
   })();
 

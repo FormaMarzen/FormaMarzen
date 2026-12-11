@@ -1405,6 +1405,246 @@ async function flowWydarzeniaUmowaObozu(browser, shotsDir) {
   }
 }
 
+// Wydarzenia krok C (11.12.2026): umowa dodatkowej osoby podpisywana przez link (bez logowania), 2 dni na podpis.
+// Część 1 (ONLY_WYDARZENIA_LINKI): link przy zapisie gotówką, strona z linkiem (dorosły, niepełnoletni z opiekunem),
+// zabezpieczenia, widok zapisującego i administratora. Wygaśnięcie wymaga przesunięcia terminu w bazie (robot nie ma
+// prawa zapisu do umów): z ROBOT_LINKI_ZOSTAW=1 część 1 zostawia wydarzenie, termin przesuwa się zapytaniem SQL na TEST,
+// a część 2 (ONLY_WYDARZENIA_LINKI_WYGAS=<id wydarzenia>) sprawdza rozliczenie, „Zwrócone” i sprząta.
+async function flowWydarzeniaLinki(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const blad = r => (r && r.message) || '';
+  const [wzor] = (await rest(`wydarzenia_umowy_wzory?select=id&order=id&limit=1`, 'get', undefined, tokA)) || [];
+  if (!wzor) { record('admin', 'czynność', 'wydarzenia: linki do umów – brak wzoru umowy w bazie', false); return; }
+  const tytul = `${stamp()} obóz linki`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1200', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test linków do umów', umowa_wzor_id: wzor.id }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: linki do umów – dodanie wydarzenia testowego', false); return; }
+  const zostaw = !!process.env.ROBOT_LINKI_ZOSTAW;
+  const seria = 1000 + (Date.now() % 8000);
+  const PA = robotPesel('1985-03-12', seria), PM = robotPesel(`${Number(dzisWarszawa().slice(0, 4)) - 10}-06-15`, seria);
+  const DA = robotDowod('LNK', String(10000 + (Date.now() % 89999)));
+  const umowa = async id => ((await rest(`wydarzenia_umowy?select=id,status,podpis_email,szczegoly,tresc,dane_uczestnika,cena,zadatek&id=eq.${id}`, 'get', undefined, tokA)) || [])[0];
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true, permissions: ['clipboard-read', 'clipboard-write'] });
+  const ctxGosc = await browser.newContext({ viewport: { width: 390, height: 844 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL', acceptDownloads: true });
+  try {
+    await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 6, miejsca_poczatkowe: 6, kolejnosc: 1 }, tokA);
+
+    // 1. zapis gotówką z 3 dodatkowymi osobami – od razu umowy z linkami (2 dni), link na czacie
+    const zg = await rest('rpc/wydarzenie_zapisz_osoby', 'post', { p_wydarzenie_id: wid, p_rodzaj: 'zadatek', p_sposob: 'gotowka',
+      p_osoby: [{ imie: 'Adam', nazwisko: 'Linkowy' }, { imie: 'Ola', nazwisko: 'Małoletnia' }, { imie: 'Cezary', nazwisko: 'Wygasły' }] }, tokK);
+    const linki = await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, tokK);
+    const lista = Array.isArray(linki) ? linki : [];
+    const po = imie => lista.find(l => l.osoba?.imie === imie);
+    const czat = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*umowa-obozu*`, 'get', undefined, tokK)) || [];
+    const dwaDni = lista.every(l => Math.abs(new Date(l.wazny_do).getTime() - Date.now() - 2 * 86400000) < 10 * 60000);
+    record('klubowicz', 'czynność', 'wydarzenia: zapis gotówką z 3 dodatkowymi osobami – każda ma umowę do podpisu z linkiem (2 dni), link przyszedł na czacie',
+      zg?.ok === true && lista.length === 3 && lista.every(l => l.status === 'do_podpisu' && /^[0-9a-f]{64}$/.test(l.token || '')) && dwaDni
+        && lista.every(l => Array.isArray(czat) && czat.some(c => (c.tresc || '').includes(l.token))),
+      { note: `zapis ${JSON.stringify(zg).slice(0, 60)} | linki ${lista.length} ${lista.map(l => l.status).join(',')} | 2 dni ${dwaDni} | czat ${Array.isArray(czat) ? czat.length : JSON.stringify(czat).slice(0, 60)}` });
+
+    // 2. zapisujący w aplikacji: przy osobach „czeka na podpis do …”, „Wyślij link”, „Kopiuj link”
+    const page = await ctx.newPage();
+    page.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    await page.locator('[data-link-umowy="do_podpisu"]').first().waitFor({ timeout: 15000 });
+    const ileDoPodpisu = await page.locator('[data-link-umowy="do_podpisu"]').count();
+    const urlAdama = await page.locator('[data-moje-osoby] > div').filter({ hasText: 'Adam Linkowy' }).locator('[data-link-kopiuj]').getAttribute('data-link-url');
+    await page.locator('[data-moje-osoby] > div').filter({ hasText: 'Adam Linkowy' }).locator('[data-link-kopiuj]').click();
+    await page.getByText('✅ Skopiowano').first().waitFor({ timeout: 5000 }).catch(() => {});
+    const schowek = await page.evaluate(() => navigator.clipboard.readText()).catch(() => '');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_linki_umow.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: zapisujący widzi przy 3 osobach „czeka na podpis umowy” z terminem i przyciskami „Wyślij link” / „Kopiuj link” (link w schowku)',
+      ileDoPodpisu === 3 && (await page.locator('[data-link-wyslij]').count()) === 3 && urlAdama === `${BASE_URL}/umowa-obozu/${po('Adam')?.token}` && schowek === urlAdama,
+      { note: `do podpisu ${ileDoPodpisu} | url ${urlAdama} | schowek ${schowek.slice(0, 60)}` });
+
+    // 3. strona z linkiem bez logowania – dorosły: dane, treść z danymi, 3 zgody, podpis, PDF; potem „umowa podpisana”
+    const pg = await ctxGosc.newPage();
+    await pg.goto(`${BASE_URL}/umowa-obozu/${po('Adam')?.token}`);
+    await pg.locator('[data-testid="umowa-link"][data-stan="do_podpisu"]').waitFor({ timeout: 20000 });
+    const osobaNaStronie = await pg.locator('[data-testid="umowa-link-osoba"]').innerText();
+    await pg.locator('[data-testid="umowa-link-pesel"]').fill(PA);
+    await pg.locator('[data-testid="umowa-link-dowod"]').fill(DA);
+    await pg.locator('[data-testid="umowa-link-adres"]').fill('ul. Linkowa 7');
+    await pg.locator('[data-testid="umowa-link-kod"]').fill('72600');
+    await pg.locator('[data-testid="umowa-link-miejscowosc"]').fill('Wałcz');
+    await pg.waitForFunction(p => (document.querySelector('[data-testid="umowa-link-tresc"]')?.textContent || '').includes('PESEL: ' + p), PA, { timeout: 15000 });
+    const maloletniDorosly = await pg.locator('[data-testid="umowa-link-maloletni"]').count();
+    await pg.locator('[data-testid="umowa-link-zgoda-umowa"]').check();
+    await pg.locator('[data-testid="umowa-link-zgoda-zadatek"]').check();
+    const dwieZgody = await pg.locator('[data-testid="umowa-link-podpisz"]').isDisabled();
+    await pg.locator('[data-testid="umowa-link-zgoda-dane"]').check();
+    await pg.screenshot({ path: path.join(shotsDir, 'gosc_umowa_link.png'), fullPage: true }).catch(() => {});
+    await pg.locator('[data-testid="umowa-link-podpisz"]').click();
+    await pg.locator('[data-testid="umowa-link-gotowe"]').waitFor({ timeout: 15000 });
+    const [dl] = await Promise.all([pg.waitForEvent('download', { timeout: 60000 }), pg.locator('[data-testid="umowa-link-pdf"]').click()]);
+    const plik = path.join(shotsDir, 'umowa_obozu_link_robot.pdf');
+    await dl.saveAs(plik);
+    const pdfOk = fs.readFileSync(plik).subarray(0, 5).toString() === '%PDF-' && fs.statSync(plik).size > 5000;
+    const uA = await umowa(po('Adam')?.umowa_id);
+    await pg.reload();
+    await pg.locator('[data-testid="umowa-link-podpisana"]').waitFor({ timeout: 15000 });
+    const poPodpisieTresc = await pg.locator('[data-testid="umowa-link-tresc"]').count();
+    record('gość', 'czynność', 'wydarzenia: link bez logowania – osoba dorosła wpisuje dane, treść umowy się wypełnia, 3 zgody, podpis, PDF; po odświeżeniu tylko „umowa podpisana”',
+      osobaNaStronie === 'Adam Linkowy' && maloletniDorosly === 0 && dwieZgody && pdfOk && uA?.status === 'podpisana' && uA?.podpis_email == null
+        && uA?.szczegoly?.podpis_przez_link === true && !uA?.szczegoly?.podpisal_opiekun && (uA?.tresc || '').includes(`PESEL: ${PA}`)
+        && (uA?.tresc || '').includes('ul. Linkowa 7, 72-600 Wałcz') && (uA?.tresc || '').includes('Adam Linkowy') && poPodpisieTresc === 0,
+      { note: `osoba „${osobaNaStronie}” | PDF ${pdfOk} | umowa ${JSON.stringify(uA && { s: uA.status, e: uA.podpis_email, l: uA.szczegoly?.podpis_przez_link })}` });
+
+    // 4. osoba niepełnoletnia (wiek z PESEL-u): bez opiekuna i bez zaznaczenia nie można podpisać; w umowie – kto podpisał
+    await pg.goto(`${BASE_URL}/umowa-obozu/${po('Ola')?.token}`);
+    await pg.locator('[data-testid="umowa-link"][data-stan="do_podpisu"]').waitFor({ timeout: 20000 });
+    await pg.locator('[data-testid="umowa-link-pesel"]').fill(PM);
+    await pg.locator('[data-testid="umowa-link-maloletni"]').waitFor({ timeout: 5000 });
+    await pg.locator('[data-testid="umowa-link-dowod"]').fill(DA);
+    await pg.locator('[data-testid="umowa-link-adres"]').fill('ul. Linkowa 7');
+    await pg.locator('[data-testid="umowa-link-kod"]').fill('72-600');
+    await pg.locator('[data-testid="umowa-link-miejscowosc"]').fill('Wałcz');
+    await pg.locator('[data-testid="umowa-link-zgoda-umowa"]').check();
+    await pg.locator('[data-testid="umowa-link-zgoda-zadatek"]').check();
+    await pg.locator('[data-testid="umowa-link-zgoda-dane"]').check();
+    const bezOpiekuna = await pg.locator('[data-testid="umowa-link-podpisz"]').isDisabled();
+    await pg.locator('[data-testid="umowa-link-opiekun-imie"]').fill('Ewa');
+    await pg.locator('[data-testid="umowa-link-opiekun-nazwisko"]').fill('Małoletnia');
+    const bezZaznaczenia = await pg.locator('[data-testid="umowa-link-podpisz"]').isDisabled();
+    await pg.locator('[data-testid="umowa-link-opiekun"]').check();
+    await pg.waitForFunction(() => (document.querySelector('[data-testid="umowa-link-tresc"]')?.textContent || '').includes('opiekun prawny: Ewa Małoletnia'), null, { timeout: 15000 });
+    await pg.screenshot({ path: path.join(shotsDir, 'gosc_umowa_link_maloletni.png'), fullPage: true }).catch(() => {});
+    await pg.locator('[data-testid="umowa-link-podpisz"]').click();
+    await pg.locator('[data-testid="umowa-link-gotowe"]').waitFor({ timeout: 15000 });
+    const uM = await umowa(po('Ola')?.umowa_id);
+    const bezOpiekunaBaza = await rest('rpc/wydarzenie_umowa_link_podpisz', 'post', { p_token: po('Cezary')?.token, p_pesel: robotPesel(`${Number(dzisWarszawa().slice(0, 4)) - 12}-01-20`, seria), p_nr_dowodu: DA, p_adres: 'ul. Linkowa 7', p_kod_pocztowy: '72-600', p_miejscowosc: 'Wałcz', p_opiekun_imie: null, p_opiekun_nazwisko: null, p_opiekun: false, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, TEST_ANON);
+    record('gość', 'czynność', 'wydarzenia: link – osoba niepełnoletnia: pola opiekuna, bez nich i bez zaznaczenia przycisk nieaktywny (baza też odmawia); w umowie zdanie, że zawiera ją rodzic / opiekun',
+      bezOpiekuna && bezZaznaczenia && uM?.status === 'podpisana' && uM?.szczegoly?.podpisal_opiekun === 'Ewa Małoletnia'
+        && (uM?.tresc || '').includes('Ola Małoletnia (osoba małoletnia, w imieniu której umowę zawiera rodzic / opiekun prawny: Ewa Małoletnia)')
+        && /niepełnoletni/.test(blad(bezOpiekunaBaza)),
+      { note: `blokady ${bezOpiekuna}/${bezZaznaczenia} | umowa ${uM?.status} ${uM?.szczegoly?.podpisal_opiekun} | baza ${blad(bezOpiekunaBaza).slice(0, 60)}` });
+
+    // 5. zabezpieczenia: tabela linków niedostępna, cudze linki niewidoczne, zły link, drugi podpis, ten sam PESEL, zwrot tylko admin
+    const linkiGosc = await rest('wydarzenia_umowy_linki?select=token', 'get', undefined, TEST_ANON);
+    const linkiK = await rest('wydarzenia_umowy_linki?select=token', 'get', undefined, tokK);
+    const mojeGosc = await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, TEST_ANON);
+    const mojeT = await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, tokT);
+    const zlyLink = await rest('rpc/wydarzenie_umowa_link', 'post', { p_token: '0'.repeat(64) }, TEST_ANON);
+    const drugi = await rest('rpc/wydarzenie_umowa_link_podpisz', 'post', { p_token: po('Adam')?.token, p_pesel: PA, p_nr_dowodu: DA, p_adres: 'ul. Linkowa 7', p_kod_pocztowy: '72-600', p_miejscowosc: 'Wałcz', p_opiekun_imie: null, p_opiekun_nazwisko: null, p_opiekun: false, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, TEST_ANON);
+    const tenSamPesel = await rest('rpc/wydarzenie_umowa_link_podpisz', 'post', { p_token: po('Cezary')?.token, p_pesel: PA, p_nr_dowodu: DA, p_adres: 'ul. Linkowa 7', p_kod_pocztowy: '72-600', p_miejscowosc: 'Wałcz', p_opiekun_imie: null, p_opiekun_nazwisko: null, p_opiekun: false, p_zgoda_umowa: true, p_zgoda_zadatek: true, p_oswiadczenie: true }, TEST_ANON);
+    const zwrotK = await rest('rpc/wydarzenie_zwrot_oznacz', 'post', { p_umowa_id: po('Cezary')?.umowa_id }, tokK);
+    const wewn = await rest('rpc/wydarzenie_umowa_dodatkowej_utworz', 'post', { p_uczestnik_id: 1 }, TEST_ANON);
+    const umowyK = (await rest(`wydarzenia_umowy?select=id&wydarzenie_id=eq.${wid}&klient_id=is.null`, 'get', undefined, tokK)) || [];
+    record('gość', 'zabezpieczenie', 'wydarzenia: linki – tabela linków zamknięta (gość, klubowicz), gość i trener nie widzą linków, zły link, drugi podpis i ten sam PESEL odrzucone, zwrot oznacza tylko administrator',
+      (Array.isArray(linkiGosc) ? linkiGosc.length === 0 : true) && (Array.isArray(linkiK) ? linkiK.length === 0 : true)
+        && !Array.isArray(mojeGosc) && Array.isArray(mojeT) && mojeT.length === 0 && zlyLink?.ok === false
+        && /już podpisana/.test(blad(drugi)) && /ma już podpisaną umowę/.test(blad(tenSamPesel)) && zwrotK?.ok === false
+        && !!blad(wewn) && Array.isArray(umowyK) && umowyK.length === 0,
+      { note: `tabela gość ${JSON.stringify(linkiGosc).slice(0, 40)} | klubowicz ${JSON.stringify(linkiK).slice(0, 40)} | moje gość ${JSON.stringify(mojeGosc).slice(0, 40)} | trener ${JSON.stringify(mojeT)} | zły ${JSON.stringify(zlyLink).slice(0, 40)} | drugi ${blad(drugi).slice(0, 30)} | PESEL ${blad(tenSamPesel).slice(0, 30)} | zwrot K ${JSON.stringify(zwrotK)} | wewn ${blad(wewn).slice(0, 30)}` });
+
+    // 6. gotówka za Cezarego (przed podpisem – dozwolona), widok zapisującego i administratora
+    const cez = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${po('Cezary')?.uczestnik_id}`, 'get', undefined, tokA)) || [])[0];
+    const go = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: cez?.id, p_kwota: 300 }, tokA);
+    const cez2 = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${cez?.id}`, 'get', undefined, tokA)) || [])[0];
+    await page.reload();
+    await waitForApp(page);
+    await page.getByText(tytul).first().click({ timeout: 20000 });
+    await page.locator('[data-link-umowy="podpisana"]').first().waitFor({ timeout: 15000 });
+    const podpisaneK = await page.locator('[data-link-umowy="podpisana"]').count();
+    const czekaK = await page.locator('[data-link-umowy="do_podpisu"]').count();
+    await page.close().catch(() => {});
+    const pA = await ctx.newPage();
+    pA.on('dialog', d => d.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    await pA.locator('[data-umowa-obozu-admin="link"]').first().waitFor({ timeout: 15000 });
+    const adminLink = await pA.locator('[data-umowa-obozu-admin="link"]').count();
+    const adminPodpisane = await pA.locator('[data-umowa-obozu-admin="podpisana"]').count();
+    const opiekunTekst = await pA.locator('[data-umowa-obozu-admin="podpisana"]').filter({ hasText: 'przez opiekuna' }).count();
+    const [dlA] = await Promise.all([pA.waitForEvent('download', { timeout: 60000 }), pA.locator('[data-umowa-obozu-admin="podpisana"]').filter({ hasText: 'przez opiekuna' }).first().click()]);
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_linki_umow.png') }).catch(() => {});
+    await pA.close().catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: gotówka za osobę przed podpisem przyjęta (liczona jako gotówka); zapisujący widzi 2 podpisane i 1 czekającą; administrator – „umowa podpisana (przez opiekuna) (PDF)” i „czeka na podpis przez link”',
+      go?.ok === true && Number(cez2?.wplacono) === 300 && Number(cez2?.wplacono_gotowka) === 300 && podpisaneK === 2 && czekaK === 1
+        && adminLink === 1 && adminPodpisane === 2 && opiekunTekst === 1 && /\.pdf$/.test(dlA.suggestedFilename()),
+      { note: `gotówka ${JSON.stringify(go).slice(0, 50)} | wiersz ${JSON.stringify(cez2)} | klubowicz ${podpisaneK}/${czekaK} | admin link ${adminLink} podp ${adminPodpisane} opiekun ${opiekunTekst} | PDF ${dlA.suggestedFilename()}` });
+    if (zostaw) record('admin', 'czynność', `wydarzenia: linki – wydarzenie zostawione do części 2 (wydarzenie ${wid}, umowa Cezarego ${po('Cezary')?.umowa_id})`, true);
+  } catch (e) {
+    for (const p of [...ctx.pages(), ...ctxGosc.pages()]) await p.screenshot({ path: path.join(shotsDir, `wydarzenia_linki_blad_${Math.random().toString(36).slice(2, 6)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: linki do umów – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await ctxGosc.close().catch(() => {});
+    if (!zostaw) await sprzatnijLinki(wid, kid, tytul, tokA);
+  }
+}
+
+async function sprzatnijLinki(wid, kid, tytul, tokA) {
+  await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.wydarzenie_gotowka`, 'delete', undefined, tokA);
+  await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  await rest(`czat_wiadomosci?odbiorca_id=eq.${kid}&tresc=like.*${encodeURIComponent(tytul)}*`, 'delete', undefined, tokA);
+}
+
+// Część 2: po przesunięciu terminu podpisu Cezarego w bazie TEST – zapis wygasa, miejsce wraca, gotówka do zwrotu, „Zwrócone”
+async function flowWydarzeniaLinkiWygas(browser, shotsDir, wid) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [w] = (await rest(`wydarzenia?select=id,tytul&id=eq.${wid}`, 'get', undefined, tokA)) || [];
+  if (!w) { record('admin', 'czynność', `wydarzenia: linki część 2 – brak wydarzenia ${wid}`, false); return; }
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const [pula] = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const linki = (await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, tokK)) || [];
+    const c = Array.isArray(linki) ? linki.find(l => l.osoba?.imie === 'Cezary') : null;
+    const [pula2] = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const wierszC = (await rest(`wydarzenia_uczestnicy?select=id&id=eq.${c?.uczestnik_id}`, 'get', undefined, tokA)) || [];
+    const czat = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*Cezary*nie podpisał*`, 'get', undefined, tokK)) || [];
+    const page = await ctx.newPage();
+    page.on('dialog', d => d.accept().catch(() => {}));
+    await login(page, 'klubowicz');
+    await page.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(page);
+    await page.getByText(w.tytul).first().click({ timeout: 20000 });
+    const wyg = page.locator('[data-link-umowy="wygasla"]');
+    await wyg.first().waitFor({ timeout: 15000 });
+    const tekstK = (await wyg.first().innerText()).replace(/\s+/g, ' ');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_link_wygasl.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: brak podpisu w 2 dni – zapis osoby znika, miejsce wraca do puli, gotówka 300 zł do zwrotu (nic nie przepada), wiadomość na czacie, informacja w zakładce',
+      c?.status === 'wygasla' && Number(c?.do_zwrotu) === 300 && c?.przepadlo == null && !c?.token && wierszC.length === 0
+        && Number(pula2?.liczba_miejsc) === Number(pula?.liczba_miejsc) + 1 && Array.isArray(czat) && czat.length >= 1
+        && /Do zwrotu: 300 PLN – odbierzesz w klubie/.test(tekstK),
+      { note: `link ${JSON.stringify(c).slice(0, 160)} | wiersz ${wierszC.length} | miejsca ${pula?.liczba_miejsc}→${pula2?.liczba_miejsc} | czat ${Array.isArray(czat) ? czat.length : '?'} | ekran „${tekstK.slice(0, 120)}”` });
+
+    const pA = await ctx.newPage();
+    pA.on('dialog', d => d.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(w.tytul).first().click({ timeout: 20000 });
+    const sekcja = pA.locator('[data-zwroty-admin]');
+    await sekcja.waitFor({ timeout: 15000 });
+    const tekstA = (await sekcja.innerText()).replace(/\s+/g, ' ');
+    await sekcja.locator('[data-zwrot-oznacz]').first().click();
+    await sekcja.locator('[data-zwrot-zrobiony]').first().waitFor({ timeout: 15000 });
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_zwrot_link.png') }).catch(() => {});
+    const drugi = await rest('rpc/wydarzenie_zwrot_oznacz', 'post', { p_umowa_id: c?.umowa_id }, tokA);
+    const [m] = (await rest(`wydarzenia_umowy?select=zwrot_at,zwrot_przez,do_zwrotu&id=eq.${c?.umowa_id}`, 'get', undefined, tokA)) || [];
+    const pg = await ctx.newPage();
+    await pg.goto(`${BASE_URL}/umowa-obozu/${'0'.repeat(64)}`);
+    await pg.locator('[data-testid="umowa-link-nieprawidlowy"]').waitFor({ timeout: 15000 });
+    record('admin', 'czynność', 'wydarzenia: administrator widzi „Niepodpisane umowy – rozliczenie”, klika „Zwrócone” (drugi raz – odmowa); zły link pokazuje „Nieprawidłowy link”',
+      /Cezary Wygasły/.test(tekstA) && /do zwrotu 300 PLN/.test(tekstA) && !!m?.zwrot_at && !!m?.zwrot_przez && drugi?.ok === false,
+      { note: `sekcja „${tekstA.slice(0, 140)}” | umowa ${JSON.stringify(m)} | drugi ${JSON.stringify(drugi)}` });
+  } catch (e) {
+    for (const p of ctx.pages()) await p.screenshot({ path: path.join(shotsDir, `wydarzenia_linki_wygas_blad_${Math.random().toString(36).slice(2, 6)}.png`) }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: linki część 2 – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await sprzatnijLinki(wid, kid, w.tytul, tokA);
+  }
+}
+
 // Wydarzenia krok 5a (10.12.2026): zapis online klubowicza – rezerwacja miejsca na 30 minut, płatność Autopay
 // (zadatek albo całość), anulowanie, wygasanie rezerwacji, formularz administratora nie kasuje zapisów online.
 // Rozliczenie płatności (klucz serwera) sprawdzane w bazie TEST zapytaniami SQL – robot nie ma klucza serwera.
@@ -7883,7 +8123,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -7920,6 +8160,8 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_UMOWA) await flowWydarzeniaUmowaObozu(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_LINKI) await flowWydarzeniaLinki(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_LINKI_WYGAS) await flowWydarzeniaLinkiWygas(b, shotsDir, Number(process.env.ONLY_WYDARZENIA_LINKI_WYGAS));
     if (process.env.ONLY_WYDARZENIA_KILKA_OSOB) await flowWydarzeniaKilkaOsob(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS) await flowWydarzeniaKoszulkaBonus(b, shotsDir);
     if (process.env.ONLY_SPRZEDAZ_BANER) await flowSprzedazBaner(b, shotsDir);
