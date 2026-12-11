@@ -921,3 +921,15 @@ zamówień tylko, gdy administrator ją zmienił (wpłata z banku w czasie edycj
 klubowicz może opłacić ponownie („Zapłać / zmień rozmiar”); zbiórka z samym linkiem do mapy jest widoczna; linki
 WhatsApp i mapy tylko http/https. **Nowa kolumna w `wydarzenia` wymaga własnego `grant select (kolumna)`.**
 Robot `ONLY_WYDARZENIA_STREFA`. Cofnięcie: `supabase/rollback/20261231246000_wydarzenia_strefa_prywatnosc.sql`.
+
+## 11.12.2026 – Płatności online: klubowicz nie zmienia ani nie usuwa swoich płatności
+
+Migracja `20261231248000_autopay_transakcje_bez_zmian.sql`. Tabela `autopay_transakcje`: zmiana (`update`) i usuwanie
+(`delete`) – tylko `is_admin()`; dodawanie (`insert`) – administrator albo klubowicz tylko na swój profil
+(`user_id in moje_id_klienta()`) i tylko ze statusem `pending` (zastępuje `autopay_transakcje_dodawanie_tymczasowo`,
+które pozwalało każdemu zalogowanemu dodać dowolny wiersz). Odczyt bez zmian (swoje / administrator). Powód: serwer
+płatności (webhook) rozlicza według rodzaju i danych zapisanych w wierszu – klubowicz mógł zmienić rodzaj płatności po
+starcie i wpłatą 1 zł rozliczyć np. zapis na obóz. Wiersza dodanego wprost nie da się opłacić: `order_id` jest unikalny,
+a podpis do banku `/api/autopay/init` wystawia dopiero po udanym zapisie wiersza. Serwer (klucz serwera) i funkcje
+security definer – bez zmian. Robot `ONLY_API` (flowKlienciTylkoSwoje). Cofnięcie:
+`supabase/rollback/20261231248000_autopay_transakcje_bez_zmian.sql`.

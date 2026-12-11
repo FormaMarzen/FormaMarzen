@@ -3817,6 +3817,22 @@ async function flowKlienciTylkoSwoje() {
     record('klubowicz', 'zabezpieczenie', 'klubowicz nie zmienia cudzego profilu, transakcji ani płatności', !!okZm,
       { note: okZm ? '' : `nazwisko ${poKl?.['Nazwisko']}, transakcja ${!!poTr}, płatność ${poAp?.status}` });
     if (poKl && poKl['Nazwisko'] !== inny['Nazwisko']) await rest(`klienci?id=eq.${inny.id}`, 'patch', { 'Nazwisko': inny['Nazwisko'] }, tokA);
+    // K1 (migracja 20261231248000): swojej płatności klubowicz też nie zmieni ani nie usunie; doda tylko swoją, oczekującą
+    const [mojaAp] = (await rest('autopay_transakcje', 'post', { user_id: kid, amount: 1, status: 'pending', order_id: `ROBOT-K1-${ts}`, type: 'wallet_topup' }, tokA)) || [];
+    if (mojaAp?.id) dodane.push(['autopay_transakcje', mojaAp.id]);
+    const stZm = await rest(`autopay_transakcje?id=eq.${mojaAp?.id}`, 'patch', { type: 'wydarzenie_zapis', amount: 9999, gateway_response: { metadata: { zapis: { kwota: 9999 } } } }, tokK);
+    const stUs = await rest(`autopay_transakcje?id=eq.${mojaAp?.id}`, 'delete', undefined, tokK);
+    const [poMoja] = (await rest(`autopay_transakcje?select=type,amount,gateway_response&id=eq.${mojaAp?.id}`, 'get', undefined, tokA)) || [];
+    const dodSwoja = await rest('autopay_transakcje', 'post', { user_id: kid, amount: 1, status: 'pending', order_id: `ROBOT-K1B-${ts}` }, tokK);
+    if (Array.isArray(dodSwoja) && dodSwoja[0]?.id) dodane.push(['autopay_transakcje', dodSwoja[0].id]);
+    const dodSukces = await rest('autopay_transakcje', 'post', { user_id: kid, amount: 1, status: 'success', order_id: `ROBOT-K1C-${ts}` }, tokK);
+    if (Array.isArray(dodSukces) && dodSukces[0]?.id) dodane.push(['autopay_transakcje', dodSukces[0].id]);
+    const dodCudza = await rest('autopay_transakcje', 'post', { user_id: inny.id, amount: 1, status: 'pending', order_id: `ROBOT-K1D-${ts}` }, tokK);
+    if (Array.isArray(dodCudza) && dodCudza[0]?.id) dodane.push(['autopay_transakcje', dodCudza[0].id]);
+    const okK1 = !!mojaAp?.id && poMoja && poMoja.type === 'wallet_topup' && Number(poMoja.amount) === 1 && !poMoja.gateway_response?.metadata
+      && Array.isArray(dodSwoja) && dodSwoja.length === 1 && !Array.isArray(dodSukces) && !Array.isArray(dodCudza);
+    record('klubowicz', 'zabezpieczenie', 'płatności online: klubowicz nie zmieni ani nie usunie swojej płatności, doda tylko swoją oczekującą', !!okK1,
+      { note: okK1 ? '' : `zmiana ${stZm}, usunięcie ${stUs}, po ${JSON.stringify(poMoja).slice(0, 80)} | swoja ${JSON.stringify(dodSwoja).slice(0, 60)} | sukces ${JSON.stringify(dodSukces).slice(0, 60)} | cudza ${JSON.stringify(dodCudza).slice(0, 60)}` });
     // swój profil nadal można zmienić (np. zapis zgody / ostatniej wizyty)
     const st = await rest(`klienci?id=eq.${kid}`, 'patch', { last_seen: new Date().toISOString() }, tokK);
     const [ja] = (await rest(`klienci?select=id&id=eq.${kid}`, 'get', undefined, tokK)) || [];
