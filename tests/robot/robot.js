@@ -1624,7 +1624,18 @@ async function flowWydarzeniaUmowaObozu(browser, shotsDir) {
       { note: `umowa ${u3?.status} | info „${info.slice(0, 80)}” | PDF ${pdfOk} | init ${JSON.stringify(inity[0] && { s: inity[0].status, e: inity[0].body?.error })} | płatność ${JSON.stringify(ap[0] && { a: ap[0].amount, s: ap[0].status })} | push ${!!pushUmowa}` });
     await page.close().catch(() => {});
 
-    // 4. rezerwacja wygasa bez wpłaty – umowa wygasła (§ 2 ust. 2), miejsce wraca
+    // 4a. W2 (11.12.2026): płatność online w toku – po 30 minutach rezerwacja nie wygasa (trwa do 30 minut od startu
+    //     płatności), zapis i podpisana umowa zostają
+    await rest(`wydarzenia_uczestnicy?id=eq.${r1?.id}`, 'patch', { rezerwacja_do: new Date(Date.now() - 60000).toISOString() }, tokA);
+    await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
+    const wTrakcie = await wiersz();
+    const [uTrakcie] = await umowy();
+    record('klubowicz', 'czynność', 'wydarzenia: płatność online w toku – rezerwacja po 30 minutach nie wygasa (przedłużona do 30 minut od startu płatności), podpisana umowa zostaje',
+      wTrakcie?.id === r1?.id && !!wTrakcie?.rezerwacja_do && new Date(wTrakcie.rezerwacja_do).getTime() > Date.now() && uTrakcie?.status === 'podpisana',
+      { note: `wiersz ${JSON.stringify(wTrakcie)} | umowa ${uTrakcie?.status}` });
+
+    // 4b. rezerwacja wygasa bez wpłaty (płatność porzucona) – umowa wygasła (§ 2 ust. 2), miejsce wraca
+    await rest(`autopay_transakcje?type=eq.wydarzenie_zapis&user_id=eq.${kid}&status=eq.pending`, 'delete', undefined, tokA);
     await rest(`wydarzenia_uczestnicy?id=eq.${r1?.id}`, 'patch', { rezerwacja_do: new Date(Date.now() - 60000).toISOString() }, tokA);
     await rest('rpc/wydarzenie_umowa_przygotuj', 'post', { p_wydarzenie_id: wid }, tokK);
     const [u4] = await umowy();

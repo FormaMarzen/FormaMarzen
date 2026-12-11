@@ -749,7 +749,14 @@ export async function POST(req: Request) {
         rozliczenieKarnetu = wynik;
         const tytul = String(wynik.tytul || metadata?.zapis?.tytul || 'wydarzenie');
         const rodzajWplaty = wynik.status === 'calosc' ? 'całość' : 'zadatek';
-        if (wynik.ok && !wynik.juz_rozliczona) {
+        if (wynik.ok && !wynik.juz_rozliczona && wynik.po_rezygnacji) {
+          // W2: płatność przyszła po rezygnacji (przyjętej po starcie płatności) – zapis nie wraca, kwota do zwrotu
+          await sendPushToAdmins(
+            'Płatność po rezygnacji – do zwrotu ⚠️',
+            `${clientName} zapłacił(a) ${transactionAmount.toFixed(2)} PLN za ${tytul} po rezygnacji – zapis nie wrócił. Do zwrotu: ${Number(wynik.do_zwrotu || 0).toFixed(2)} PLN (lista rezygnacji).`,
+            '/wydarzenia'
+          );
+        } else if (wynik.ok && !wynik.juz_rozliczona) {
           await sendPushToAdmins(
             wynik.nadmiar ? 'Zapis na wydarzenie – brak miejsca w puli ⚠️' : 'Nowa wpłata za wydarzenie 🏕️',
             wynik.nadmiar
