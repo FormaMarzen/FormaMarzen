@@ -956,3 +956,12 @@ wpłacona i daty wpłat zostają). Status zmieniony w formularzu, a w bazie w ty
 nie jest dodawana na nowo (lista `pominieci`). Strona pokazuje administratorowi ostrzeżenie z nazwiskami. Strona bez
 `status_przed` (stara wersja) – status zapisywany jak dotąd, ale usunięci w tym czasie też nie wracają. Robot
 `ONLY_WYDARZENIA_UCZESTNICY` (krok 3c). Cofnięcie: `supabase/rollback/20261231252000_wydarzenia_formularz_nie_kasuje_wplat.sql`.
+
+## 11.12.2026 – Wydarzenia: po terminie zadatku zapisani dopłacają resztę
+
+Migracja `20261231254000_wydarzenia_doplata_po_terminie_zadatku.sql`. `wydarzenie_zapisz_osoby` po dacie „zadatek do”
+odmawia jak dotąd: nowego zapisu, rezerwacji bez wpłaty, dopisania osób i zadatku. Osoba już zapisana z wpłatą
+(zadatek albo część gotówką) może dopłacić całość za siebie i swoje osoby – online albo gotówką. Strona po terminie
+pokazuje panel zapisu tylko zapisanym (dopłata reszty, umowa, aneks), bez zadatku i dopisywania osób; niezapisani
+widzą „Zapisy zostały zakończone”. Robot `ONLY_WYDARZENIA_PO_TERMINIE`. Cofnięcie:
+`supabase/rollback/20261231254000_wydarzenia_doplata_po_terminie_zadatku.sql`.
