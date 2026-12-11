@@ -1598,7 +1598,8 @@ async function flowWydarzeniaLinkiWygas(browser, shotsDir, wid) {
     const linki = (await rest('rpc/wydarzenie_linki_moje', 'post', { p_wydarzenie_id: wid }, tokK)) || [];
     const c = Array.isArray(linki) ? linki.find(l => l.osoba?.imie === 'Cezary') : null;
     const [pula2] = (await rest(`wydarzenia_progi_cenowe?select=id,liczba_miejsc&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA)) || [];
-    const wierszC = (await rest(`wydarzenia_uczestnicy?select=id&id=eq.${c?.uczestnik_id}`, 'get', undefined, tokA)) || [];
+    // po usunięciu zapisu umowa nie wskazuje już wiersza – szukamy osoby na liście uczestników wydarzenia
+    const wierszC = (await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${wid}&imie=eq.Cezary`, 'get', undefined, tokA)) || [];
     const czat = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*Cezary*nie podpisał*`, 'get', undefined, tokK)) || [];
     const page = await ctx.newPage();
     page.on('dialog', d => d.accept().catch(() => {}));
