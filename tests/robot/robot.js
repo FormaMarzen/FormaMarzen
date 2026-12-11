@@ -1543,7 +1543,7 @@ async function flowWydarzeniaLinki(browser, shotsDir) {
 
     // 6. gotówka za Cezarego (przed podpisem – dozwolona), widok zapisującego i administratora
     const cez = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${po('Cezary')?.uczestnik_id}`, 'get', undefined, tokA)) || [])[0];
-    const go = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: cez?.id, p_kwota: 300 }, tokA);
+    const go = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: cez?.id, p_kwota: 400 }, tokA);
     const cez2 = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${cez?.id}`, 'get', undefined, tokA)) || [])[0];
     await page.reload();
     await waitForApp(page);
@@ -1565,8 +1565,8 @@ async function flowWydarzeniaLinki(browser, shotsDir) {
     const [dlA] = await Promise.all([pA.waitForEvent('download', { timeout: 60000 }), pA.locator('[data-umowa-obozu-admin="podpisana"]').filter({ hasText: 'przez opiekuna' }).first().click()]);
     await pA.screenshot({ path: path.join(shotsDir, 'admin_linki_umow.png') }).catch(() => {});
     await pA.close().catch(() => {});
-    record('admin', 'czynność', 'wydarzenia: gotówka za osobę przed podpisem przyjęta (liczona jako gotówka); zapisujący widzi 2 podpisane i 1 czekającą; administrator – „umowa podpisana (przez opiekuna) (PDF)” i „czeka na podpis przez link”',
-      go?.ok === true && Number(cez2?.wplacono) === 300 && Number(cez2?.wplacono_gotowka) === 300 && podpisaneK === 2 && czekaK === 1
+    record('admin', 'czynność', 'wydarzenia: gotówka (zadatek 400 zł) za osobę przed podpisem przyjęta i liczona jako gotówka; zapisujący widzi 2 podpisane i 1 czekającą; administrator – „umowa podpisana (przez opiekuna) (PDF)” i „czeka na podpis przez link”',
+      go?.ok === true && Number(cez2?.wplacono) === 400 && Number(cez2?.wplacono_gotowka) === 400 && podpisaneK === 2 && czekaK === 1
         && adminLink === 1 && adminPodpisane === 2 && opiekunTekst === 1 && /\.pdf$/.test(dlA.suggestedFilename()),
       { note: `gotówka ${JSON.stringify(go).slice(0, 50)} | wiersz ${JSON.stringify(cez2)} | klubowicz ${podpisaneK}/${czekaK} | admin link ${adminLink} podp ${adminPodpisane} opiekun ${opiekunTekst} | PDF ${dlA.suggestedFilename()}` });
     if (zostaw) record('admin', 'czynność', `wydarzenia: linki – wydarzenie zostawione do części 2 (wydarzenie ${wid}, umowa Cezarego ${po('Cezary')?.umowa_id})`, true);
@@ -1610,10 +1610,10 @@ async function flowWydarzeniaLinkiWygas(browser, shotsDir, wid) {
     await wyg.first().waitFor({ timeout: 15000 });
     const tekstK = (await wyg.first().innerText()).replace(/\s+/g, ' ');
     await page.screenshot({ path: path.join(shotsDir, 'klubowicz_link_wygasl.png') }).catch(() => {});
-    record('klubowicz', 'czynność', 'wydarzenia: brak podpisu w 2 dni – zapis osoby znika, miejsce wraca do puli, gotówka 300 zł do zwrotu (nic nie przepada), wiadomość na czacie, informacja w zakładce',
-      c?.status === 'wygasla' && Number(c?.do_zwrotu) === 300 && c?.przepadlo == null && !c?.token && wierszC.length === 0
+    record('klubowicz', 'czynność', 'wydarzenia: brak podpisu w 2 dni – zapis osoby znika, miejsce wraca do puli, gotówka 400 zł do zwrotu (nic nie przepada), wiadomość na czacie, informacja w zakładce',
+      c?.status === 'wygasla' && Number(c?.do_zwrotu) === 400 && c?.przepadlo == null && !c?.token && wierszC.length === 0
         && Number(pula2?.liczba_miejsc) === Number(pula?.liczba_miejsc) + 1 && Array.isArray(czat) && czat.length >= 1
-        && /Do zwrotu: 300 PLN – odbierzesz w klubie/.test(tekstK),
+        && /Do zwrotu: 400 PLN – odbierzesz w klubie/.test(tekstK),
       { note: `link ${JSON.stringify(c).slice(0, 160)} | wiersz ${wierszC.length} | miejsca ${pula?.liczba_miejsc}→${pula2?.liczba_miejsc} | czat ${Array.isArray(czat) ? czat.length : '?'} | ekran „${tekstK.slice(0, 120)}”` });
 
     const pA = await ctx.newPage();
@@ -1634,7 +1634,7 @@ async function flowWydarzeniaLinkiWygas(browser, shotsDir, wid) {
     await pg.goto(`${BASE_URL}/umowa-obozu/${'0'.repeat(64)}`);
     await pg.locator('[data-testid="umowa-link-nieprawidlowy"]').waitFor({ timeout: 15000 });
     record('admin', 'czynność', 'wydarzenia: administrator widzi „Niepodpisane umowy – rozliczenie”, klika „Zwrócone” (drugi raz – odmowa); zły link pokazuje „Nieprawidłowy link”',
-      /Cezary Wygasły/.test(tekstA) && /do zwrotu 300 PLN/.test(tekstA) && !!m?.zwrot_at && !!m?.zwrot_przez && drugi?.ok === false,
+      /Cezary Wygasły/.test(tekstA) && /do zwrotu 400 PLN/.test(tekstA) && !!m?.zwrot_at && !!m?.zwrot_przez && drugi?.ok === false,
       { note: `sekcja „${tekstA.slice(0, 140)}” | umowa ${JSON.stringify(m)} | drugi ${JSON.stringify(drugi)}` });
   } catch (e) {
     for (const p of ctx.pages()) await p.screenshot({ path: path.join(shotsDir, `wydarzenia_linki_wygas_blad_${Math.random().toString(36).slice(2, 6)}.png`) }).catch(() => {});
