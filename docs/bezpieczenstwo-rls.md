@@ -1067,3 +1067,16 @@ osoba i tak jest dopisana (ponad limit), a administrator dostaje komunikat „Br
 Usunięcie osoby z formularza oddaje jej miejsce do puli (jak dotąd). Robot: `ONLY_WYDARZENIA_RECZNY_CENA`
 (flowWydarzeniaRecznyCena) i krok 3b w `ONLY_WYDARZENIA_UCZESTNICY`.
 Cofnięcie: `supabase/rollback/20261231272000_wydarzenia_reczny_uczestnik_cena.sql`.
+
+## 11.12.2026 – Wydarzenia: drobne poprawki ekranu (1–7)
+
+Bez zmian w bazie – tylko strona `src/app/wydarzenia/page.tsx`.
+1. Kod zniżki ważny do końca swojego dnia w Polsce (wcześniej znikał o północy UTC, czyli o 1:00/2:00).
+2. Kwoty z groszami: „249,50 PLN” zamiast zaokrąglania (cena, reszta kwoty).
+3. Kafelek „Twoja reszta” u zapisanej osoby z ceną = jej cena minus wpłaty (zamiast reszty całego wydarzenia).
+4. Otwarte okno wydarzenia ma adres `?wydarzenie=ID` – odświeżenie strony lub link otwiera je ponownie; ✕ czyści adres.
+5. Liczniki „Koniec puli za” / „Start za” liczą do północy w Polsce, także na telefonie ustawionym na inną strefę.
+6. Odmiana: „1 miejsce”, „2 miejsca”, „5 miejsc”.
+7. Plakietki na karcie (zapisy zamknięte, „!”, zniżka, przyciski administratora) w jednym rzędzie – nie nachodzą na siebie.
+Robot: `ONLY_WYDARZENIA_DROBNE` (flowWydarzeniaDrobne).
+Osobno (następny PR, zmiana w bazie): druga zamówiona koszulka tej samej osoby.

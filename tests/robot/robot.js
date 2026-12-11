@@ -121,6 +121,13 @@ async function waitForApp(page) {
   await page.waitForTimeout(1500);
 }
 
+// Po odświeżeniu strony Wydarzeń z adresem ?wydarzenie=ID okno otwiera się samo (11.12.2026) –
+// wtedy nie klikamy karty pod oknem; w innym razie otwieramy wydarzenie kliknięciem w tytuł.
+async function otworzWydarzeniePoOdswiezeniu(page, tytul) {
+  const samoOtwarte = await page.locator('[data-zamknij-wydarzenie]').waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
+  if (!samoOtwarte) await page.getByText(tytul).first().click({ timeout: 20000 });
+}
+
 async function login(page, role) {
   const { email, pass } = ACCOUNTS[role];
   await page.goto(BASE_URL + '/login');
@@ -1562,7 +1569,7 @@ async function flowWydarzeniaStrefa(browser, shotsDir) {
     const obcy = await rest('rpc/wydarzenie_koszulka_status', 'post', { p_wydarzenie_id: wid, p_id: String(kid), p_email: ACCOUNTS.klubowicz.email, p_status: 'calosc' }, tokK);
     await pK.reload();
     await waitForApp(pK);
-    await pK.getByText(tytul).first().click({ timeout: 20000 });
+    await otworzWydarzeniePoOdswiezeniu(pK, tytul);
     await pK.waitForTimeout(2000);
     const zaplacPo = await pK.locator('[data-koszulka-zaplac-ponownie]').count();
     record('admin', 'czynność', 'wydarzenia: przełącznik „Opłacone” administratora zmienia tylko jedno zamówienie (rozmiar i inne zamówienia bez zmian); klubowicz sam statusu nie zmieni; po opłaceniu znika „Zapłać”',
@@ -2409,7 +2416,7 @@ async function flowWydarzeniaLinki(browser, shotsDir) {
     const cez2 = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${cez?.id}`, 'get', undefined, tokA)) || [])[0];
     await page.reload();
     await waitForApp(page);
-    await page.getByText(tytul).first().click({ timeout: 20000 });
+    await otworzWydarzeniePoOdswiezeniu(page, tytul);
     await page.locator('[data-link-umowy="podpisana"]').first().waitFor({ timeout: 15000 });
     const podpisaneK = await page.locator('[data-link-umowy="podpisana"]').count();
     const czekaK = await page.locator('[data-link-umowy="do_podpisu"]').count();
@@ -3003,6 +3010,124 @@ async function flowWydarzeniaRecznyCena(browser, shotsDir) {
     await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
     await rest(`wydarzenia_progi_cenowe?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
     await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
+// Wydarzenia – drobne poprawki (11.12.2026, ONLY_WYDARZENIA_DROBNE): kafelek „Twoja reszta” z ceny osoby i wpłat
+// (z groszami), okno wydarzenia wraca po odświeżeniu (?wydarzenie=ID), licznik puli taki sam w strefie Polski i USA,
+// odmiana „(1 miejsce)”, plakietki na karcie nie nachodzą na siebie (telefon 360 px).
+async function flowWydarzeniaDrobne(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const [kl] = await rest(`klienci?select="Imię","Nazwisko"&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const tytul = `${stamp()} obóz drobne`, tytulB = `${stamp()} obóz zamknięty`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1000', zadatek: '299,50 zł', status: 'aktywne', data_od: dzisWarszawa(45), data_do: dzisWarszawa(48), opis: 'test drobnych poprawek' }, tokA)) || [];
+  const [wB] = (await rest('wydarzenia', 'post', { tytul: tytulB, cena: '1000', zadatek: '300', status: 'aktywne', data_od: dzisWarszawa(46), data_do: dzisWarszawa(49), zadatek_do: dzisWarszawa(-1), opis: 'test plakietek' }, tokA)) || [];
+  const wid = w?.id, widB = wB?.id;
+  if (!wid || !widB) { record('admin', 'czynność', 'wydarzenia: drobne poprawki – dodanie wydarzeń testowych', false); return; }
+  const konteksty = [];
+  const nowyKontekst = async (opcje) => { const c = await browser.newContext({ locale: 'pl-PL', ...opcje }); konteksty.push(c); return c; };
+  // plakietki karty: żadne dwie się nie przecinają
+  const plakietkiOk = async (page, tyt) => page.evaluate((t) => {
+    const karta = [...document.querySelectorAll('[data-plakietki-karty]')].find(el => el.parentElement && el.parentElement.innerText.includes(t));
+    if (!karta) return { ok: false, n: 0 };
+    const el = [...karta.querySelectorAll(':scope > div > *')].map(e => e.getBoundingClientRect()).filter(r => r.width > 0 && r.height > 0);
+    const zachodza = el.some((a, i) => el.some((b, j) => j > i && a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1));
+    return { ok: !zachodza, n: el.length };
+  }, tyt).catch(() => ({ ok: false, n: -1 }));
+  try {
+    // pula bieżąca 1000 zł (3 miejsca) i następna 1100 zł z 1 miejscem; klubowicz zapisany z ceną 1000 zł, wpłacił 299,50 zł
+    await rest('wydarzenia_progi_cenowe', 'post', [
+      { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 3, miejsca_poczatkowe: 3, kolejnosc: 1 },
+      { wydarzenie_id: wid, cena: '1100', data_od: dzisWarszawa(21), data_do: dzisWarszawa(40), liczba_miejsc: 1, miejsca_poczatkowe: 1, kolejnosc: 2 },
+    ], tokA);
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      { id: kid, imie: (kl?.['Imię'] || 'Klubowicz').trim(), nazwisko: (kl?.['Nazwisko'] || '').trim(), status_platnosci: 'nieoplacone', cena: '1000' },
+    ], p_znane: [] }, tokA);
+    await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${wid}&klient_id=eq.${kid}`, 'patch', { status_platnosci: 'zadatek', wplacono: 299.5, wplacono_online: 299.5 }, tokA);
+
+    // 1. klubowicz (czas polski): karta – „(1 miejsce)”, licznik puli; okno – „Twoja reszta 700,50 PLN”; odświeżenie – okno wraca
+    const ctxK = await nowyKontekst({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw' });
+    const pK = await ctxK.newPage();
+    pK.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pK, 'klubowicz');
+    await pK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pK);
+    await pK.getByText(tytul).first().waitFor({ timeout: 20000 });
+    await pK.waitForTimeout(2500);
+    const kartaK = pK.locator('div').filter({ hasText: tytul }).filter({ has: pK.locator('[data-licznik-puli]') }).last();
+    const kartaTekst = await kartaK.innerText().catch(() => '');
+    const licznikPL = (await kartaK.locator('[data-licznik-puli] .tabular-nums').first().innerText().catch(() => '')).trim();
+    await pK.getByText(tytul).first().click({ timeout: 15000 });
+    const reszta = pK.locator('[data-reszta-kafelek]').first();
+    await reszta.waitFor({ timeout: 15000 }).catch(() => {});
+    const resztaTekst = (await reszta.innerText().catch(() => '')).trim();
+    const resztaEtykieta = await reszta.locator('xpath=..').innerText().catch(() => '');
+    const adresOkna = pK.url();
+    await pK.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_twoja_reszta.png') }).catch(() => {});
+    await pK.reload();
+    await waitForApp(pK);
+    const poOdswiezeniu = await pK.locator('[data-reszta-kafelek]').first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+    const adresPoOdswiezeniu = pK.url();
+    await pK.locator('[data-zamknij-wydarzenie]').first().click({ timeout: 10000 }).catch(() => {});
+    await pK.waitForTimeout(1000);
+    const adresPoZamknieciu = pK.url();
+    const oknoZamkniete = (await pK.locator('[data-reszta-kafelek]').count().catch(() => -1)) === 0;
+    record('klubowicz', 'czynność', 'wydarzenia: kafelek „Twoja reszta” u zapisanej osoby = jej cena minus wpłaty, z groszami (700,50 PLN); odmiana „(1 miejsce)”',
+      resztaTekst === '700,50 PLN' && /Twoja reszta/i.test(resztaEtykieta) && /\(1 miejsce\)/.test(kartaTekst) && !/\(1 miejsc\)/.test(kartaTekst),
+      { note: `reszta „${resztaTekst}” (${resztaEtykieta.replace(/\s+/g, ' ').slice(0, 60)}) | karta: ${(kartaTekst.match(/\([^)]*miejsc[^)]*\)/g) || []).join(' ')}` });
+    record('klubowicz', 'czynność', 'wydarzenia: otwarte okno wydarzenia ma adres ?wydarzenie=ID, po odświeżeniu strony otwiera się ponownie, ✕ zamyka i czyści adres',
+      adresOkna.includes(`wydarzenie=${wid}`) && poOdswiezeniu && adresPoOdswiezeniu.includes(`wydarzenie=${wid}`) && !adresPoZamknieciu.includes('wydarzenie=') && oknoZamkniete,
+      { note: `adres ${adresOkna.replace(BASE_URL, '')} | po odświeżeniu ${poOdswiezeniu ? 'okno' : 'BRAK okna'} ${adresPoOdswiezeniu.replace(BASE_URL, '')} | po ✕ ${adresPoZamknieciu.replace(BASE_URL, '')}` });
+
+    // 2. ten sam klubowicz z telefonem w strefie USA: licznik puli liczy do północy w Polsce (taki sam jak w Polsce)
+    const ctxUS = await nowyKontekst({ viewport: { width: 1280, height: 900 }, timezoneId: 'America/New_York' });
+    const pUS = await ctxUS.newPage();
+    await login(pUS, 'klubowicz');
+    await pUS.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pUS);
+    await pUS.getByText(tytul).first().waitFor({ timeout: 20000 });
+    await pUS.waitForTimeout(2500);
+    const licznikUS = (await pUS.locator('div').filter({ hasText: tytul }).filter({ has: pUS.locator('[data-licznik-puli]') }).last()
+      .locator('[data-licznik-puli] .tabular-nums').first().innerText().catch(() => '')).trim();
+    const bezMinut = (t) => t.replace(/\s*\d+ min$/, '');
+    record('klubowicz', 'czynność', 'wydarzenia: licznik „Koniec puli za” liczy do północy w Polsce – telefon w strefie USA pokazuje to samo co w Polsce',
+      !!licznikPL && /dni|dzień|godz/.test(licznikPL) && bezMinut(licznikPL) === bezMinut(licznikUS),
+      { note: `Polska „${licznikPL}” | USA „${licznikUS}”` });
+
+    // 3. plakietki na karcie (telefon 360 px): klubowicz – „Zapisy zamknięte” + „!”, administrator – „Zapisy zamknięte” + ✏️/🗑️
+    const ctxT = await nowyKontekst({ viewport: { width: 360, height: 780 }, timezoneId: 'Europe/Warsaw' });
+    const pT = await ctxT.newPage();
+    await login(pT, 'klubowicz');
+    await pT.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pT);
+    await pT.getByText(tytulB).first().waitFor({ timeout: 20000 });
+    await pT.getByText(tytulB).first().scrollIntoViewIfNeeded().catch(() => {});
+    const plK = await plakietkiOk(pT, tytulB);
+    await pT.screenshot({ path: path.join(shotsDir, 'klubowicz_wydarzenie_plakietki_telefon.png') }).catch(() => {});
+    const ctxTA = await nowyKontekst({ viewport: { width: 360, height: 780 }, timezoneId: 'Europe/Warsaw' });
+    const pTA = await ctxTA.newPage();
+    await login(pTA, 'admin');
+    await pTA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pTA);
+    await pTA.getByText(tytulB).first().waitFor({ timeout: 20000 });
+    await pTA.getByText(tytulB).first().scrollIntoViewIfNeeded().catch(() => {});
+    const plA = await plakietkiOk(pTA, tytulB);
+    await pTA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_plakietki_telefon.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'wydarzenia: plakietki na karcie wydarzenia (zapisy zamknięte, „!”, przyciski administratora) nie nachodzą na siebie na telefonie',
+      plK.ok && plK.n >= 1 && plA.ok && plA.n >= 2,
+      { note: `klubowicz ${JSON.stringify(plK)} | admin ${JSON.stringify(plA)}` });
+  } catch (e) {
+    for (const c of konteksty) for (const pg of c.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_drobne_blad_${konteksty.indexOf(c)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: drobne poprawki – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    for (const c of konteksty) await c.close().catch(() => {});
+    for (const id of [wid, widB]) {
+      await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${id}`, 'patch', { wplacono: 0, wplacono_online: 0, status_platnosci: 'nieoplacone' }, tokA);
+      await rest(`wydarzenia_uczestnicy?wydarzenie_id=eq.${id}`, 'delete', undefined, tokA);
+      await rest(`wydarzenia_progi_cenowe?wydarzenie_id=eq.${id}`, 'delete', undefined, tokA);
+      await rest(`wydarzenia?id=eq.${id}`, 'delete', undefined, tokA);
+    }
   }
 }
 
@@ -9584,7 +9709,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -9622,6 +9747,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_NADPLATA) await flowWydarzeniaNadplata(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PLAKIETKA) await flowWydarzeniaPlakietka(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_RECZNY_CENA) await flowWydarzeniaRecznyCena(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_DROBNE) await flowWydarzeniaDrobne(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -9878,6 +10004,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaNadplata(browser, shotsDir);
   await flowWydarzeniaPlakietka(browser, shotsDir);
   await flowWydarzeniaRecznyCena(browser, shotsDir);
+  await flowWydarzeniaDrobne(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);
