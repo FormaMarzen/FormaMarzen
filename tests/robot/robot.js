@@ -899,6 +899,37 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
       po.length === 3 && zachowane && po[2]?.imie === 'Dopisany' && po[2]?.status_platnosci === 'nieoplacone',
       { note: `przed ${przed.length}, po ${po.map(q => `${q.imie}/${q.status_platnosci}/${q.zadatek_data ? 'data' : '-'}`).join(', ')}` });
 
+    // 3c. (K2, 11.12.2026) formularz otwarty, a w tym czasie wpłata online i rezygnacja: zapis formularza nie cofa
+    // wpłaty i nie dodaje usuniętej osoby z powrotem; administrator dostaje ostrzeżenie z nazwiskiem
+    const znane3 = po.map(q => q.id);
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [
+      ...po.map(q => ({ rowId: q.id, imie: q.imie, status_platnosci: q.status_platnosci })),
+      { imie: 'Usuwany', nazwisko: 'Robot', status_platnosci: 'nieoplacone' },
+    ], p_znane: znane3 }, tokA);
+    const komunikaty = [];
+    pA.on('dialog', dl => { komunikaty.push(dl.message()); });
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta3 = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta3.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    await pA.getByText('Usuwany Robot').first().waitFor({ timeout: 15000 });
+    // w czasie edycji: „Dopisany” płaci całość online, „Usuwany” rezygnuje
+    const cztery = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    const dopisany = cztery.find(q => q.imie === 'Dopisany'), usuwany = cztery.find(q => q.imie === 'Usuwany');
+    await rest(`wydarzenia_uczestnicy?id=eq.${dopisany?.id}`, 'patch', { status_platnosci: 'calosc' }, tokA);
+    await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid,
+      p_lista: cztery.filter(q => q.imie !== 'Usuwany').map(q => ({ rowId: q.id, imie: q.imie, status_platnosci: q.imie === 'Dopisany' ? 'calosc' : q.status_platnosci })),
+      p_znane: cztery.map(q => q.id) }, tokA);
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3500);
+    const po3 = await rest(`wydarzenia_uczestnicy?select=id,imie,status_platnosci,wplacono&wydarzenie_id=eq.${wid}&order=kolejnosc`, 'get', undefined, tokA) || [];
+    const dop3 = po3.find(q => q.imie === 'Dopisany');
+    const ostrzezenie = komunikaty.find(m => m.includes('Usuwany Robot')) || '';
+    record('admin', 'zabezpieczenie', 'wydarzenia: formularz otwarty w czasie wpłaty online i rezygnacji – zapis nie cofa wpłaty, nie przywraca usuniętej osoby, administrator dostaje ostrzeżenie',
+      cztery.length === 4 && !!usuwany && po3.length === 3 && !po3.some(q => q.imie === 'Usuwany') && dop3?.status_platnosci === 'calosc'
+        && ostrzezenie.includes('usunięte'),
+      { note: `po ${po3.map(q => `${q.imie}/${q.status_platnosci}/${q.wplacono}`).join(', ')} | komunikat: ${(ostrzezenie || komunikaty.join(' / ')).replace(/\s+/g, ' ').slice(0, 160)}` });
+
     // 4. ekran zapisanego klubowicza i niezapisanego trenera
     const pK = await otworz('klubowicz');
     const tekstK = await pK.locator('div.space-y-4').filter({ has: pK.getByText(/Lista uczestników \(3\)/) }).last().innerText().catch(() => '');

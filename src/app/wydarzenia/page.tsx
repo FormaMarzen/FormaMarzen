@@ -569,6 +569,9 @@ export default function WydarzeniaPage() {
   const dzienCenRef = useRef(dzisWarszawa());
   // formularz administratora: uczestnicy i liczby miejsc w pulach w chwili otwarcia (zapisy online w tym czasie zostają)
   const znaniUczestnicyRef = useRef<number[]>([]);
+  // status płatności każdego uczestnika w chwili otwarcia formularza – baza zmienia status tylko wtedy, gdy zmienił go
+  // administrator (wpłata online z czasu edycji nie zostanie cofnięta)
+  const wczytaneStatusyRef = useRef<Record<number, string>>({});
   // lista zamówień koszulek z chwili otwarcia formularza – przy zapisie wysyłana tylko, gdy administrator ją zmienił
   // (wpłata z banku w czasie edycji nie zostanie nadpisana starą listą)
   const koszulkiPoczatkoweRef = useRef<string>("[]");
@@ -1107,6 +1110,7 @@ export default function WydarzeniaPage() {
       koszulki_zamowienia: []
     });
     znaniUczestnicyRef.current = [];
+    wczytaneStatusyRef.current = {};
     koszulkiPoczatkoweRef.current = "[]";
     wczytanePuleRef.current = {};
     setKlientSearch("");
@@ -1118,6 +1122,9 @@ export default function WydarzeniaPage() {
     e.stopPropagation();
     setEditingId(w.id);
     znaniUczestnicyRef.current = (w.uczestnicy || []).map(u => Number(u.rowId)).filter(n => Number.isFinite(n) && n > 0);
+    wczytaneStatusyRef.current = Object.fromEntries(
+      (w.uczestnicy || []).filter(u => Number(u.rowId) > 0).map(u => [Number(u.rowId), u.status_platnosci || "nieoplacone"])
+    );
     const koszulkiFormularza: ZamowienieKoszulki[] = Array.isArray(w.koszulki_zamowienia)
       ? w.koszulki_zamowienia.map(z => ({ ...z, status_platnosci: z.status_platnosci || "nieoplacone" })) : [];
     wczytanePuleRef.current = Object.fromEntries(
@@ -1891,16 +1898,17 @@ export default function WydarzeniaPage() {
           imie: u.imie,
           nazwisko: u.nazwisko || "",
           email: u.email || null,
-          status_platnosci: u.status_platnosci || "nieoplacone"
+          status_platnosci: u.status_platnosci || "nieoplacone",
+          status_przed: editingId && u.rowId ? (wczytaneStatusyRef.current[Number(u.rowId)] ?? null) : null
         }));
-        let { error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+        let { data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
           p_wydarzenie_id: targetEventId,
           p_lista: listaUczestnikow,
           p_znane: editingId ? znaniUczestnicyRef.current : []
         });
         if (uczestnicyError && uczestnicyError.code === "PGRST202") {
           // baza jeszcze bez zmiany z 10.12.2026 (zapis online) – poprzednia wersja funkcji
-          ({ error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
+          ({ data: uczestnicyWynik, error: uczestnicyError } = await supabase.rpc("wydarzenie_uczestnicy_zapisz", {
             p_wydarzenie_id: targetEventId,
             p_lista: listaUczestnikow
           }));
@@ -1908,6 +1916,23 @@ export default function WydarzeniaPage() {
         if (uczestnicyError) {
           console.error("Błąd zapisu listy uczestników:", uczestnicyError);
           alert(`Wydarzenie zapisane, ale lista uczestników nie: ${uczestnicyError.message}`);
+        } else {
+          // zmiany z czasu edycji (wpłata online, gotówka, rezygnacja) – baza ich nie nadpisała; informujemy administratora
+          const wynik = (uczestnicyWynik && typeof uczestnicyWynik === "object" ? uczestnicyWynik : {}) as {
+            konflikty?: unknown; pominieci?: unknown;
+          };
+          const konflikty = Array.isArray(wynik.konflikty) ? wynik.konflikty.map(String) : [];
+          const pominieci = Array.isArray(wynik.pominieci) ? wynik.pominieci.map(String) : [];
+          const uwagi: string[] = [];
+          if (konflikty.length) {
+            uwagi.push(`Status płatności nie został zmieniony (w czasie edycji zmienił się w bazie, np. wpłata online): ${konflikty.join(", ")}.`);
+          }
+          if (pominieci.length) {
+            uwagi.push(`Te osoby zostały w czasie edycji usunięte z listy (np. rezygnacja) i nie zostały dodane ponownie: ${pominieci.join(", ")}.`);
+          }
+          if (uwagi.length) {
+            alert(`Wydarzenie zapisane. Uwaga:\n\n${uwagi.join("\n\n")}\n\nSprawdź aktualną listę uczestników.`);
+          }
         }
 
         const validProgi = getSortedProgi(

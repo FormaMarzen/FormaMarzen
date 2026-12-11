@@ -945,3 +945,14 @@ odzież – cena kampanii, pusta → 110 zł; wpisowe – kwota edycji, puste �
 edycji zapisywane przy płatności (i używane przez webhook) pochodzą z odpowiedzi funkcji, nie z przeglądarki.
 Gdy funkcji jeszcze nie ma (chwila między wdrożeniem strony a migracją) – płatność jak dotąd. Robot
 `ONLY_ZAKUPY_AUTOPAY` (także w `ONLY_API`). Cofnięcie: `supabase/rollback/20261231250000_zakup_autopay_przygotuj.sql`.
+
+## 11.12.2026 – Wydarzenia: zapis formularza administratora nie kasuje wpłat z czasu edycji
+
+Migracja `20261231252000_wydarzenia_formularz_nie_kasuje_wplat.sql`. `wydarzenie_uczestnicy_zapisz` (nadal tylko
+administrator) dostaje przy każdej osobie `status_przed` – status płatności z chwili otwarcia formularza. Status
+bez zmiany w formularzu → w bazie zostaje stan aktualny (wpłata online, gotówka z czasu edycji nie jest cofana, kwota
+wpłacona i daty wpłat zostają). Status zmieniony w formularzu, a w bazie w tym czasie też inny → zmiana pominięta
+(lista `konflikty` w odpowiedzi). Osoba z formularza, której wiersza już nie ma (rezygnacja / usunięcie w tym czasie),
+nie jest dodawana na nowo (lista `pominieci`). Strona pokazuje administratorowi ostrzeżenie z nazwiskami. Strona bez
+`status_przed` (stara wersja) – status zapisywany jak dotąd, ale usunięci w tym czasie też nie wracają. Robot
+`ONLY_WYDARZENIA_UCZESTNICY` (krok 3c). Cofnięcie: `supabase/rollback/20261231252000_wydarzenia_formularz_nie_kasuje_wplat.sql`.
