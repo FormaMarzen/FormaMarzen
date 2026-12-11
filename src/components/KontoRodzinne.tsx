@@ -105,7 +105,7 @@ function Rejestr({ supabase, klientId, wersja }: { supabase: SupabaseClient; kli
   return (
     <details data-testid="kr-rejestr" className="group" onToggle={e => setOtwarty((e.target as HTMLDetailsElement).open)}>
       <summary className="cursor-pointer list-none text-[11px] font-bold text-slate-500 hover:text-slate-700">
-        📜 Rejestr decyzji <span className="group-open:hidden">▸</span><span className="hidden group-open:inline">▾</span>
+        📜 Rejestr decyzji i działań <span className="group-open:hidden">▸</span><span className="hidden group-open:inline">▾</span>
       </summary>
       <div className="pt-2 space-y-1">
         {wpisy === null ? (
@@ -113,7 +113,8 @@ function Rejestr({ supabase, klientId, wersja }: { supabase: SupabaseClient; kli
         ) : wpisy.length === 0 ? (
           <div className="text-[11px] text-slate-400">Brak wpisów.</div>
         ) : wpisy.map(w => (
-          <div key={w.id} data-testid="kr-rejestr-wpis" className="text-[11px] text-slate-600 border-l-2 border-slate-200 pl-2">
+          <div key={w.id} data-testid="kr-rejestr-wpis" data-akcja={w.akcja}
+            className={`text-[11px] text-slate-600 border-l-2 pl-2 ${w.akcja === 'w_imieniu' ? 'border-amber-400' : 'border-slate-200'}`}>
             <span className="text-slate-400">{dataICzasPL(w.utworzono_at)}</span> – {w.opis}
           </div>
         ))}

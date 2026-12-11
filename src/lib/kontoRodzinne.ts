@@ -208,3 +208,23 @@ export async function wrocNaSwojeKonto(supabase: SupabaseClient): Promise<boolea
   await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
   return false;
 }
+
+// ===================== Część 3: ślad „X w imieniu Y” (płatności, umowy) =====================
+// Kolumnę w_imieniu ustawia wyłącznie baza – gdy działała osoba przełączona na cudze konto.
+export type WImieniu = {
+  kto?: string | null;
+  kto_id?: number | null;
+  wlasciciel?: string | null;
+  wlasciciel_id?: number | null;
+  powiazanie_id?: number | null;
+};
+
+// „Jan Kowalski w imieniu Anny Nowak (konto rodzinne)” albo null, gdy działał sam właściciel konta
+export function opisWImieniu(w: unknown): string | null {
+  if (!w || typeof w !== 'object') return null;
+  const x = w as WImieniu;
+  const kto = String(x.kto || '').trim();
+  if (!kto) return null;
+  const wlasciciel = String(x.wlasciciel || '').trim();
+  return wlasciciel ? `${kto} w imieniu ${wlasciciel} (konto rodzinne)` : `${kto} (konto rodzinne)`;
+}

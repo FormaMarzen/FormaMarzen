@@ -4,6 +4,7 @@
 // (tabela wydarzenia_umowy, wzory w wydarzenia_umowy_wzory). Umowy 12M są osobno (src/lib/umowy.ts).
 
 import { OSWIADCZENIE_DANE, cenaPL, dataICzasPL } from './umowy';
+import { opisWImieniu, type WImieniu } from './kontoRodzinne';
 
 export type StatusUmowyObozu = 'do_podpisu' | 'podpisana' | 'wygasla' | 'zastapiona' | 'rozwiazana';
 
@@ -34,6 +35,8 @@ export type UmowaObozu = {
   podpis_email?: string | null;
   podpis_ip?: string | null;
   podpis_urzadzenie?: string | null;
+  /** konto rodzinne: kto podpisał, będąc przełączonym na konto właściciela (ustawia baza) */
+  w_imieniu?: WImieniu | null;
 };
 
 /** Wynik wydarzenie_umowa_przygotuj (baza). */
@@ -132,6 +135,7 @@ export async function pdfUmowyObozu(u: UmowaObozu): Promise<{ nazwa: string; blo
           wiersz('Zadatek', u.zadatek != null ? cenaPL(u.zadatek) : '—'),
           wiersz('Zawarta (czas serwera)', dataICzasPL(u.podpisano_at)),
           wiersz('Konto w aplikacji', przezLink ? (u.podpis_email || 'bez logowania (link)') : (u.podpis_email || '')),
+          ...(opisWImieniu(u.w_imieniu) ? [wiersz('Podpisał(a) przez konto rodzinne', opisWImieniu(u.w_imieniu) || '')] : []),
           wiersz('Adres IP', u.podpis_ip || ''),
           wiersz('Urządzenie', u.podpis_urzadzenie || ''),
           wiersz('Numer umowy / wzór', `${u.id} / wzór nr ${u.wzor_id}`),
@@ -209,6 +213,8 @@ export type AneksObozu = {
   /** true: kopia ze strony z linkiem – PESEL, dowód i adres zakryte (pełna treść zostaje w klubie). */
   dane_zakryte?: boolean;
   podpis_urzadzenie?: string | null;
+  /** konto rodzinne: kto podpisał, będąc przełączonym na konto właściciela (ustawia baza) */
+  w_imieniu?: WImieniu | null;
 };
 
 // Kolumny do list (bez treści – treść pobierana dopiero do PDF)
@@ -264,6 +270,7 @@ export async function pdfAneksuObozu(a: AneksObozu): Promise<{ nazwa: string; bl
           wiersz('Pozostało do zapłaty', a.reszta != null ? cenaPL(a.reszta) : '—'),
           wiersz('Podpisany (czas serwera)', dataICzasPL(a.podpisano_at)),
           wiersz('Konto w aplikacji', przezLink ? (a.podpis_email || 'bez logowania (link)') : (a.podpis_email || '')),
+          ...(opisWImieniu(a.w_imieniu) ? [wiersz('Podpisał(a) przez konto rodzinne', opisWImieniu(a.w_imieniu) || '')] : []),
           wiersz('Adres IP', a.podpis_ip || ''),
           wiersz('Urządzenie', a.podpis_urzadzenie || ''),
           wiersz('Aneks / umowa / wzór', `nr ${a.numer} (id ${a.id}) / umowa ${a.umowa_id} / wzór nr ${a.wzor_id}`),

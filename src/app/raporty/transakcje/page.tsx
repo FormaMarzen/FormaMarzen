@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
+import { opisWImieniu } from '@/lib/kontoRodzinne';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -31,6 +32,7 @@ interface TransactionItem {
   typKategoria: 'karnet' | 'portfel' | 'wyzwanie' | 'odziez' | 'sklep';
   kwota: number;
   opis: string;
+  wImieniu: string | null;
   rozbicie: PaymentBreakdown;
 }
 
@@ -277,6 +279,7 @@ export default function TransactionsPage() {
           typKategoria: detectCategory(t.typ_operacji || '', t.opis || ''),
           kwota: parsedKwota,
           opis: t.opis || 'Operacja finansowa',
+          wImieniu: opisWImieniu(t.w_imieniu),
           rozbicie: breakdown
         });
       });
@@ -693,6 +696,9 @@ export default function TransactionsPage() {
 
                     <td className="py-4 px-6">
                       <div className="font-medium text-slate-800 leading-snug">{t.opis}</div>
+                      {t.wImieniu && (
+                        <div data-testid="w-imieniu" className="text-[10px] font-bold text-amber-700 mt-1">👥 Wykonał(a): {t.wImieniu}</div>
+                      )}
                       <div className="text-[9px] text-slate-400 font-mono uppercase mt-1">Typ: {t.typOperacji}</div>
                     </td>
                   </tr>

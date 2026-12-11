@@ -4,6 +4,7 @@
 // oraz – jeśli były – korekty danych po podpisie (stare → nowe, kto i kiedy).
 // pdfmake jest już używany w eksporcie HYROX; wczytywany dopiero po kliknięciu „Pobierz PDF”.
 
+import { opisWImieniu } from './kontoRodzinne';
 import {
   NAZWA_RODZAJU,
   NAZWA_TYPU,
@@ -51,6 +52,7 @@ export async function pdfUmowy(u: Umowa, korekty: KorektaUmowy[] = []): Promise<
           wiersz('Opłata miesięczna', cenaPL(u.cena_miesieczna)),
           wiersz('Zawarta (czas serwera)', dataICzasPL(u.podpisano_at)),
           wiersz('Konto w aplikacji', u.podpis_email || ''),
+          ...(opisWImieniu(u.w_imieniu) ? [wiersz('Podpisał(a) przez konto rodzinne', opisWImieniu(u.w_imieniu) || '')] : []),
           wiersz('Adres IP', u.podpis_ip || ''),
           wiersz('Urządzenie', u.podpis_urzadzenie || ''),
           wiersz('Numer umowy / wzór', `${u.id} / wzór nr ${u.wzor_id}`),
