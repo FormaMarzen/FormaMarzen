@@ -1234,6 +1234,115 @@ async function flowWydarzeniaGotowka(browser, shotsDir) {
   }
 }
 
+// Wydarzenia (11.12.2026): rezygnacja uczestnika – przycisk administratora z potwierdzeniem, zwrot (bez / całość / inna
+// kwota, najwyżej wpłata), miejsce wraca do puli, wiadomość na czacie (za dodatkową osobę – do zapisującego),
+// lista „Rezygnacje” z przyciskiem „Zwrócone”. Klubowicz nie widzi przycisku i nie zaznaczy rezygnacji sam.
+async function flowWydarzeniaRezygnacja(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytul = `${stamp()} obóz rezygnacja`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1000', zadatek: '400 zł', status: 'aktywne', data_od: dzisWarszawa(60), data_do: dzisWarszawa(63), zadatek_do: dzisWarszawa(30), reszta_do: dzisWarszawa(40), opis: 'test rezygnacji' }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: rezygnacja – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const [pula] = (await rest('wydarzenia_progi_cenowe', 'post', { wydarzenie_id: wid, cena: '1000', data_od: dzisWarszawa(-2), data_do: dzisWarszawa(20), liczba_miejsc: 5, miejsca_poczatkowe: 5, kolejnosc: 1 }, tokA)) || [];
+    const miejsca = async () => {
+      const [p] = (await rest(`wydarzenia_progi_cenowe?select=liczba_miejsc&id=eq.${pula?.id}`, 'get', undefined, tokA)) || [];
+      return p ? p.liczba_miejsc : null;
+    };
+    const [u1] = (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, klient_id: kid, imie: 'Robot', nazwisko: 'Rezygnujący', status_platnosci: 'zadatek', cena: 1000, wplacono: 400, pula_id: pula?.id, zrodlo: 'admin' }, tokA)) || [];
+    const [u2] = (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, klient_id: null, platnik_id: kid, imie: 'Dodatkowa', nazwisko: 'Osoba', status_platnosci: 'nieoplacone', cena: 1000, wplacono: 0, pula_id: pula?.id, zrodlo: 'admin' }, tokA)) || [];
+    if (!u1?.id || !u2?.id) throw new Error('nie dodano uczestników testowych');
+    const czatK = async () => (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&order=id.desc&limit=5`, 'get', undefined, tokK)) || [];
+
+    // 1. zabezpieczenie: klubowicz nie zaznaczy rezygnacji ani nie odczyta listy rezygnacji; nie widzi przycisku
+    const sam = await rest('rpc/wydarzenie_rezygnacja', 'post', { p_uczestnik_id: u1.id, p_zwrot: 400 }, tokK);
+    const pK = await ctx.newPage();
+    await login(pK, 'klubowicz');
+    await pK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pK);
+    await pK.getByText(tytul).first().click({ timeout: 20000 });
+    await pK.waitForTimeout(2000);
+    const przyciskK = await pK.locator('[data-rezygnacja-otworz]').count();
+    await pK.close().catch(() => {});
+    const nadal = (await rest(`wydarzenia_uczestnicy?select=id&id=eq.${u1.id}`, 'get', undefined, tokA)) || [];
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: klubowicz nie zaznaczy rezygnacji (baza odmawia) i nie widzi przycisku „Rezygnacja”',
+      !(sam && sam.ok) && przyciskK === 0 && nadal.length === 1,
+      { note: `sam ${JSON.stringify(sam).slice(0, 120)} | przyciski ${przyciskK} | uczestnik ${nadal.length}` });
+
+    // 2. administrator: „Rezygnacja” → „Zwrot innej kwoty” – za dużo (500 > 400) odrzucone w oknie, 150 zł przyjęte
+    const pA = await ctx.newPage();
+    pA.on('dialog', dl => dl.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.getByText(tytul).first().click({ timeout: 20000 });
+    const m0 = await miejsca();
+    await pA.locator(`[data-rezygnacja-otworz="${u1.id}"]`).click({ timeout: 15000 });
+    const okno = pA.locator('[data-rezygnacja-okno]');
+    await okno.waitFor({ timeout: 10000 });
+    const oknoTekst = (await okno.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await okno.locator('[data-rezygnacja-wybor="inna"]').check();
+    await okno.locator('[data-rezygnacja-kwota]').fill('500');
+    await okno.locator('[data-rezygnacja-potwierdz]').click();
+    const blad = (await okno.locator('[data-rezygnacja-blad]').innerText({ timeout: 5000 }).catch(() => '')).trim();
+    const poBledzie = (await rest(`wydarzenia_uczestnicy?select=id&id=eq.${u1.id}`, 'get', undefined, tokA)) || [];
+    await okno.locator('[data-rezygnacja-kwota]').fill('150');
+    await okno.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_rezygnacja_okno.png') }).catch(() => {});
+    await okno.locator('[data-rezygnacja-potwierdz]').click();
+    await okno.waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+    await pA.waitForTimeout(1500);
+    const poRez = (await rest(`wydarzenia_uczestnicy?select=id&id=eq.${u1.id}`, 'get', undefined, tokA)) || [];
+    const m1 = await miejsca();
+    const [rez1] = (await rest(`wydarzenia_rezygnacje?select=id,wplacono,zwrot,zwrot_at,klient_id&uczestnik_id=eq.${u1.id}`, 'get', undefined, tokA)) || [];
+    const czat1 = await czatK();
+    record('admin', 'czynność', 'wydarzenia: rezygnacja z innym zwrotem – 500 zł > wpłata 400 zł odrzucone, 150 zł zapisane, uczestnik znika, miejsce wraca do puli (+1), wiadomość na czacie z kwotą zwrotu',
+      /wpłacono: 400 PLN/.test(oknoTekst) && /większy niż wpłata \(400 PLN\)/.test(blad) && poBledzie.length === 1
+        && poRez.length === 0 && m1 === m0 + 1 && Number(rez1?.zwrot) === 150 && Number(rez1?.wplacono) === 400 && Number(rez1?.klient_id) === Number(kid)
+        && czat1.some(c => (c.tresc || '').includes(`Przyjęliśmy Twoją rezygnację z „${tytul}”. Zwrot: 150,00 zł`)),
+      { note: `okno: ${oknoTekst.slice(0, 120)} | błąd: ${blad} | miejsca ${m0}→${m1} | rezygnacja ${JSON.stringify(rez1)} | czat ${JSON.stringify(czat1.map(c => c.tresc).slice(0, 2))}` });
+
+    // 3. dodatkowa osoba bez wpłaty – okno bez wyboru zwrotu, wiadomość do zapisującego
+    await pA.locator(`[data-rezygnacja-otworz="${u2.id}"]`).click({ timeout: 15000 });
+    await okno.waitFor({ timeout: 10000 });
+    const okno2 = (await okno.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const wybory2 = await okno.locator('[data-rezygnacja-wybor]').count();
+    await okno.locator('[data-rezygnacja-potwierdz]').click();
+    await okno.waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+    await pA.waitForTimeout(1500);
+    const m2 = await miejsca();
+    const [rez2] = (await rest(`wydarzenia_rezygnacje?select=id,zwrot,platnik_id&uczestnik_id=eq.${u2.id}`, 'get', undefined, tokA)) || [];
+    const czat2 = await czatK();
+    record('admin', 'czynność', 'wydarzenia: rezygnacja dodatkowej osoby bez wpłaty – bez wyboru zwrotu, miejsce +1, wiadomość do zapisującego',
+      /Brak wpłat/.test(okno2) && wybory2 === 0 && m2 === m1 + 1 && rez2 && Number(rez2.zwrot) === 0 && Number(rez2.platnik_id) === Number(kid)
+        && czat2.some(c => (c.tresc || '') === `Przyjęliśmy rezygnację osoby „Dodatkowa Osoba” z „${tytul}”.`),
+      { note: `okno: ${okno2.slice(0, 100)} | wybory ${wybory2} | miejsca ${m1}→${m2} | rezygnacja ${JSON.stringify(rez2)} | czat ${JSON.stringify(czat2.map(c => c.tresc).slice(0, 2))}` });
+
+    // 4. lista „Rezygnacje”: „do zwrotu 150 PLN” + „Zwrócone” → „zwrócono”; druga osoba „bez zwrotu”
+    const lista = pA.locator('[data-rezygnacje]');
+    await lista.waitFor({ timeout: 15000 });
+    const listaPrzed = (await lista.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await lista.locator(`[data-rezygnacja-zwrocone="${rez1?.id}"]`).click({ timeout: 10000 });
+    await lista.locator(`[data-rezygnacja-wiersz="${rez1?.id}"] [data-rezygnacja-zwrocono]`).waitFor({ timeout: 15000 }).catch(() => {});
+    const listaPo = (await lista.innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await lista.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_rezygnacje_lista.png') }).catch(() => {});
+    const [rez1po] = (await rest(`wydarzenia_rezygnacje?select=zwrot_at&id=eq.${rez1?.id}`, 'get', undefined, tokA)) || [];
+    const ponownie = await rest('rpc/wydarzenie_rezygnacja_zwrot_oznacz', 'post', { p_id: rez1?.id }, tokA);
+    const listaK = (await rest(`wydarzenia_rezygnacje?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK)) || [];
+    record('admin', 'czynność', 'wydarzenia: lista „Rezygnacje” – „do zwrotu 150 PLN”, „Zwrócone” zapisuje zwrot (drugi raz odmowa), „bez zwrotu” przy osobie bez wpłaty; klubowicz listy nie odczyta',
+      /Rezygnacje \(2\)/i.test(listaPrzed) && /do zwrotu 150 PLN/.test(listaPrzed) && /bez zwrotu/.test(listaPrzed)
+        && /zwrócono 150 PLN/.test(listaPo) && !!rez1po?.zwrot_at && ponownie && ponownie.ok === false && Array.isArray(listaK) && listaK.length === 0,
+      { note: `przed: ${listaPrzed.slice(0, 200)} | po: ${listaPo.slice(0, 200)} | zwrot_at ${rez1po?.zwrot_at} | ponownie ${JSON.stringify(ponownie)} | klubowicz ${JSON.stringify(listaK).slice(0, 80)}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_rezygnacja_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: rezygnacja – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia krok B (10.12.2026): umowa obozu podpisywana w aplikacji przy zapisie – po rezerwacji miejsca, przed zapłatą.
 // Wydarzenie testowe z wzorem umowy: „Zapłać zadatek” otwiera umowę (bank nie startuje), zabezpieczenia w bazie
 // (bez podpisu nie ma płatności online ani gotówki), podpis → PDF → zapłata, gotówka po podpisie, zmiana ceny przed
@@ -8579,7 +8688,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -8615,6 +8724,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE) await flowWydarzeniaZapisOnline(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_REZYGNACJA) await flowWydarzeniaRezygnacja(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_UMOWA) await flowWydarzeniaUmowaObozu(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_LINKI) await flowWydarzeniaLinki(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_LINKI_WYGAS) await flowWydarzeniaLinkiWygas(b, shotsDir, Number(process.env.ONLY_WYDARZENIA_LINKI_WYGAS));
@@ -8855,6 +8965,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaPuleMiejsca(browser, shotsDir);
   await flowWydarzeniaZapisOnline(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
+  await flowWydarzeniaRezygnacja(browser, shotsDir);
   await flowWydarzeniaKilkaOsob(browser, shotsDir);
   await flowWydarzeniaKoszulkaBonus(browser, shotsDir);
   await flowSprzedazBaner(browser, shotsDir);

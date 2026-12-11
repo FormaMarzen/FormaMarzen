@@ -134,6 +134,26 @@ const formatTerminPL = (iso: string) => new Date(iso).toLocaleString("pl-PL", {
   timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit"
 });
 
+// Rezygnacja uczestnika (administrator): ślad po usuniętym uczestniku i decyzja o zwrocie
+type RezygnacjaUczestnika = {
+  id: number;
+  wydarzenie_id: number | null;
+  imie: string | null;
+  nazwisko: string | null;
+  klient_id: number | null;
+  platnik_id: number | null;
+  wplacono: number | null;
+  zwrot: number | null;
+  zwrot_at: string | null;
+  utworzono_at: string;
+};
+
+// Kwota z groszami, gdy nie jest pełna (np. 250 PLN, 249,50 PLN)
+const kwotaPLN = (n: number): string => {
+  const r = Math.round(Number(n) * 100) / 100;
+  return Number.isInteger(r) ? `${r} PLN` : `${r.toFixed(2).replace(".", ",")} PLN`;
+};
+
 // Umowa dodatkowej osoby widziana przez administratora (krok C: podpis przez link, rozliczenie po wygaśnięciu)
 type UmowaDodatkowejAdmin = {
   id: number;
@@ -413,6 +433,11 @@ export default function WydarzeniaPage() {
   const [oknoAneksu, setOknoAneksu] = useState<{ id: number; tytul: string } | null>(null);
   const [oknoPrzygotujAneks, setOknoPrzygotujAneks] = useState<{ wzorId: string; dataOd: string; godzOd: string; dataDo: string; godzDo: string; terminDoplaty: string } | null>(null);
   const [przygotowujeAneks, setPrzygotowujeAneks] = useState(false);
+  // rezygnacja uczestnika (administrator): lista rezygnacji, okno potwierdzenia; null = baza bez tej zmiany (funkcja ukryta)
+  const [rezygnacje, setRezygnacje] = useState<RezygnacjaUczestnika[] | null>(null);
+  const [oknoRezygnacji, setOknoRezygnacji] = useState<{ rowId: number; osoba: string; wplacono: number; wybor: "brak" | "calosc" | "inna"; kwota: string } | null>(null);
+  const [zapisujeRezygnacje, setZapisujeRezygnacje] = useState(false);
+  const [bladRezygnacji, setBladRezygnacji] = useState<string | null>(null);
   const [bladAneksu, setBladAneksu] = useState<string | null>(null);
   const [oknoUmowyObozu, setOknoUmowyObozu] = useState<{ dalejTekst?: string; dalejInfo?: string; onDalej?: () => void } | null>(null);
   const [klienciBaza, setKlienciBaza] = useState<KlientBaza[]>([]);
@@ -695,6 +720,11 @@ export default function WydarzeniaPage() {
           .select("id, wydarzenie_id, uczestnik_id, status, szczegoly, platnik_id, podpis_wazny_do, przepadlo, do_zwrotu, zwrot_at, status_zmiana_at")
           .not("platnik_id", "is", null).order("id", { ascending: true });
         setUmowyDodatkowychAdmin(!bladDodatkowych && Array.isArray(dodatkowe) ? dodatkowe as unknown as UmowaDodatkowejAdmin[] : []);
+        // rezygnacje uczestników; baza bez tej zmiany (błąd) – przycisk i lista ukryte
+        const { data: rez, error: bladRez } = await supabase.from("wydarzenia_rezygnacje")
+          .select("id, wydarzenie_id, imie, nazwisko, klient_id, platnik_id, wplacono, zwrot, zwrot_at, utworzono_at")
+          .order("utworzono_at", { ascending: false });
+        setRezygnacje(!bladRez && Array.isArray(rez) ? rez as unknown as RezygnacjaUczestnika[] : null);
       }
       setCurrentUserEmail(cleanEmail);
       
@@ -1667,6 +1697,44 @@ export default function WydarzeniaPage() {
     if (!isAdmin) return;
     if (!confirm(`Potwierdzić zwrot ${formatCenaZl(Number(m.do_zwrotu))} za: ${nazwaOsobyUmowy(m.szczegoly?.osoba)}?`)) return;
     const { data, error } = await supabase.rpc("wydarzenie_zwrot_oznacz", { p_umowa_id: m.id });
+    if (error || !data?.ok) alert(error?.message || data?.powod || "Nie udało się zapisać zwrotu.");
+    await fetchData();
+  };
+
+  // Administrator: rezygnacja uczestnika (zwrot: bez / całość wpłaty / inna kwota), miejsce wraca do puli
+  const handleRezygnacjaPotwierdz = async () => {
+    if (!isAdmin || !oknoRezygnacji) return;
+    const o = oknoRezygnacji;
+    let zwrot = 0;
+    if (o.wplacono > 0 && o.wybor === "calosc") zwrot = o.wplacono;
+    if (o.wplacono > 0 && o.wybor === "inna") {
+      const k = Number(o.kwota.replace(",", ".").replace(/\s/g, ""));
+      if (!o.kwota.trim() || !Number.isFinite(k) || k < 0) { setBladRezygnacji("Wpisz kwotę zwrotu."); return; }
+      if (k > o.wplacono) { setBladRezygnacji(`Zwrot nie może być większy niż wpłata (${kwotaPLN(o.wplacono)}).`); return; }
+      zwrot = Math.round(k * 100) / 100;
+    }
+    setZapisujeRezygnacje(true);
+    setBladRezygnacji(null);
+    try {
+      const { data, error } = await supabase.rpc("wydarzenie_rezygnacja", { p_uczestnik_id: o.rowId, p_zwrot: zwrot });
+      if (error) throw new Error(error.message);
+      const w = data as { ok?: boolean; powod?: string } | null;
+      if (!w?.ok) { setBladRezygnacji(w?.powod || "Nie udało się zapisać rezygnacji."); return; }
+      setOknoRezygnacji(null);
+      await fetchData();
+    } catch (err) {
+      setBladRezygnacji(err instanceof Error ? err.message : "Nie udało się zapisać rezygnacji.");
+    } finally {
+      setZapisujeRezygnacje(false);
+    }
+  };
+
+  // Administrator: zwrot po rezygnacji oddany („Zwrócone”)
+  const handleRezygnacjaZwrocone = async (r: RezygnacjaUczestnika) => {
+    if (!isAdmin) return;
+    const osoba = `${r.imie || ""} ${r.nazwisko || ""}`.trim() || "uczestnik";
+    if (!confirm(`Potwierdzić zwrot ${kwotaPLN(Number(r.zwrot))} dla: ${osoba}?`)) return;
+    const { data, error } = await supabase.rpc("wydarzenie_rezygnacja_zwrot_oznacz", { p_id: r.id });
     if (error || !data?.ok) alert(error?.message || data?.powod || "Nie udało się zapisać zwrotu.");
     await fetchData();
   };
@@ -3364,6 +3432,44 @@ export default function WydarzeniaPage() {
                 );
               })()}
 
+              {/* ADMINISTRATOR: REZYGNACJE UCZESTNIKÓW (kto, kiedy, ile wpłacił, ile do zwrotu) */}
+              {isAdmin && selectedEvent && rezygnacje !== null && (() => {
+                const lista = rezygnacje.filter(r => Number(r.wydarzenie_id) === Number(selectedEvent.id));
+                if (lista.length === 0) return null;
+                return (
+                  <div data-rezygnacje className="bg-white p-5 sm:p-6 rounded-2xl sm:rounded-3xl shadow-sm border border-rose-200 space-y-2">
+                    <h3 className="font-black text-xs sm:text-sm text-rose-900 uppercase tracking-widest">🚪 Rezygnacje ({lista.length})</h3>
+                    {lista.map(r => {
+                      const osoba = `${r.imie || ""} ${r.nazwisko || ""}`.trim() || "uczestnik";
+                      const platnik = r.platnik_id && !r.klient_id ? klienciBaza.find(k => Number(k.id) === Number(r.platnik_id)) : null;
+                      const zwrot = Number(r.zwrot ?? 0);
+                      return (
+                        <div key={r.id} data-rezygnacja-wiersz={r.id} className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800 bg-rose-50/60 border border-rose-100 rounded-xl px-3 py-2">
+                          <span className="min-w-0">
+                            {osoba}
+                            {r.platnik_id && !r.klient_id && (
+                              <span className="text-slate-500 font-medium"> · zapisał(a): {platnik ? `${platnik.imie} ${platnik.nazwisko}`.trim() : `klubowicz nr ${r.platnik_id}`}</span>
+                            )}
+                            <span className="text-slate-500 font-medium"> · {formatTerminPL(r.utworzono_at)} · wpłacono {kwotaPLN(Number(r.wplacono ?? 0))}</span>
+                          </span>
+                          {zwrot <= 0 ? (
+                            <span data-rezygnacja-bez-zwrotu className="text-slate-500 text-[11px] font-black">bez zwrotu</span>
+                          ) : r.zwrot_at ? (
+                            <span data-rezygnacja-zwrocono className="text-emerald-700 text-[11px] font-black">✅ zwrócono {kwotaPLN(zwrot)} ({formatTerminPL(r.zwrot_at)})</span>
+                          ) : (
+                            <span className="flex items-center gap-2">
+                              <span className="text-rose-700 font-black">do zwrotu {kwotaPLN(zwrot)}</span>
+                              <button type="button" data-rezygnacja-zwrocone={r.id} onClick={() => handleRezygnacjaZwrocone(r)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black">Zwrócone</button>
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+
               {/* KOMPAKTOWA LISTA UCZESTNIKÓW */}
               {(selectedEvent?.uczestnicy || []).length > 0 && (
                 <div className="bg-white p-5 sm:p-8 rounded-2xl sm:rounded-3xl shadow-sm border border-sky-100 space-y-4">
@@ -3492,6 +3598,19 @@ export default function WydarzeniaPage() {
                                     💵 {(u.wplacono ?? 0) > 0 ? "reszta" : "całość"} {formatCenaZl(doZaplaty)}
                                   </button>
                                 </div>
+                              )}
+                              {isAdmin && u.rowId && rezygnacje !== null && (
+                                <button type="button" data-rezygnacja-otworz={u.rowId}
+                                  onClick={() => {
+                                    setBladRezygnacji(null);
+                                    setOknoRezygnacji({
+                                      rowId: Number(u.rowId), osoba: `${u.imie || ""} ${u.nazwisko || ""}`.trim() || "uczestnik",
+                                      wplacono: Math.round(Number(u.wplacono ?? 0) * 100) / 100, wybor: "brak", kwota: "",
+                                    });
+                                  }}
+                                  className="mt-1 px-1.5 py-0.5 rounded-md text-[10px] font-black border border-rose-300 bg-white text-rose-800 hover:bg-rose-50">
+                                  🚪 Rezygnacja
+                                </button>
                               )}
                             </div>
                           </div>
@@ -3979,6 +4098,54 @@ export default function WydarzeniaPage() {
           onZamknij={() => { setOknoUmowyObozu(null); fetchData(); }}
           onDalej={() => oknoUmowyObozu.onDalej?.()}
         />
+      )}
+
+      {isAdmin && oknoRezygnacji && selectedEvent && (
+        <div data-rezygnacja-okno className="fixed inset-0 z-[90] bg-slate-950/70 flex items-center justify-center p-3 sm:p-6">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-5 space-y-3">
+            <h3 className="font-black text-sm text-rose-900 uppercase tracking-widest">🚪 Rezygnacja – {oknoRezygnacji.osoba}</h3>
+            <p className="text-xs text-slate-700 font-bold">{selectedEvent.tytul} · wpłacono: {kwotaPLN(oknoRezygnacji.wplacono)}</p>
+            {oknoRezygnacji.wplacono > 0 ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-black text-slate-800">Zwrot pieniędzy:</p>
+                {([
+                  ["brak", "Bez zwrotu"],
+                  ["calosc", `Zwrot całej wpłaty (${kwotaPLN(oknoRezygnacji.wplacono)})`],
+                  ["inna", "Zwrot innej kwoty"],
+                ] as const).map(([w, opis]) => (
+                  <label key={w} className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input type="radio" name="rezygnacja-wybor" data-rezygnacja-wybor={w} checked={oknoRezygnacji.wybor === w}
+                      onChange={() => setOknoRezygnacji({ ...oknoRezygnacji, wybor: w })} />
+                    {opis}
+                  </label>
+                ))}
+                {oknoRezygnacji.wybor === "inna" && (
+                  <label className="block text-xs font-bold text-slate-700">Kwota zwrotu (zł)
+                    <input type="text" inputMode="decimal" data-rezygnacja-kwota value={oknoRezygnacji.kwota}
+                      onChange={(e) => setOknoRezygnacji({ ...oknoRezygnacji, kwota: e.target.value })}
+                      className="mt-1 w-full border border-slate-300 rounded-lg px-2 py-2 text-sm" />
+                  </label>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600 font-medium">Brak wpłat – nie ma czego zwracać.</p>
+            )}
+            <p className="text-[11px] text-slate-600 font-medium leading-snug">
+              Uczestnik zniknie z listy, a jego miejsce wróci do puli. Umowa obozu przestanie obowiązywać, niepodpisany aneks zostanie anulowany.
+              Uczestnik (a za dodatkową osobę – zapisujący) dostanie wiadomość na czacie z informacją o zwrocie.
+              Zwrot oznaczysz potem w liście „Rezygnacje” przyciskiem „Zwrócone”.
+            </p>
+            {bladRezygnacji && <p data-rezygnacja-blad className="text-xs text-rose-700 font-bold">{bladRezygnacji}</p>}
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button type="button" onClick={() => { setOknoRezygnacji(null); setBladRezygnacji(null); }}
+                className="px-3 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-black">Anuluj</button>
+              <button type="button" data-rezygnacja-potwierdz disabled={zapisujeRezygnacje} onClick={handleRezygnacjaPotwierdz}
+                className="px-3 py-2 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white text-xs font-black">
+                {zapisujeRezygnacje ? "Zapisuję…" : "Potwierdzam rezygnację"}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {isAdmin && oknoPrzygotujAneks && selectedEvent && (

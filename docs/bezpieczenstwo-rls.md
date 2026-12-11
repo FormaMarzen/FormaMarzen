@@ -894,3 +894,15 @@ lista rezerwowa się nie liczy; 10 dni bez obecności od zakupu / ostatniego tre
 przyszłe zajęcia nie chroni) i `medicover_usun` – treść wiadomości w czacie zależna od powodu. Harmonogram, strażnik
 profilu i wypisywanie z przyszłych zajęć bez zmian. Tekst powiadomienia push (`/api/medicover`) obejmuje oba powody.
 Cofnięcie: `supabase/rollback/20261231239000_medicover_7_10_dni.sql` (przywraca 14 / 21 dni).
+
+## 11.12.2026 – Wydarzenia: rezygnacja uczestnika
+
+Migracja `20261231242000_wydarzenia_rezygnacja.sql`. Nowa tabela `wydarzenia_rezygnacje` (ślad: kto, kiedy, ile
+wpłacił, ile do zwrotu, kiedy zwrócono). RLS: odczyt tylko `is_admin()`; zapis wprost – nikt (bez INSERT/UPDATE/DELETE
+dla `anon`/`authenticated`), tylko funkcje. Funkcje dla zalogowanych, obie sprawdzają `is_admin()`:
+`wydarzenie_rezygnacja(p_uczestnik_id, p_zwrot)` – zwrot od 0 do kwoty wpłaconej; zapisuje rezygnację, usuwa
+uczestnika (umowa i aneks – istniejące wyzwalacze), oddaje miejsce do jego puli (+1) i uruchamia
+`wydarzenia_pule_przenies` (pula po terminie – miejsce do następnej); wiadomość na czacie do uczestnika, a za
+dodatkową osobę – do zapisującego, z informacją o zwrocie. `wydarzenie_rezygnacja_zwrot_oznacz(p_id)` – „Zwrócone”
+(raz, tylko gdy jest kwota do zwrotu). Robot `ONLY_WYDARZENIA_REZYGNACJA`.
+Cofnięcie: `supabase/rollback/20261231242000_wydarzenia_rezygnacja.sql` (funkcje; tabela z historią zostaje).
