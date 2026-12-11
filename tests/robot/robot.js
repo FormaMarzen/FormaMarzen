@@ -3311,12 +3311,15 @@ async function flowZakupyAutopay() {
     const redukcja = (amount, orderId, tok, edycja = ed.id) => init({ amount, orderId, userId: kid, description: 'Wpisowe (robot)', email: ACCOUNTS.klubowicz.email, type: 'redukcja_fee', edycja_id: edycja }, tok);
     const r1 = await redukcja(30, `ROBOT-ZAK-R1-${ts}`, tokK);
     const r2 = await redukcja(33, `ROBOT-ZAK-R2-${ts}`, tokK);
-    const r3 = await redukcja(33, `ROBOT-ZAK-R3-${ts}`, tokT);
+    // trener za klubowicza: sprawdzenie w bazie (zapis płatności za kogoś robi serwer kluczem serwera – lokalnie go nie ma)
+    const r3 = await rest('rpc/zakup_autopay_przygotuj', 'post', { p_rodzaj: 'redukcja', p_id: String(ed.id), p_klient_id: kid, p_kwota: 33 }, tokT);
+    const [innyK] = (await rest(`klienci?select=id&id=neq.${kid}&"E-mail"=neq.${ACCOUNTS.trener.email}&limit=1`, 'get', undefined, tokA)) || [];
+    const r4 = await rest('rpc/zakup_autopay_przygotuj', 'post', { p_rodzaj: 'redukcja', p_id: String(ed.id), p_klient_id: innyK?.id ?? 0, p_kwota: 33 }, tokK);
     const pr2 = await platnosc(`ROBOT-ZAK-R2-${ts}`);
-    record('klubowicz', 'zabezpieczenie', 'K1b wyzwanie: zła kwota wpisowego odrzucona; wpisowe edycji przyjęte (klubowicz i trener za klubowicza), numer edycji z bazy',
-      r1.status === 400 && /kwota nie zgadza/.test(r1.body.error || '') && r2.status === 200 && r3.status === 200
+    record('klubowicz', 'zabezpieczenie', 'K1b wyzwanie: zła kwota wpisowego odrzucona; wpisowe edycji przyjęte, numer edycji z bazy; trener może zapłacić za klubowicza, klubowicz za kogoś innego – nie',
+      r1.status === 400 && /kwota nie zgadza/.test(r1.body.error || '') && r2.status === 200 && r3?.ok === true && r4?.ok === false
         && Number(pr2?.amount) === 33 && Number(pr2?.gateway_response?.edycja_id) === Number(ed.id),
-      { note: `${r1.status} ${r1.body.error || ''} | ${r2.status} ${r2.body.error || ''} | trener ${r3.status} ${r3.body.error || ''} | edycja ${pr2?.gateway_response?.edycja_id}` });
+      { note: `${r1.status} ${r1.body.error || ''} | ${r2.status} ${r2.body.error || ''} | trener ${JSON.stringify(r3)} | za innego ${JSON.stringify(r4)} | edycja ${pr2?.gateway_response?.edycja_id}` });
 
     // 4. doładowanie portfela – bez zmian (dowolna kwota)
     const w = await init({ amount: 15, orderId: `ROBOT-ZAK-W-${ts}`, userId: kid, description: 'Doładowanie (robot)', email: ACCOUNTS.klubowicz.email, type: 'wallet_topup' }, tokK);
