@@ -1928,6 +1928,112 @@ async function flowKontoRodzinne(browser, shotsDir) {
   }
 }
 
+// Konto rodzinne – część 2 (11.12.2026, ONLY_KONTO_RODZINNE_PRZELACZ): trener z dostępem do konta klubowicza
+// przełącza się na nie (strona główna „Przełącz użytkownika”), widzi pasek „Jesteś na koncie…”, ustawienia konta rodzinnego
+// są zablokowane, „Wróć na swoje konto”; drugie przełączenie z profilu, klubowicz wycofuje dostęp → sesja od razu odrzucona,
+// aplikacja trenera sama wraca na jego konto.
+async function flowKontoRodzinnePrzelacz(browser, shotsDir) {
+  const tokT = await tokenFor('trener'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const moje = async tok => (await rest('rpc/konto_rodzinne_moje', 'post', {}, tok)) || {};
+  const otwarteTrenera = async () => ((await moje(tokT)).zarzadzam || []).filter(p => p.osoba?.id === kid && ['zaproszenie', 'aktywne'].includes(p.status));
+  const sprzataj = async () => { for (const p of await otwarteTrenera()) await rest('rpc/konto_rodzinne_zakoncz', 'post', { p_id: p.id }, tokT); };
+  const rejestr = async id => { const r = await rest('rpc/konto_rodzinne_rejestr', 'post', { p_id: id }, tokK); return Array.isArray(r) ? r.map(w => w.akcja) : []; };
+  const ctxT = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const tokenStrony = page => page.evaluate(() => {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || '';
+      if (k.startsWith('sb-') && k.endsWith('-auth-token')) { try { return JSON.parse(localStorage.getItem(k) || '{}').access_token || ''; } catch { return ''; } }
+    }
+    return '';
+  });
+  const menuKlubowicza = async page => (await page.locator('aside a[href="/karnet"]').count()) > 0;
+  try {
+    await sprzataj();
+    const pr = await rest('rpc/konto_rodzinne_popros', 'post', { p_wlasciciel_id: kid }, tokT);
+    const P = pr?.id;
+    const akc = await rest('rpc/konto_rodzinne_odpowiedz', 'post', { p_id: P, p_akceptuj: true, p_oswiadczenie: true }, tokK);
+    if (!P || akc?.status !== 'aktywne') throw new Error(`przygotowanie: ${JSON.stringify(pr).slice(0, 80)} ${JSON.stringify(akc).slice(0, 80)}`);
+
+    // 1. strona główna trenera: „Przełącz użytkownika” → konto klubowicza, pasek „Jesteś na koncie…”
+    const pT = await ctxT.newPage();
+    const komT = [];
+    pT.on('dialog', d => { komT.push(d.message()); d.accept().catch(() => {}); });
+    await login(pT, 'trener');
+    const menuTreneraPrzed = await menuKlubowicza(pT);
+    const kafel = pT.locator('[data-testid="kr-przelacz-uzytkownika"]');
+    await kafel.waitFor({ timeout: 20000 });
+    await kafel.locator(`[data-testid="kr-przelacz-glowna-${P}"]`).click();
+    const pasek = pT.locator('[data-testid="kr-pasek"]');
+    await pasek.waitFor({ timeout: 30000 });
+    const nazwaPaska = await pT.locator('[data-testid="kr-pasek-nazwa"]').innerText().catch(() => '');
+    await pT.locator('aside a[href="/karnet"]').first().waitFor({ state: 'attached', timeout: 20000 }).catch(() => {});
+    const menuPo = await menuKlubowicza(pT);
+    const kafelPo = await pT.locator('[data-testid="kr-przelacz-uzytkownika"]').count();
+    await pT.screenshot({ path: path.join(shotsDir, 'trener_konto_rodzinne_przelaczony.png') }).catch(() => {});
+    const r1 = await rejestr(P);
+    record('trener', 'czynność', 'konto rodzinne: strona główna „Przełącz użytkownika” → konto klubowicza (pasek „Jesteś na koncie…”, menu klubowicza, wpis w rejestrze)',
+      !menuTreneraPrzed && /Klient/.test(nazwaPaska) && menuPo && kafelPo === 0 && r1.includes('przelaczenie'),
+      { note: `menu przed ${menuTreneraPrzed} | pasek „${nazwaPaska}” | menu klubowicza ${menuPo} | kafel po ${kafelPo} | rejestr ${r1.join(',')} | komunikaty ${JSON.stringify(komT).slice(0, 120)}` });
+
+    // 2. po przełączeniu: ustawienia konta rodzinnego zablokowane (profil + baza)
+    await pT.locator('button[title="Menu użytkownika"]').first().click({ timeout: 10000 });
+    await pT.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 });
+    const zablok = pT.locator('[data-testid="kr-zablokowane"]');
+    await zablok.waitFor({ timeout: 15000 }).catch(() => {});
+    const zablokWidac = await zablok.count();
+    const sekcja = await pT.locator('[data-testid="kr-sekcja"]').count();
+    const tokS = await tokenStrony(pT);
+    const zBazy = await rest('rpc/konto_rodzinne_zakoncz', 'post', { p_id: P }, tokS);
+    record('trener', 'prywatność', 'konto rodzinne: po przełączeniu w profilu nie ma ustawień konta rodzinnego, a baza odrzuca ich zmianę',
+      zablokWidac === 1 && sekcja === 0 && !!tokS && !(zBazy && zBazy.ok),
+      { note: `zablokowane ${zablokWidac} | sekcja ${sekcja} | token ${tokS ? 'jest' : 'brak'} | baza ${JSON.stringify(zBazy).slice(0, 120)}` });
+    await pT.keyboard.press('Escape').catch(() => {});
+
+    // 3. „Wróć na swoje konto” → konto trenera, stary token odrzucony
+    await pT.goto(`${BASE_URL}/`);
+    await pT.locator('[data-testid="kr-wroc"]').click({ timeout: 20000 });
+    await pT.waitForURL(u => !/\/login/.test(String(u)), { timeout: 20000 }).catch(() => {});
+    await pT.locator('[data-testid="kr-przelacz-uzytkownika"]').waitFor({ timeout: 30000 }).catch(() => {});
+    const pasekPoPowrocie = await pT.locator('[data-testid="kr-pasek"]').count();
+    const menuPoPowrocie = await menuKlubowicza(pT);
+    const staryToken = await rest(`klienci?select=id&id=eq.${kid}`, 'get', undefined, tokS);
+    const r3 = await rejestr(P);
+    record('trener', 'czynność', 'konto rodzinne: „Wróć na swoje konto” – z powrotem konto trenera, sesja przełączenia odrzucana, wpis „powrót” w rejestrze',
+      pasekPoPowrocie === 0 && !menuPoPowrocie && !Array.isArray(staryToken) && r3.includes('powrot'),
+      { note: `pasek ${pasekPoPowrocie} | menu klubowicza ${menuPoPowrocie} | stary token ${JSON.stringify(staryToken).slice(0, 100)} | rejestr ${r3.join(',')}` });
+
+    // 4. przełączenie z profilu, potem klubowicz wycofuje dostęp → aplikacja trenera sama wraca na jego konto
+    await pT.locator('button[title="Menu użytkownika"]').first().click({ timeout: 10000 });
+    await pT.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 });
+    await pT.locator(`[data-testid="kr-przelacz-${P}"]`).click({ timeout: 15000 });
+    await pT.locator('[data-testid="kr-pasek"]').waitFor({ timeout: 30000 });
+    const tokS2 = await tokenStrony(pT);
+    const wyc = await rest('rpc/konto_rodzinne_zakoncz', 'post', { p_id: P }, tokK);
+    const odrzucony = await rest(`klienci?select=id&id=eq.${kid}`, 'get', undefined, tokS2);
+    komT.length = 0;
+    await pT.evaluate(() => window.dispatchEvent(new Event('focus')));
+    for (let i = 0; i < 30 && !komT.some(m => /został zakończony/.test(m)); i++) await pT.waitForTimeout(500);
+    await pT.waitForLoadState('load').catch(() => {});
+    await pT.locator('[data-testid="kr-pasek"]').waitFor({ state: 'detached', timeout: 20000 }).catch(() => {});
+    await pT.waitForTimeout(1500);
+    const pasekPoWyc = await pT.locator('[data-testid="kr-pasek"]').count();
+    const tokPo = await tokenStrony(pT);
+    const ktoPo = tokPo ? await rest('rpc/konto_rodzinne_moje', 'post', {}, tokPo) : null;
+    const [trener] = (await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokT)) || [];
+    await pT.screenshot({ path: path.join(shotsDir, 'trener_konto_rodzinne_po_wycofaniu.png') }).catch(() => {});
+    record('trener', 'czynność', 'konto rodzinne: przełączenie z profilu; klubowicz wycofuje dostęp → sesja od razu odrzucona, aplikacja wraca na konto trenera z komunikatem',
+      wyc?.status === 'wycofane' && !Array.isArray(odrzucony) && komT.some(m => /został zakończony/.test(m)) && pasekPoWyc === 0 && !!trener && ktoPo?.ja === trener.id,
+      { note: `wycofanie ${JSON.stringify(wyc).slice(0, 60)} | token po wycofaniu ${JSON.stringify(odrzucony).slice(0, 80)} | komunikaty ${JSON.stringify(komT).slice(0, 160)} | pasek ${pasekPoWyc} | konto po ${ktoPo?.ja} (trener ${trener?.id})` });
+  } catch (e) {
+    for (const [i, pg] of ctxT.pages().entries()) await pg.screenshot({ path: path.join(shotsDir, `konto_rodzinne_przelacz_blad_${i}.png`) }).catch(() => {});
+    record('trener', 'czynność', 'konto rodzinne: przełączanie – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxT.close().catch(() => {});
+    await sprzataj().catch(() => {});
+  }
+}
+
 // Wydarzenia – luka 3 (11.12.2026, ONLY_WYDARZENIA_DRUK): administrator drukuje listę uczestników (nowe okno z tabelą:
 // imię i nazwisko, telefon, wpłata, do zapłaty, kto zapisał, obecność; osobno koszulki). Klubowicz nie ma przycisku.
 async function flowWydarzeniaDruk(browser, shotsDir) {
@@ -10153,7 +10259,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -10197,6 +10303,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_DRUK) await flowWydarzeniaDruk(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NIEPELNOLETNI) await flowWydarzeniaNiepelnoletni(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE) await flowKontoRodzinne(b, shotsDir);
+    if (process.env.ONLY_KONTO_RODZINNE_PRZELACZ) await flowKontoRodzinnePrzelacz(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10459,6 +10566,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaDruk(browser, shotsDir);
   await flowWydarzeniaNiepelnoletni(browser, shotsDir);
   await flowKontoRodzinne(browser, shotsDir);
+  await flowKontoRodzinnePrzelacz(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);

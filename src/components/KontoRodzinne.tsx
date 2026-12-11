@@ -4,14 +4,15 @@
 // Klubowicz prosi o dostęp do konta innej osoby; ta osoba w swoim profilu (albo na stronie głównej)
 // akceptuje z oświadczeniem albo odrzuca. Każda strona może w każdej chwili zakończyć powiązanie.
 // Administrator widzi powiązania klienta i może je usunąć. Rejestr decyzji zapisuje baza.
-// Przełączanie na konto drugiej osoby – część 2 (osobna zmiana).
+// Część 2: „Przełącz na to konto” przy aktywnym dostępie; po przełączeniu ustawienia konta rodzinnego są zablokowane.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { dataICzasPL } from '@/lib/umowy';
 import {
   NAZWA_STATUSU, OSWIADCZENIE_KONTA_RODZINNEGO, nazwaOsoby, otwarte,
-  odpowiedz, pobierzAdmin, pobierzMoje, pobierzRejestr, popros, szukajOsob, usunAdmin, zakoncz,
+  jestPrzelaczony, odpowiedz, pobierzAdmin, pobierzMoje, pobierzRejestr, popros, przelaczNaKonto, stanPrzelaczenia,
+  szukajOsob, usunAdmin, zakoncz,
   type KontoRodzinneListy, type KontoRodzinneOsoba, type KontoRodzinnePowiazanie, type KontoRodzinneWpis,
 } from '@/lib/kontoRodzinne';
 
@@ -70,6 +71,26 @@ export function ProsbaDoMnie({ supabase, p, onZmiana }: { supabase: SupabaseClie
   );
 }
 
+/** „Przełącz na to konto” – po sukcesie aplikacja otwiera się od nowa na koncie tej osoby. */
+export function PrzyciskPrzelacz({ supabase, p, testId, duzy }: { supabase: SupabaseClient; p: KontoRodzinnePowiazanie; testId: string; duzy?: boolean }) {
+  const [trwa, setTrwa] = useState(false);
+  const kto = nazwaOsoby(p.osoba);
+  const przelacz = async () => {
+    setTrwa(true);
+    const w = await przelaczNaKonto(supabase, p.id);
+    if (!w.ok) { setTrwa(false); alert(w.powod); return; }
+    window.location.href = '/';
+  };
+  return (
+    <button type="button" data-testid={testId} disabled={trwa} onClick={przelacz}
+      className={duzy
+        ? 'w-full sm:w-auto bg-sky-700 hover:bg-sky-800 text-white font-black px-4 py-2.5 rounded-xl text-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2'
+        : 'bg-sky-600 hover:bg-sky-700 text-white font-black px-3 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50 shrink-0'}>
+      {trwa ? 'Przełączanie…' : duzy ? <>🔄 Przełącz na konto: {kto}</> : 'Przełącz na to konto'}
+    </button>
+  );
+}
+
 function Rejestr({ supabase, klientId, wersja }: { supabase: SupabaseClient; klientId?: number; wersja: number }) {
   const [otwarty, setOtwarty] = useState(false);
   const [wpisy, setWpisy] = useState<KontoRodzinneWpis[] | null>(null);
@@ -117,18 +138,29 @@ export default function KontoRodzinne({ supabase, tryb, klientId }: Props) {
   const [szukane, setSzukane] = useState<{ tekst: string; lista: KontoRodzinneOsoba[] } | null>(null);
   const [trwa, setTrwa] = useState(false);
   const numerSzukania = useRef(0);
+  // po przełączeniu na cudze konto ustawienia konta rodzinnego są zablokowane (sprawdza też baza)
+  const [przelaczony] = useState(() => !admin && jestPrzelaczony());
+  // przełączanie dostępne, gdy baza ma część 2 (nowa strona przed zmianą w bazie – bez przycisku)
+  const [przelaczanie, setPrzelaczanie] = useState(false);
+
+  useEffect(() => {
+    if (admin || przelaczony) return;
+    let anulowano = false;
+    stanPrzelaczenia(supabase).then(s => { if (!anulowano) setPrzelaczanie(s.stan === 'brak'); });
+    return () => { anulowano = true; };
+  }, [supabase, admin, przelaczony]);
 
   const odswiez = useCallback(() => setWersja(v => v + 1), []);
 
   useEffect(() => {
     let anulowano = false;
-    if (admin && !idKlienta) return;
+    if ((admin && !idKlienta) || przelaczony) return;
     (admin ? pobierzAdmin(supabase, idKlienta) : pobierzMoje(supabase)).then(l => { if (!anulowano) setListy(l); });
     return () => { anulowano = true; };
-  }, [supabase, admin, idKlienta, wersja]);
+  }, [supabase, admin, idKlienta, wersja, przelaczony]);
 
   useEffect(() => {
-    if (admin) return;
+    if (admin || przelaczony) return;
     const t = tekst.trim();
     const nr = ++numerSzukania.current;
     if (t.length < 3) return;
@@ -136,7 +168,18 @@ export default function KontoRodzinne({ supabase, tryb, klientId }: Props) {
       szukajOsob(supabase, t).then(w => { if (nr === numerSzukania.current) setSzukane({ tekst: t, lista: w }); });
     }, 300);
     return () => clearTimeout(czas);
-  }, [supabase, admin, tekst]);
+  }, [supabase, admin, tekst, przelaczony]);
+
+  if (przelaczony) {
+    return (
+      <div data-testid="kr-zablokowane" className="pt-4 border-t border-sky-100 space-y-1 text-xs">
+        <div className="font-black text-xs text-slate-500 uppercase tracking-wider">👨‍👩‍👧 Konto rodzinne</div>
+        <p className="text-[11px] text-slate-500">
+          Jesteś przełączony(-a) na konto innej osoby. Ustawień konta rodzinnego nie można tu zmieniać – wróć na swoje konto (przycisk na górze ekranu).
+        </p>
+      </div>
+    );
+  }
 
   // baza bez konta rodzinnego (nowa strona przed zmianą w bazie) – nic nie pokazujemy
   if (listy === undefined || listy === null) return null;
@@ -255,17 +298,20 @@ export default function KontoRodzinne({ supabase, tryb, klientId }: Props) {
                   <div className="font-bold text-slate-800">{nazwaOsoby(p.osoba)}</div>
                   <div className="text-[11px] text-slate-500">
                     {p.status === 'aktywne'
-                      ? `aktywny dostęp${p.zaakceptowano_at ? ` od ${dataICzasPL(p.zaakceptowano_at)}` : ''} – przełączanie kont będzie dostępne wkrótce`
+                      ? `aktywny dostęp${p.zaakceptowano_at ? ` od ${dataICzasPL(p.zaakceptowano_at)}` : ''}`
                       : `czeka na zgodę (do ${dataICzasPL(p.wygasa_at)})`}
                   </div>
                 </div>
               </div>
               {p.status === 'aktywne' ? (
-                <button type="button" data-testid={`kr-zrezygnuj-${p.id}`} disabled={trwa}
-                  onClick={() => zakonczPowiazanie(p, `Zrezygnować z dostępu do konta osoby ${nazwaOsoby(p.osoba)}?`, 'Zrezygnowano z dostępu.')}
-                  className="bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50 shrink-0">
-                  Zrezygnuj
-                </button>
+                <div className="flex flex-wrap gap-1.5 justify-end">
+                  {przelaczanie && <PrzyciskPrzelacz supabase={supabase} p={p} testId={`kr-przelacz-${p.id}`} />}
+                  <button type="button" data-testid={`kr-zrezygnuj-${p.id}`} disabled={trwa}
+                    onClick={() => zakonczPowiazanie(p, `Zrezygnować z dostępu do konta osoby ${nazwaOsoby(p.osoba)}?`, 'Zrezygnowano z dostępu.')}
+                    className="bg-slate-50 border border-slate-200 hover:bg-slate-100 text-slate-700 font-bold px-3 py-1.5 rounded-lg text-[11px] cursor-pointer disabled:opacity-50 shrink-0">
+                    Zrezygnuj
+                  </button>
+                </div>
               ) : (
                 <button type="button" data-testid={`kr-anuluj-${p.id}`} disabled={trwa}
                   onClick={() => zakonczPowiazanie(p, `Anulować prośbę o dostęp do konta osoby ${nazwaOsoby(p.osoba)}?`, 'Prośba anulowana.')}
