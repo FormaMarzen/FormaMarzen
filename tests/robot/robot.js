@@ -3253,6 +3253,87 @@ async function flowOdziezSklepDb() {
   }
 }
 
+// K1b (migracja 20261231250000): start płatności Autopay za sklep, odzież klubową i wpisowe do wyzwania – kwota
+// i zamówienie sprawdzone w bazie przed bankiem; numery zamówienia / kampanii / edycji zapisuje serwer z bazy.
+async function flowZakupyAutopay() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const ts = Date.now();
+  const znak = `${stamp()} robot-k1b`;
+  const lista = async (q, tok) => { const r = await rest(q, 'get', undefined, tok); return Array.isArray(r) ? r : []; };
+  const dodaj = (tabela, dane, tok) => api.post(`${TEST_URL}/rest/v1/${tabela}`, { headers: { Authorization: `Bearer ${tok}`, Prefer: 'return=representation' }, data: dane });
+  const init = async (cialo, token) => {
+    const r = await fetch(BASE_URL + '/api/autopay/init', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify(cialo),
+    });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  };
+  const platnosc = async (orderId) => (await lista(`autopay_transakcje?select=amount,gateway_response&order_id=eq.${orderId}`, tokA))[0];
+  const dzis = new Date().toISOString().slice(0, 10);
+  const za30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10);
+  const [prod] = (await rest('products', 'post', { name: `${znak} produkt`, category: 'Inne', price: 12.5, stock: 10, is_active: true }, tokA)) || [];
+  const [kamp] = (await rest('odziez_kampanie', 'post', { tytul: znak, cena: 77, min_osob: 5, status: 'aktywny', expires_at: new Date(Date.now() + 30 * 864e5).toISOString() }, tokA)) || [];
+  const [ed] = (await rest('klub_redukcja_edycje', 'post', { nazwa: znak, data_start: dzis, data_koniec: za30, status: 'zapisy', min_uczestnikow: 1, wpisowe_kwota: 33 }, tokA)) || [];
+  if (!prod || !kamp || !ed) { record('admin', 'czynność', 'K1b: przygotowanie danych (produkt, kampania, edycja)', false, { note: `${!!prod} ${!!kamp} ${!!ed}` }); return; }
+  try {
+    // 1. sklep: zamówienie klubowicza 2 × 12,50 zł = 25 zł
+    const [oK] = await (await dodaj('orders', { customer_name: 'Robot', customer_email: ACCOUNTS.klubowicz.email, customer_phone: '-', shipping_notes: znak, payment_method: 'AutoPay', total_amount: 1, status: 'pending' }, tokK)).json().catch(() => []) || [];
+    if (oK) await dodaj('order_items', { order_id: oK.id, product_id: prod.id, product_name: prod.name, quantity: 2, unit_price: 1 }, tokK);
+    const [oInny] = (await rest('orders', 'post', { customer_name: 'Inny', customer_email: 'ktos.inny@formamarzen.test', customer_phone: '-', shipping_notes: znak, payment_method: 'AutoPay', total_amount: 25, status: 'pending' }, tokA)) || [];
+    if (oInny) await rest('order_items', 'post', { order_id: oInny.id, product_id: prod.id, product_name: prod.name, quantity: 2, unit_price: 12.5 }, tokA);
+    const sklep = (amount, zam, orderId) => init({ amount, orderId, userId: kid, description: 'Sklep (robot)', email: ACCOUNTS.klubowicz.email, type: 'shop_order', metadata: { order_db_id: zam } }, tokK);
+    const s1 = await sklep(1, oK?.id, `ROBOT-ZAK-S1-${ts}`);
+    const s2 = await sklep(25, oInny?.id, `ROBOT-ZAK-S2-${ts}`);
+    const s3 = await sklep(25, oK?.id, `ROBOT-ZAK-S3-${ts}`);
+    const ps3 = await platnosc(`ROBOT-ZAK-S3-${ts}`);
+    record('klubowicz', 'zabezpieczenie', 'K1b sklep: płatność 1 zł za zamówienie 25 zł i płatność za cudze zamówienie odrzucone przed bankiem; poprawna kwota przyjęta, numer zamówienia z bazy',
+      s1.status === 400 && /kwota nie zgadza/.test(s1.body.error || '') && s2.status === 400 && s3.status === 200
+        && Number(ps3?.amount) === 25 && ps3?.gateway_response?.zamowienie_id === oK?.id && ps3?.gateway_response?.metadata?.order_db_id === oK?.id,
+      { note: `${s1.status} ${s1.body.error || ''} | cudze ${s2.status} ${s2.body.error || ''} | ok ${s3.status} ${s3.body.error || ''} | ${JSON.stringify(ps3?.gateway_response?.zamowienie_id)}` });
+
+    // 2. odzież klubowa: zamówienie AutoPay klubowicza, cena kampanii 77 zł
+    const odzId = `ROBOT-ZAK-O1-${ts}`;
+    await dodaj('odziez_zamowienia', { kampania_id: kamp.id, klient_id: kid, klient_imie_nazwisko: 'Robot', klient_email: ACCOUNTS.klubowicz.email, wariant: 'MĘSKA', rozmiar: 'M', kwota: 77, metoda_platnosci: 'autopay', status_platnosci: 'oczekuje', autopay_order_id: odzId }, tokK);
+    const [mojeOdz] = await lista(`odziez_zamowienia?select=id&autopay_order_id=eq.${odzId}`, tokA);
+    const odziez = (amount, orderId) => init({ amount, orderId, userId: kid, description: 'Koszulka klubowa (robot)', email: ACCOUNTS.klubowicz.email, type: 'tshirt_purchase', kampania_id: 'zla-kampania', zamowienie_id: 'zle-zamowienie' }, tokK);
+    const o1 = await odziez(1, odzId);
+    const o2 = await odziez(77, `ROBOT-ZAK-BRAK-${ts}`);
+    const o3 = await odziez(77, odzId);
+    const po3 = await platnosc(odzId);
+    record('klubowicz', 'zabezpieczenie', 'K1b odzież: zła kwota i nieznane zamówienie odrzucone; cena kampanii przyjęta, numer zamówienia i kampanii z bazy (nie z przeglądarki)',
+      o1.status === 400 && o2.status === 400 && o3.status === 200 && Number(po3?.amount) === 77
+        && po3?.gateway_response?.zamowienie_id === mojeOdz?.id && po3?.gateway_response?.kampania_id === kamp.id,
+      { note: `${o1.status} ${o1.body.error || ''} | brak ${o2.status} | ok ${o3.status} ${o3.body.error || ''} | ${JSON.stringify({ z: po3?.gateway_response?.zamowienie_id, k: po3?.gateway_response?.kampania_id })}` });
+
+    // 3. wyzwanie redukcji: wpisowe 33 zł; klubowicz zapisany (jak na stronie przed płatnością); trener może zapłacić za klubowicza
+    const opcje = { headers: { Authorization: `Bearer ${tokK}`, Prefer: 'resolution=merge-duplicates,return=representation' } };
+    await api.post(`${TEST_URL}/rest/v1/klub_redukcja_uczestnicy?on_conflict=edycja_id,klient_id`, { ...opcje, data: { edycja_id: ed.id, klient_id: kid, oplacone: false, metoda_platnosci: 'autopay', pokaz_pomiary: true } });
+    const redukcja = (amount, orderId, tok, edycja = ed.id) => init({ amount, orderId, userId: kid, description: 'Wpisowe (robot)', email: ACCOUNTS.klubowicz.email, type: 'redukcja_fee', edycja_id: edycja }, tok);
+    const r1 = await redukcja(30, `ROBOT-ZAK-R1-${ts}`, tokK);
+    const r2 = await redukcja(33, `ROBOT-ZAK-R2-${ts}`, tokK);
+    const r3 = await redukcja(33, `ROBOT-ZAK-R3-${ts}`, tokT);
+    const pr2 = await platnosc(`ROBOT-ZAK-R2-${ts}`);
+    record('klubowicz', 'zabezpieczenie', 'K1b wyzwanie: zła kwota wpisowego odrzucona; wpisowe edycji przyjęte (klubowicz i trener za klubowicza), numer edycji z bazy',
+      r1.status === 400 && /kwota nie zgadza/.test(r1.body.error || '') && r2.status === 200 && r3.status === 200
+        && Number(pr2?.amount) === 33 && Number(pr2?.gateway_response?.edycja_id) === Number(ed.id),
+      { note: `${r1.status} ${r1.body.error || ''} | ${r2.status} ${r2.body.error || ''} | trener ${r3.status} ${r3.body.error || ''} | edycja ${pr2?.gateway_response?.edycja_id}` });
+
+    // 4. doładowanie portfela – bez zmian (dowolna kwota)
+    const w = await init({ amount: 15, orderId: `ROBOT-ZAK-W-${ts}`, userId: kid, description: 'Doładowanie (robot)', email: ACCOUNTS.klubowicz.email, type: 'wallet_topup' }, tokK);
+    record('klubowicz', 'czynność', 'K1b: doładowanie portfela działa jak dotąd', w.status === 200, { note: `${w.status} ${w.body.error || ''}` });
+  } finally {
+    await rest(`autopay_transakcje?order_id=like.ROBOT-ZAK*`, 'delete', undefined, tokA);
+    const zamowienia = await lista(`orders?select=id&shipping_notes=eq.${encodeURIComponent(znak)}`, tokA);
+    for (const o of zamowienia) await rest(`order_items?order_id=eq.${o.id}`, 'delete', undefined, tokA);
+    await rest(`orders?shipping_notes=eq.${encodeURIComponent(znak)}`, 'delete', undefined, tokA);
+    await rest(`products?id=eq.${prod.id}`, 'delete', undefined, tokA);
+    await rest(`odziez_zamowienia?kampania_id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    await rest(`odziez_kampanie?id=eq.${kamp.id}`, 'delete', undefined, tokA);
+    await rest(`klub_redukcja_uczestnicy?edycja_id=eq.${ed.id}`, 'delete', undefined, tokA);
+    await rest(`klub_redukcja_edycje?id=eq.${ed.id}`, 'delete', undefined, tokA);
+  }
+}
+
 // Ekran: zakup w sklepie z portfela (stan magazynu schodzi) i pasek „Stan zbiórki” w Odzieży.
 async function flowSklepOdziezUI(browser, shotsDir) {
   const tokA = await tokenFor('admin');
@@ -8980,6 +9061,11 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
     return;
   }
+  if (process.env.ONLY_ZAKUPY_AUTOPAY) {
+    await flowZakupyAutopay();
+    fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
+    return;
+  }
   if (process.env.ONLY_UMOWY) {
     await flowUmowyNieoplacone();
     fs.writeFileSync(path.join(OUT_DIR, 'wyniki.json'), JSON.stringify(results, null, 2));
@@ -8998,6 +9084,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     await flowNotificationsDb();
     await flowRedukcjaDb();
     await flowOdziezSklepDb();
+    await flowZakupyAutopay();
     await flowKodyPoleceniaDb();
     await flowGrafikDb();
     await flowKlienciListaDb();
@@ -9072,6 +9159,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowNotificationsDb();
   await flowRedukcjaDb();
   await flowOdziezSklepDb();
+  await flowZakupyAutopay();
   await flowKodyPoleceniaDb();
   await flowGrafikDb();
   await flowKlienciListaDb();

@@ -136,6 +136,46 @@ export async function POST(req: Request) {
       zapisSprawdzony = sprawdzenie as Record<string, unknown>;
     }
 
+    // 1. Bezpieczny identyfikator OrderID (maksymalnie 32 znaki alfanumeryczne)
+    const rawOrderId = String(orderId).replace(/[^a-zA-Z0-9-]/g, '');
+    const safeOrderId = rawOrderId.length > 32 ? rawOrderId.substring(0, 32) : rawOrderId;
+
+    // BEZPIECZEŃSTWO: sklep, odzież klubowa, wpisowe do wyzwania – kwota i zamówienie sprawdzone w bazie przed bankiem;
+    // numery zamówienia / kampanii / edycji do rozliczenia bierzemy z bazy, nie z przeglądarki
+    let zakupSprawdzony: Record<string, unknown> | null = null;
+    const RODZAJE_ZAKUPOW: Record<string, 'sklep' | 'odziez' | 'redukcja'> = {
+      shop_order: 'sklep', sklep_zakup: 'sklep', tshirt_purchase: 'odziez', odziez_zakup: 'odziez', redukcja_fee: 'redukcja',
+    };
+    const rodzajZakupu = RODZAJE_ZAKUPOW[String(type || '')];
+    if (rodzajZakupu) {
+      const idZakupu = rodzajZakupu === 'sklep' ? (zamowienie_id || metadata?.order_db_id || metadata?.zamowienie_id)
+        : rodzajZakupu === 'odziez' ? safeOrderId
+        : edycja_id;
+      const { data: sprawdzenie, error: bladSprawdzenia } = await uzytkownik.rpc('zakup_autopay_przygotuj', {
+        p_rodzaj: rodzajZakupu,
+        p_id: String(idZakupu ?? ''),
+        p_klient_id: Number(userId),
+        p_kwota: Math.round(Number(amount) * 100) / 100,
+      });
+      if (bladSprawdzenia && (bladSprawdzenia.code === 'PGRST202' || bladSprawdzenia.code === '42883')) {
+        // chwila między wdrożeniem strony a migracją – płatność jak dotąd
+        console.warn('[Autopay Init] Brak funkcji zakup_autopay_przygotuj – płatność bez sprawdzenia kwoty');
+      } else if (bladSprawdzenia) {
+        console.error('[Autopay Init] Sprawdzenie zakupu nie powiodło się:', bladSprawdzenia);
+        return NextResponse.json(
+          { success: false, error: 'Płatność jest chwilowo niedostępna – spróbuj za kilka minut.' },
+          { status: 503 }
+        );
+      } else if (!sprawdzenie?.ok) {
+        return NextResponse.json(
+          { success: false, error: `Nie można rozpocząć płatności: ${sprawdzenie?.powod || 'nieprawidłowe dane'}` },
+          { status: 400 }
+        );
+      } else {
+        zakupSprawdzony = sprawdzenie as Record<string, unknown>;
+      }
+    }
+
     const serviceId = (process.env.AUTOPAY_SERVICE_ID || '220522').trim();
     const hashKey = (process.env.AUTOPAY_HASH_KEY || '').trim();
     const separator = (process.env.AUTOPAY_HASH_SEPARATOR || '|').trim();
@@ -147,10 +187,6 @@ export async function POST(req: Request) {
         { status: 500 }
       );
     }
-
-    // 1. Bezpieczny identyfikator OrderID (maksymalnie 32 znaki alfanumeryczne)
-    const rawOrderId = String(orderId).replace(/[^a-zA-Z0-9-]/g, '');
-    const safeOrderId = rawOrderId.length > 32 ? rawOrderId.substring(0, 32) : rawOrderId;
 
     // 2. Format kwoty i podstawowe parametry walutowe
     const formattedAmount = Number(amount).toFixed(2);
@@ -167,15 +203,21 @@ export async function POST(req: Request) {
       .substring(0, 100);
 
     // 4. Wyciągnięcie ID zamówienia ze sklepu (jeśli przekazano w metadata)
-    const resolvedZamowienieId = zamowienie_id || metadata?.order_db_id || null;
+    // (sklep, odzież, wyzwanie: numery sprawdzone w bazie zastępują te z przeglądarki)
+    const resolvedZamowienieId = zakupSprawdzony
+      ? (zakupSprawdzony.zamowienie_id ? String(zakupSprawdzony.zamowienie_id) : null)
+      : (zamowienie_id || metadata?.order_db_id || null);
+    const resolvedKampaniaId = zakupSprawdzony ? (zakupSprawdzony.kampania_id ? String(zakupSprawdzony.kampania_id) : null) : (kampania_id || null);
+    const resolvedEdycjaId = zakupSprawdzony ? (zakupSprawdzony.edycja_id ? Number(zakupSprawdzony.edycja_id) : null) : (edycja_id ? Number(edycja_id) : null);
 
     // 5. Budowa połączonych metadanych transakcji
     const combinedMetadata = {
       ...(metadata || {}),
       ...(String(type || '') === 'wydarzenie_zapis' ? { zapis: zapisSprawdzony } : {}),
+      ...(zakupSprawdzony && rodzajZakupu === 'sklep' ? { order_db_id: resolvedZamowienieId } : {}),
       ...(wydarzenie_id ? { wydarzenie_id: Number(wydarzenie_id) } : {}),
-      ...(edycja_id ? { edycja_id: Number(edycja_id) } : {}),
-      ...(kampania_id ? { kampania_id: String(kampania_id) } : {}),
+      ...(resolvedEdycjaId ? { edycja_id: resolvedEdycjaId } : {}),
+      ...(resolvedKampaniaId ? { kampania_id: resolvedKampaniaId } : {}),
       ...(resolvedZamowienieId ? { zamowienie_id: String(resolvedZamowienieId) } : {}),
       ...(rozmiar ? { rozmiar: String(rozmiar) } : {}),
       ...(wariant ? { wariant: String(wariant) } : {})
@@ -194,8 +236,8 @@ export async function POST(req: Request) {
           opis: cleanDescription,
           email: customerEmail,
           wydarzenie_id: wydarzenie_id ? Number(wydarzenie_id) : null,
-          edycja_id: edycja_id ? Number(edycja_id) : null,
-          kampania_id: kampania_id || null,
+          edycja_id: resolvedEdycjaId,
+          kampania_id: resolvedKampaniaId,
           zamowienie_id: resolvedZamowienieId || null,
           metadata: combinedMetadata,
           created_at: new Date().toISOString()
