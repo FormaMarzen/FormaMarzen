@@ -310,7 +310,7 @@ export const obliczReszteKwoty = (cena?: string | null, zadatek?: string | null)
   const z = parsePrice(zadatek);
   if (c <= 0) return "0 PLN";
   const roznica = Math.max(0, c - z);
-  return `${roznica} PLN`;
+  return kwotaPLN(roznica);
 };
 
 const formatDiscountAmount = (amount: number, unit: string) => {
@@ -356,13 +356,31 @@ export const getProgAvailabilityStats = (prog: ProgCenowy) => {
   return { remaining, total, percent };
 };
 
+// Przesunięcie czasu polskiego względem UTC (w ms) w danej chwili – +1 h zimą, +2 h latem
+const przesuniecieWarszawy = (ms: number): number => {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Warsaw", hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).formatToParts(new Date(ms)).map(x => [x.type, x.value]));
+  const jakoUtc = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return Math.round((jakoUtc - Math.floor(ms / 1000) * 1000) / 60000) * 60000;
+};
+
+// Północ w Polsce na początku dnia RRRR-MM-DD (+ przesunięcie o dni) jako chwila – niezależnie od strefy telefonu
+const polnocWarszawa = (rok: number, miesiac: number, dzien: number): number => {
+  const utc = Date.UTC(rok, miesiac - 1, dzien);
+  const proba = utc - przesuniecieWarszawy(utc);
+  return utc - przesuniecieWarszawy(proba);
+};
+
+// Odliczanie do końca dnia według czasu polskiego (np. „Koniec puli za…”)
 export const formatCountdownToEndOfDay = (dateStr?: string | null, nowMs?: number): string | null => {
   if (!dateStr) return null;
   const cleanDate = dateStr.split("T")[0];
   const parts = cleanDate.split("-").map(Number);
   if (parts.length !== 3 || parts.some(isNaN)) return null;
 
-  const endOfDay = new Date(parts[0], parts[1] - 1, parts[2], 23, 59, 59, 999).getTime();
+  const endOfDay = polnocWarszawa(parts[0], parts[1], parts[2] + 1) - 1;
   const current = nowMs ?? Date.now();
   const diffMs = endOfDay - current;
   if (diffMs <= 0) return null;
@@ -386,8 +404,8 @@ export const formatCountdownToStartOfDay = (dateStr?: string | null, nowMs?: num
   if (!dateStr) return null;
   const parts = dateStr.split("T")[0].split("-").map(Number);
   if (parts.length !== 3 || parts.some(isNaN)) return null;
-  const dzienPrzed = new Date(parts[0], parts[1] - 1, parts[2] - 1);
-  const dzienPrzedStr = `${dzienPrzed.getFullYear()}-${String(dzienPrzed.getMonth() + 1).padStart(2, "0")}-${String(dzienPrzed.getDate()).padStart(2, "0")}`;
+  const dzienPrzed = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] - 1));
+  const dzienPrzedStr = dzienPrzed.toISOString().slice(0, 10);
   return formatCountdownToEndOfDay(dzienPrzedStr, nowMs);
 };
 
@@ -395,7 +413,15 @@ export const formatCountdownToStartOfDay = (dateStr?: string | null, nowMs?: num
 export const dzisWarszawa = (nowMs?: number): string =>
   new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Warsaw" }).format(new Date(nowMs ?? Date.now()));
 
-export const formatCenaZl = (cena?: number | null): string => (cena == null ? "" : `${Math.round(Number(cena))} PLN`);
+// odmiana: 1 miejsce, 2–4 miejsca (22–24…), 5+ miejsc (12–14 miejsc)
+const slowoMiejsc = (n: number) => {
+  if (n === 1) return "miejsce";
+  const r10 = n % 10, r100 = n % 100;
+  return r10 >= 2 && r10 <= 4 && (r100 < 12 || r100 > 14) ? "miejsca" : "miejsc";
+};
+
+// kwota na przyciskach i w opisach – z groszami, gdy nie jest pełna (tyle samo, ile pobierze bank)
+export const formatCenaZl = (cena?: number | null): string => (cena == null ? "" : kwotaPLN(Number(cena)));
 
 export type BonusCaloscStatus = "hidden" | "upcoming" | "active" | "expired";
 
@@ -617,6 +643,14 @@ export default function WydarzeniaPage() {
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [previewImage]);
+
+  // Otwarte wydarzenie zapisane w adresie strony (?wydarzenie=ID) – po odświeżeniu okno otwiera się ponownie
+  const adresSprawdzonyRef = useRef(false);
+  const ustawAdresWydarzenia = (id: number | string | null) => {
+    if (typeof window === "undefined") return;
+    const adres = id != null ? `${window.location.pathname}?wydarzenie=${encodeURIComponent(String(id))}` : window.location.pathname;
+    if (`${window.location.pathname}${window.location.search}` !== adres) window.history.replaceState(window.history.state, "", adres);
+  };
 
   // Dzień według czasu polskiego (ceny pul zmieniają się o północy w Polsce)
   const dzisiajStr = useMemo(() => dzisWarszawa(nowTimestamp), [nowTimestamp]);
@@ -844,6 +878,13 @@ export default function WydarzeniaPage() {
         if (selectedEvent) {
           const refreshed = enrichedEvents.find((w: Wydarzenie) => w.id === selectedEvent.id);
           if (refreshed) setSelectedEvent(refreshed);
+        } else if (!adresSprawdzonyRef.current) {
+          // po odświeżeniu strony (albo z linku ?wydarzenie=ID) otwieramy to samo wydarzenie
+          adresSprawdzonyRef.current = true;
+          const zAdresu = typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("wydarzenie") : null;
+          const doOtwarcia = zAdresu ? enrichedEvents.find((w: Wydarzenie) => String(w.id) === zAdresu) : null;
+          if (doOtwarcia) handleOpenEventModal(doOtwarcia);
+          else if (zAdresu) ustawAdresWydarzenia(null);
         }
         // Przypomnienia o dopłacie reszty wysyła serwer (wydarzenia_przypomnij_reszte, 5 i 2 dni przed terminem, od 9:00).
       }
@@ -976,16 +1017,17 @@ export default function WydarzeniaPage() {
   const activeDiscountDetails = useMemo(() => {
     if (!currentUserDiscount || !currentUserDiscount.amount) return null;
     
+    // rabat ważny do końca ostatniego dnia według czasu polskiego (jak w bazie), a nie do 1:00 w nocy
     if (currentUserDiscount.expiration) {
-      const expDate = new Date(currentUserDiscount.expiration);
-      const today = new Date();
-      if (expDate < today) {
+      const wygasaMs = new Date(currentUserDiscount.expiration).getTime();
+      const wygasaDzien = Number.isFinite(wygasaMs) ? dzisWarszawa(wygasaMs) : currentUserDiscount.expiration.slice(0, 10);
+      if (wygasaDzien < dzisiajStr) {
         return null;
       }
     }
-    
+
     return currentUserDiscount;
-  }, [currentUserDiscount]);
+  }, [currentUserDiscount, dzisiajStr]);
 
   const calculateDiscountedPrice = (originalPrice: string | null) => {
     if (!originalPrice) return null;
@@ -1247,7 +1289,7 @@ export default function WydarzeniaPage() {
     setWydarzenia(prev => prev.filter(w => w.id !== id));
     if (selectedEvent?.id === id) {
       setSelectedEvent(null);
-      setIsViewModalOpen(false);
+      zamknijPodgladWydarzenia();
     }
   };
 
@@ -2321,6 +2363,12 @@ export default function WydarzeniaPage() {
     setOsobyDodatkowe([]);
     setKoszulkiWybor({});
     setIsViewModalOpen(true);
+    ustawAdresWydarzenia(w.id);
+  };
+
+  const zamknijPodgladWydarzenia = () => {
+    setIsViewModalOpen(false);
+    ustawAdresWydarzenia(null);
   };
 
   // Stan sprzedaży wydarzenia: bieżąca pula, cena dnia (z bazy), licznik i cena jutro
@@ -2393,28 +2441,40 @@ export default function WydarzeniaPage() {
           isPast ? "opacity-60 grayscale hover:grayscale-0 cursor-default" : "shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-sky-300 cursor-pointer"
         }`}
       >
-        {isAdmin && (
-          <div className="absolute top-3 right-3 flex gap-2 z-20 bg-white/95 p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
-            <button onClick={(e) => handleOpenEdit(w, e)} className="w-9 h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
-            <button onClick={(e) => handleDelete(w.id, e)} className="w-9 h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
+        {/* Plakietki na zdjęciu – jeden wiersz, który się zawija, więc nic na siebie nie nachodzi */}
+        <div data-plakietki-karty className="absolute top-3 inset-x-3 z-20 flex items-start justify-between gap-2 pointer-events-none">
+          <div className="flex flex-wrap items-start gap-2 min-w-0">
+            {zamkniete && !isPast && (
+              <div className="bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 animate-pulse">
+                <span>🔒</span> Zapisy zamknięte
+              </div>
+            )}
           </div>
-        )}
+          <div className="flex flex-wrap items-start justify-end gap-2 shrink-0 pointer-events-auto">
+            {unread && (
+              <div data-wykrzyknik={w.id} className="relative flex h-6 w-6 shrink-0">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-6 w-6 bg-rose-600 text-xs font-black text-white items-center justify-center shadow-lg border border-white">
+                  !
+                </span>
+              </div>
+            )}
 
-        {unread && (
-          <div data-wykrzyknik={w.id} className={`absolute z-20 flex h-6 w-6 ${isAdmin ? 'top-3 left-3' : 'top-3 right-3'}`}>
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-6 w-6 bg-rose-600 text-xs font-black text-white items-center justify-center shadow-lg border border-white">
-              !
-            </span>
+            {activeDiscountDetails && eventPriceDetails?.discountAmount && eventPriceDetails.discountAmount > 0 && !isAdmin && !isPast && (
+               <div className="bg-emerald-500 text-white px-2.5 py-1 rounded-xl shadow-md border border-emerald-400 flex items-center gap-1.5">
+                 <span className="text-[10px] font-black uppercase tracking-widest leading-none mt-px">Zniżka</span>
+                 <span className="text-xs font-black leading-none">-{eventPriceDetails.discountText}</span>
+               </div>
+            )}
+
+            {isAdmin && (
+              <div className="flex gap-2 bg-white/95 p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
+                <button onClick={(e) => handleOpenEdit(w, e)} className="w-9 h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
+                <button onClick={(e) => handleDelete(w.id, e)} className="w-9 h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
+              </div>
+            )}
           </div>
-        )}
-
-        {activeDiscountDetails && eventPriceDetails?.discountAmount && eventPriceDetails.discountAmount > 0 && !isAdmin && !isPast && (
-           <div className={`absolute z-20 top-3 ${unread ? 'right-11' : 'right-3'} bg-emerald-500 text-white px-2.5 py-1 rounded-xl shadow-md border border-emerald-400 flex items-center gap-1.5 transform rotate-3 origin-top-right group-hover:rotate-0 transition-transform`}>
-             <span className="text-[10px] font-black uppercase tracking-widest leading-none mt-px">Zniżka</span>
-             <span className="text-xs font-black leading-none">-{eventPriceDetails.discountText}</span>
-           </div>
-        )}
+        </div>
 
         <div className="h-48 w-full bg-slate-100 relative overflow-hidden">
           {w.grafika_url ? (
@@ -2426,12 +2486,6 @@ export default function WydarzeniaPage() {
           <div className="absolute bottom-3 left-3 bg-white/95 backdrop-blur-md px-3 py-1.5 rounded-lg text-xs font-black text-sky-950 shadow-sm flex items-center gap-1.5 z-10 border border-white/50">
             <span>📅</span> {formatTermin(w.data_od, w.data_do)}
           </div>
-
-          {zamkniete && !isPast && (
-            <div className={`absolute bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 z-10 animate-pulse ${unread && !isAdmin ? 'top-11 right-3' : 'top-3 left-3'}`}>
-              <span>🔒</span> Zapisy zamknięte
-            </div>
-          )}
         </div>
 
         <div className="p-5 flex flex-col flex-grow">
@@ -2496,7 +2550,7 @@ export default function WydarzeniaPage() {
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="truncate">
-                        🏷️ {formatProgZakres(prog)} ({stats.remaining}{stats.total > stats.remaining ? `/${stats.total}` : ""} miejsc)
+                        🏷️ {formatProgZakres(prog)} ({stats.remaining}{stats.total > stats.remaining ? `/${stats.total}` : ""} {slowoMiejsc(stats.total > stats.remaining ? stats.total : stats.remaining)})
                       </span>
                       <span className="font-black shrink-0">
                         {isCurrent && cenyDnia[Number(w.id)]?.dzis?.etap === "trwa" ? `dziś ${stanCard.cena}` : prog.cena}
@@ -2687,6 +2741,8 @@ export default function WydarzeniaPage() {
   const grupaZapisu = mojWpisSelected ? [mojWpisSelected, ...mojeOsoby] : mojeOsoby;
   const zadatekGrupy = kwotaGrupy(grupaZapisu, "zadatek");
   const caloscGrupy = kwotaGrupy(grupaZapisu, "calosc");
+  // kafelek „Reszta”: u osoby już zapisanej (z ceną) – ile zostało do zapłaty, a nie cena dnia minus zadatek
+  const resztaMoja = !isAdmin && mojWpisSelected && mojWpisSelected.cena != null ? caloscGrupy : null;
   const gotowkaGrupy = Math.round(grupaZapisu.filter(u => czyRezerwacjaGotowka(u))
     .reduce((s, u) => s + (u.gotowka_kwota ?? u.cena ?? 0), 0) * 100) / 100;
   // dopisywanie osób: sprzedaż trwa (albo wydarzenie bez pul) i nie ma rezerwacji w toku
@@ -3034,7 +3090,10 @@ export default function WydarzeniaPage() {
           <div className="bg-slate-50 rounded-2xl sm:rounded-[2rem] max-w-3xl w-full shadow-2xl relative overflow-hidden animate-in zoom-in-95 duration-300 my-auto">
             
             <button 
-              onClick={() => setIsViewModalOpen(false)} 
+              onClick={zamknijPodgladWydarzenia}
+              data-zamknij-wydarzenie
+              aria-label="Zamknij"
+              title="Zamknij"
               className="absolute top-4 right-4 z-20 bg-white hover:bg-slate-100 text-slate-900 w-10 h-10 rounded-full flex items-center justify-center transition-colors shadow-lg cursor-pointer font-black text-lg"
             >✕</button>
             
@@ -3158,7 +3217,7 @@ export default function WydarzeniaPage() {
                 <div className="flex flex-col items-center justify-between text-center min-h-[105px] bg-white p-3.5 rounded-2xl shadow-sm border border-indigo-100">
                   <span className="text-2xl">🟢</span>
                   <div className="w-full">
-                    <div className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest leading-tight">Reszta kwoty</div>
+                    <div className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest leading-tight">{resztaMoja != null ? "Twoja reszta" : "Reszta kwoty"}</div>
                     {selectedEvent?.reszta_do ? (
                       <div className="text-[9px] font-semibold text-indigo-400 mt-0.5 leading-tight">
                         (do {formatDatePL(selectedEvent.reszta_do)})
@@ -3166,8 +3225,11 @@ export default function WydarzeniaPage() {
                     ) : (
                       <div className="h-3.5"></div>
                     )}
-                    <div className="font-black text-indigo-950 text-xs sm:text-sm mt-0.5">
-                       {activeDiscountDetails && priceDetails?.discountAmount && priceDetails.discountAmount > 0 && !isAdmin ? (
+                    <div data-reszta-kafelek className="font-black text-indigo-950 text-xs sm:text-sm mt-0.5">
+                       {resztaMoja != null ? (
+                         // osoba zapisana: jej cena z dnia zapisu minus wpłaty (także za osoby, które zapisała)
+                         resztaMoja > 0 ? kwotaPLN(resztaMoja) : "Opłacone ✓"
+                       ) : activeDiscountDetails && priceDetails?.discountAmount && priceDetails.discountAmount > 0 && !isAdmin ? (
                          obliczReszteKwoty(priceDetails.finalPriceStr, selectedEvent?.zadatek)
                        ) : (
                          obliczReszteKwoty(effectiveSelectedCena, selectedEvent?.zadatek)
