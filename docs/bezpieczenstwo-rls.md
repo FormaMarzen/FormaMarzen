@@ -965,3 +965,16 @@ odmawia jak dotąd: nowego zapisu, rezerwacji bez wpłaty, dopisania osób i zad
 pokazuje panel zapisu tylko zapisanym (dopłata reszty, umowa, aneks), bez zadatku i dopisywania osób; niezapisani
 widzą „Zapisy zostały zakończone”. Robot `ONLY_WYDARZENIA_PO_TERMINIE`. Cofnięcie:
 `supabase/rollback/20261231254000_wydarzenia_doplata_po_terminie_zadatku.sql`.
+
+## 11.12.2026 – Wydarzenia: druga płatność – ostrzeżenie i nadpłata do zwrotu
+
+Migracja `20261231256000_wydarzenia_nadplata.sql`. Dwie płatności online rozpoczęte naraz za ten sam zapis przechodzą
+obie i baza księguje obie wpłaty. Teraz `wydarzenie_wplata_zaksieguj` zapisuje wpłatę ponad cenę w nowej kolumnie
+`wydarzenia_uczestnicy.nadplata` i dopisuje do wiadomości na czacie „Nadpłata: X zł – klub ją zwróci.”. Administrator
+widzi przy uczestniku „Nadpłata X PLN – do zwrotu” i przycisk „Zwrot oddany” (funkcja
+`wydarzenie_nadplata_zwrot_oznacz`, tylko administrator): wpłata wraca do ceny, nadpłata = 0, zapisane kiedy, kto
+i ile zwrócono (`nadplata_zwrocono`, `nadplata_zwrot_at`, `nadplata_zwrot_przez`), klubowicz dostaje wiadomość.
+Kolumny zmienia tylko baza i administrator (zasady tabeli bez zmian). Strona: przed płatnością za wydarzenie, gdy
+klubowicz ma płatność za to wydarzenie rozpoczętą w ostatnich 30 minutach i jeszcze nierozliczoną, pyta „Masz
+rozpoczętą płatność – jeśli już zapłaciłeś, nie płać ponownie. Kontynuować?”. Robot `ONLY_WYDARZENIA_NADPLATA`.
+Cofnięcie: `supabase/rollback/20261231256000_wydarzenia_nadplata.sql` (kolumny zostają).

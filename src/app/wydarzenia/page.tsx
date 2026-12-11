@@ -35,6 +35,9 @@ interface Uczestnik {
   koszulka_rozmiar?: string | null; // koszulka w bonusie za całość (cena doliczona do ceny osoby)
   koszulka_typ?: string | null;
   koszulka_cena?: number | null;
+  nadplata?: number | null; // wpłata ponad cenę (np. dwie płatności naraz) – do zwrotu przez klub (administrator)
+  nadplata_zwrocono?: number | null;
+  nadplata_zwrot_at?: string | null;
 }
 
 // Wiersz z tabeli wydarzenia_uczestnicy (administrator) albo z funkcji wydarzenia_lista_uczestnikow (pozostali)
@@ -61,6 +64,9 @@ interface UczestnikWiersz {
   koszulka_rozmiar?: string | null;
   koszulka_typ?: string | null;
   koszulka_cena?: number | string | null;
+  nadplata?: number | string | null;
+  nadplata_zwrocono?: number | string | null;
+  nadplata_zwrot_at?: string | null;
 }
 
 // Kolumny wydarzenia (uczestnicy są w tabeli wydarzenia_uczestnicy; stara kolumna „uczestnicy” usunięta 10.12.2026)
@@ -114,7 +120,11 @@ const zWiersza = (r: UczestnikWiersz): Uczestnik => ({
   platnik_ja: !!r.platnik_ja,
   koszulka_rozmiar: r.koszulka_rozmiar ?? null,
   koszulka_typ: r.koszulka_typ ?? null,
-  koszulka_cena: r.koszulka_cena === null || r.koszulka_cena === undefined ? null : Number(r.koszulka_cena)
+  koszulka_cena: r.koszulka_cena === null || r.koszulka_cena === undefined ? null : Number(r.koszulka_cena),
+  // kolumny nadpłaty (od 11.12.2026; baza bez nich – brak informacji o nadpłacie)
+  nadplata: r.nadplata === null || r.nadplata === undefined ? null : Number(r.nadplata),
+  nadplata_zwrocono: r.nadplata_zwrocono === null || r.nadplata_zwrocono === undefined ? null : Number(r.nadplata_zwrocono),
+  nadplata_zwrot_at: r.nadplata_zwrot_at ?? null
 });
 
 export interface OsobaDodatkowa {
@@ -1538,9 +1548,23 @@ export default function WydarzeniaPage() {
     }
   };
 
-  // Zapis na wydarzenie online: płatność w Autopay (kwotę i zapis sprawdza baza przed bankiem)
-  const zaplacZaZapis = async (uczestnikId: number, klientId: number, rodzaj: "zadatek" | "calosc", kwota: number) => {
-    if (!selectedEvent) return;
+  // Zapis na wydarzenie online: płatność w Autopay (kwotę i zapis sprawdza baza przed bankiem).
+  // Zwraca true, gdy przeglądarka przechodzi do banku; false – klubowicz zrezygnował (ostrzeżenie o rozpoczętej płatności).
+  const zaplacZaZapis = async (uczestnikId: number, klientId: number, rodzaj: "zadatek" | "calosc", kwota: number): Promise<boolean> => {
+    if (!selectedEvent) return false;
+    // W1: płatność za to wydarzenie rozpoczęta w ostatnich 30 minutach i jeszcze nierozliczona – ostrzeżenie przed drugą
+    // (błąd odczytu nie blokuje płatności)
+    const { data: rozpoczete, error: bladRozpoczetych } = await supabase.from("autopay_transakcje")
+      .select("id")
+      .eq("user_id", klientId)
+      .eq("type", "wydarzenie_zapis")
+      .eq("status", "pending")
+      .eq("gateway_response->>wydarzenie_id", String(selectedEvent.id))
+      .gte("created_at", new Date(Date.now() - 30 * 60 * 1000).toISOString())
+      .limit(1);
+    if (!bladRozpoczetych && Array.isArray(rozpoczete) && rozpoczete.length > 0) {
+      if (!confirm("Masz rozpoczętą płatność – jeśli już zapłaciłeś, nie płać ponownie. Kontynuować?")) return false;
+    }
     const orderId = numerZamowieniaZapisu(selectedEvent.id, klientId);
     const response = await authFetch('/api/autopay/init', {
       method: 'POST',
@@ -1573,6 +1597,7 @@ export default function WydarzeniaPage() {
     });
     document.body.appendChild(payForm);
     payForm.submit();
+    return true;
   };
 
   // Zapis siebie i dodatkowych osób (albo dopisanie osób / zapłata za swoje osoby): baza rezerwuje miejsca
@@ -1631,8 +1656,7 @@ export default function WydarzeniaPage() {
             const ok = confirm(`Do zapłaty za ${liczba} os.: ${kwotaTxt} (${rodzaj === "zadatek" ? "zadatek" : "całość"}).${info ? `\n${info}` : ""}\n\nPrzejść do płatności?`);
             if (!ok) return false; // miejsca czekają 30 minut – można zapłacić albo anulować rezerwację
           }
-          await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), data.rodzaj === "zadatek" ? "zadatek" : "calosc", kwota);
-          return true;
+          return await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), data.rodzaj === "zadatek" ? "zadatek" : "calosc", kwota);
         }
         if (data.nowy) {
           authFetch('/api/push/send', {
@@ -1719,12 +1743,18 @@ export default function WydarzeniaPage() {
         // baza jeszcze bez zapisu kilku osób – dopłata za siebie jak dotąd
         const reszta = Math.round(((u.cena ?? 0) - (u.wplacono ?? 0)) * 100) / 100;
         if (reszta <= 0) throw new Error("Wszystko jest już opłacone.");
-        await zaplacZaZapis(u.rowId, Number(currentUserId), "calosc", reszta);
+        if (!(await zaplacZaZapis(u.rowId, Number(currentUserId), "calosc", reszta))) {
+          setIsProcessingAutopay(false);
+          await fetchData();
+        }
         return;
       }
       if (error) throw new Error(error.message);
       if (!data?.ok) throw new Error(data?.powod || "Nie udało się rozpocząć dopłaty.");
-      await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), "calosc", Number(data.kwota));
+      if (!(await zaplacZaZapis(Number(data.uczestnik_id), Number(data.klient_id), "calosc", Number(data.kwota)))) {
+        setIsProcessingAutopay(false);
+        await fetchData();
+      }
     } catch (err) {
       console.error("Błąd dopłaty za wydarzenie:", err);
       alert(err instanceof Error ? err.message : String(err));
@@ -1768,6 +1798,16 @@ export default function WydarzeniaPage() {
     if (!confirm(`Potwierdzić zwrot ${formatCenaZl(Number(m.do_zwrotu))} za: ${nazwaOsobyUmowy(m.szczegoly?.osoba)}?`)) return;
     const { data, error } = await supabase.rpc("wydarzenie_zwrot_oznacz", { p_umowa_id: m.id });
     if (error || !data?.ok) alert(error?.message || data?.powod || "Nie udało się zapisać zwrotu.");
+    await fetchData();
+  };
+
+  // Administrator: nadpłata (wpłata ponad cenę) oddana klubowiczowi – wpłata wraca do ceny, klubowicz dostaje wiadomość
+  const handleNadplataZwrot = async (u: Uczestnik) => {
+    if (!isAdmin || !u.rowId || !(Number(u.nadplata ?? 0) > 0)) return;
+    const osoba = `${u.imie || ""} ${u.nazwisko || ""}`.trim() || "uczestnik";
+    if (!confirm(`Potwierdzić zwrot nadpłaty ${kwotaPLN(Number(u.nadplata))} dla: ${osoba}?`)) return;
+    const { data, error } = await supabase.rpc("wydarzenie_nadplata_zwrot_oznacz", { p_uczestnik_id: u.rowId });
+    if (error || !data?.ok) alert(error?.message || data?.powod || "Nie udało się zapisać zwrotu nadpłaty.");
     await fetchData();
   };
 
@@ -3696,6 +3736,20 @@ export default function WydarzeniaPage() {
                                 ))}
                               {isAdmin && opisWplatUczestnika(u) && (
                                 <div className="text-[10px] text-slate-500 font-medium leading-tight mt-0.5">{opisWplatUczestnika(u)}</div>
+                              )}
+                              {isAdmin && u.rowId && Number(u.nadplata ?? 0) > 0 && (
+                                <div data-nadplata-admin={u.rowId} className="flex flex-wrap items-center gap-1 mt-1">
+                                  <span className="text-[10px] text-rose-700 font-black leading-tight">💸 Nadpłata {kwotaPLN(Number(u.nadplata))} – do zwrotu</span>
+                                  <button type="button" data-nadplata-zwrot={u.rowId} onClick={() => handleNadplataZwrot(u)}
+                                    className="px-1.5 py-0.5 rounded-md text-[10px] font-black border border-emerald-300 bg-white text-emerald-800 hover:bg-emerald-50">
+                                    Zwrot oddany
+                                  </button>
+                                </div>
+                              )}
+                              {isAdmin && !(Number(u.nadplata ?? 0) > 0) && Number(u.nadplata_zwrocono ?? 0) > 0 && (
+                                <div data-nadplata-zwrocona className="text-[10px] text-emerald-700 font-black leading-tight mt-0.5">
+                                  ✅ zwrócono nadpłatę {kwotaPLN(Number(u.nadplata_zwrocono))}{u.nadplata_zwrot_at ? ` (${formatTerminPL(u.nadplata_zwrot_at)})` : ""}
+                                </div>
                               )}
                               {isAdmin && doZaplaty > 0 && (
                                 <div data-gotowka-admin className="flex flex-wrap gap-1 mt-1">
