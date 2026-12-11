@@ -1032,3 +1032,13 @@ administratora przy zmianie listy koszulek zapisuje ją przez `wydarzenie_koszul
 blokada wiersza): zamówienie opłacone w czasie edycji zostaje opłacone (gdy administrator nie zmienił jego statusu),
 zamówienia złożone w tym czasie są dopisane, a strona o tym informuje. Baza bez tych funkcji – zapis jak dotąd.
 Robot: `ONLY_WYDARZENIA_STREFA` (krok 6). Cofnięcie: `supabase/rollback/20261231266000_wydarzenia_koszulka_wplata_nie_ginie.sql`.
+
+## 11.12.2026 – Wydarzenia: formularz nie zmienia statusu wpłaty osoby z ceną
+
+Migracja `20261231268000_wydarzenia_formularz_status_z_wplat.sql`. Przełącznik „Oczekuje / Zadatek / Całość”
+w formularzu wydarzenia zmieniał sam status, bez kwoty, transakcji i wiadomości – u osoby z ceną status mógł
+nie zgadzać się z wpłatami. Teraz `wydarzenie_uczestnicy_zapisz` u osoby z ceną zostawia status z bazy, a próbę
+zmiany zwraca w `bez_zmiany_statusu` (strona pokazuje komunikat z nazwiskiem). W formularzu taka osoba ma znaczek
+tylko do odczytu („🟡 Zadatek · 400 zł z 1080 zł”); wpłatę zapisuje przycisk 💵, a cofa ↩️ na liście uczestników.
+Osoby bez ceny (dopisane ręcznie) mają przełącznik jak dotąd. Robot: `ONLY_WYDARZENIA_UCZESTNICY` (krok 3d).
+Cofnięcie: `supabase/rollback/20261231268000_wydarzenia_formularz_status_z_wplat.sql`.

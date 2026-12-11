@@ -2069,14 +2069,18 @@ export default function WydarzeniaPage() {
         } else {
           // zmiany z czasu edycji (wpłata online, gotówka, rezygnacja) – baza ich nie nadpisała; informujemy administratora
           const wynik = (uczestnicyWynik && typeof uczestnicyWynik === "object" ? uczestnicyWynik : {}) as {
-            konflikty?: unknown; pominieci?: unknown; zostawieni?: unknown;
+            konflikty?: unknown; pominieci?: unknown; zostawieni?: unknown; bez_zmiany_statusu?: unknown;
           };
+          const bezZmiany = Array.isArray(wynik.bez_zmiany_statusu) ? wynik.bez_zmiany_statusu.map(String) : [];
           const konflikty = Array.isArray(wynik.konflikty) ? wynik.konflikty.map(String) : [];
           const pominieci = Array.isArray(wynik.pominieci) ? wynik.pominieci.map(String) : [];
           const zostawieni = Array.isArray(wynik.zostawieni) ? wynik.zostawieni.map(String) : [];
           const uwagi: string[] = [];
           if (zostawieni.length) {
             uwagi.push(`Te osoby mają wpłatę i nie zostały usunięte z listy: ${zostawieni.join(", ")}. Jeśli rezygnują, użyj przy nich „🚪 Rezygnacja” (zapisze zwrot pieniędzy).`);
+          }
+          if (bezZmiany.length) {
+            uwagi.push(`Status wpłaty nie został zmieniony (osoba z ceną – wpłatę zapisuje przycisk 💵, a cofa ↩️ na liście uczestników): ${bezZmiany.join(", ")}.`);
           }
           if (konflikty.length) {
             uwagi.push(`Status płatności nie został zmieniony (w czasie edycji zmienił się w bazie, np. wpłata online): ${konflikty.join(", ")}.`);
@@ -5052,6 +5056,21 @@ export default function WydarzeniaPage() {
                           <span className="truncate">{u.imie} {u.nazwisko}</span>
                           
                           <div className="flex items-center gap-1.5 self-end sm:self-auto shrink-0">
+                            {u.rowId && u.cena != null ? (
+                              // osoba z ceną: status wynika z wpłat – zmiana tylko przyciskami na liście uczestników (💵 / ↩️)
+                              <span
+                                data-status-formularz={u.rowId}
+                                title="Wpłatę zapisujesz przyciskiem 💵, a cofasz przyciskiem ↩️ na liście uczestników (po zamknięciu formularza)."
+                                className={`px-2 py-1 rounded-md text-[10px] font-black border ${
+                                  currentStatus === "calosc" ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                    : currentStatus === "zadatek" ? "bg-amber-50 text-amber-800 border-amber-200"
+                                    : "bg-slate-50 text-slate-600 border-slate-200"
+                                }`}
+                              >
+                                {currentStatus === "calosc" ? "🟢 Całość" : currentStatus === "zadatek" ? "🟡 Zadatek" : "Oczekuje"}
+                                {" "}· {formatCenaZl(Math.round(Number(u.wplacono ?? 0) * 100) / 100)} z {formatCenaZl(u.cena)}
+                              </span>
+                            ) : (
                             <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 gap-0.5">
                               <button
                                 type="button"
@@ -5089,9 +5108,10 @@ export default function WydarzeniaPage() {
                                 🟢 Całość
                               </button>
                             </div>
+                            )}
 
-                            <button 
-                              type="button" 
+                            <button
+                              type="button"
                               onClick={() => handleRemoveParticipant(index)}
                               data-usun-uczestnika={u.rowId ?? ""}
                               className="text-rose-500 hover:text-rose-700 p-1 font-black cursor-pointer ml-1" 
