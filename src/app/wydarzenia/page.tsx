@@ -2489,9 +2489,11 @@ export default function WydarzeniaPage() {
   // kwoty do zapisu online (ostateczne liczy baza przy rezerwacji)
   const cenaDoZapisu = priceDetails ? parsePrice(priceDetails.finalPriceStr) : 0;
   const zadatekDoZapisu = selectedEvent ? parsePrice(selectedEvent.zadatek) : 0;
-  const pokazZapisOnline = !!selectedEvent && !isAdmin && !!currentUserId && !selectedPast && !selectedIsClosed;
   // osoby, za które płacę (dodatkowe osoby zapisane przeze mnie), i kwoty za całą grupę (jak liczy baza)
   const mojeOsoby = !isAdmin ? (selectedEvent?.uczestnicy || []).filter(u => u.platnik_ja) : [];
+  // po terminie zadatku (K3): panel zostaje dla osób już zapisanych – dopłata reszty, umowa, aneks; nowych zapisów brak
+  const pokazZapisOnline = !!selectedEvent && !isAdmin && !!currentUserId && !selectedPast
+    && (!selectedIsClosed || !!mojWpisSelected || mojeOsoby.length > 0);
   const mojeOsobyCzekaja = mojeOsoby.filter(u => czyRezerwacja(u));
   const grupaZapisu = mojWpisSelected ? [mojWpisSelected, ...mojeOsoby] : mojeOsoby;
   const zadatekGrupy = kwotaGrupy(grupaZapisu, "zadatek");
@@ -2499,7 +2501,7 @@ export default function WydarzeniaPage() {
   const gotowkaGrupy = Math.round(grupaZapisu.filter(u => czyRezerwacjaGotowka(u))
     .reduce((s, u) => s + (u.gotowka_kwota ?? u.cena ?? 0), 0) * 100) / 100;
   // dopisywanie osób: sprzedaż trwa (albo wydarzenie bez pul) i nie ma rezerwacji w toku
-  const moznaDopisacOsoby = pokazZapisOnline && stanSelected?.etap !== "przed" && stanSelected?.etap !== "koniec";
+  const moznaDopisacOsoby = pokazZapisOnline && !selectedIsClosed && stanSelected?.etap !== "przed" && stanSelected?.etap !== "koniec";
   const cenaOsobyDodatkowej = parsePrice(effectiveSelectedCena);
   const szacunekZadatek = zadatekDoZapisu * (1 + osobyDodatkowe.length);
   const szacunekCalosc = cenaDoZapisu + cenaOsobyDodatkowej * osobyDodatkowe.length;
@@ -3257,6 +3259,11 @@ export default function WydarzeniaPage() {
                       ))}
                       {renderMojAneks()}
                       {renderMojeOsoby()}
+                      {selectedIsClosed ? (
+                        <div data-zapis-po-terminie className="bg-rose-50 border border-rose-200 p-3.5 rounded-xl text-xs sm:text-sm text-rose-900 font-bold">
+                          🔒 Minął termin zadatku – tej rezerwacji nie można już opłacić w aplikacji. W sprawie udziału napisz do klubu.
+                        </div>
+                      ) : (<>
                       {renderKoszulkiWybor()}
                       <div className="flex flex-col sm:flex-row gap-2">
                         {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && (
@@ -3282,6 +3289,7 @@ export default function WydarzeniaPage() {
                           💵 Całość gotówką{caloscGrupyZK > 0 ? ` ${formatCenaZl(caloscGrupyZK)}` : ""}
                         </button>
                       </div>
+                      </>)}
                       <button type="button" disabled={isProcessingAutopay} onClick={handleAnulujRezerwacje}
                         className="text-xs font-bold text-rose-600 hover:text-rose-800 underline disabled:opacity-60">
                         Anuluj rezerwację
@@ -3316,7 +3324,7 @@ export default function WydarzeniaPage() {
                           </div>
                           {renderKoszulkiWybor()}
                           <div className="flex flex-col sm:flex-row gap-2">
-                            {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && (
+                            {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && !selectedIsClosed && (
                               <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("zadatek", "online")}
                                 className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-sm py-3 px-4 rounded-xl disabled:opacity-60">
                                 Zapłać zadatek za nie {formatCenaZl(zadatekGrupy)}
@@ -3328,7 +3336,7 @@ export default function WydarzeniaPage() {
                             </button>
                           </div>
                           <div data-zapis-gotowka className="flex flex-col sm:flex-row gap-2">
-                            {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && (
+                            {zadatekGrupy > 0 && zadatekGrupy < caloscGrupy && !selectedIsClosed && (
                               <button type="button" disabled={isProcessingAutopay} onClick={() => handleZapisz("zadatek", "gotowka")}
                                 className="flex-1 bg-white border-2 border-lime-500 hover:bg-lime-50 text-lime-900 font-black text-xs sm:text-sm py-2.5 px-4 rounded-xl disabled:opacity-60">
                                 💵 Zadatek gotówką {formatCenaZl(zadatekGrupy)}
@@ -3392,6 +3400,10 @@ export default function WydarzeniaPage() {
                           )}
                         </>
                       )}
+                    </div>
+                  ) : selectedIsClosed ? (
+                    <div data-zapis-po-terminie className="bg-rose-50 border border-rose-200 p-3.5 rounded-xl text-xs sm:text-sm text-rose-900 font-bold">
+                      🔒 Zapisy zakończone – minął termin zadatku. W sprawie udziału napisz do klubu.
                     </div>
                   ) : stanSelected?.etap === "przed" ? (
                     <div className="bg-sky-50 border border-sky-200 p-3.5 rounded-xl text-xs sm:text-sm text-sky-950 font-bold">
