@@ -121,6 +121,13 @@ async function waitForApp(page) {
   await page.waitForTimeout(1500);
 }
 
+// Po odświeżeniu strony Wydarzeń z adresem ?wydarzenie=ID okno otwiera się samo (11.12.2026) –
+// wtedy nie klikamy karty pod oknem; w innym razie otwieramy wydarzenie kliknięciem w tytuł.
+async function otworzWydarzeniePoOdswiezeniu(page, tytul) {
+  const samoOtwarte = await page.locator('[data-zamknij-wydarzenie]').waitFor({ timeout: 8000 }).then(() => true).catch(() => false);
+  if (!samoOtwarte) await page.getByText(tytul).first().click({ timeout: 20000 });
+}
+
 async function login(page, role) {
   const { email, pass } = ACCOUNTS[role];
   await page.goto(BASE_URL + '/login');
@@ -1562,7 +1569,7 @@ async function flowWydarzeniaStrefa(browser, shotsDir) {
     const obcy = await rest('rpc/wydarzenie_koszulka_status', 'post', { p_wydarzenie_id: wid, p_id: String(kid), p_email: ACCOUNTS.klubowicz.email, p_status: 'calosc' }, tokK);
     await pK.reload();
     await waitForApp(pK);
-    await pK.getByText(tytul).first().click({ timeout: 20000 });
+    await otworzWydarzeniePoOdswiezeniu(pK, tytul);
     await pK.waitForTimeout(2000);
     const zaplacPo = await pK.locator('[data-koszulka-zaplac-ponownie]').count();
     record('admin', 'czynność', 'wydarzenia: przełącznik „Opłacone” administratora zmienia tylko jedno zamówienie (rozmiar i inne zamówienia bez zmian); klubowicz sam statusu nie zmieni; po opłaceniu znika „Zapłać”',
@@ -2409,7 +2416,7 @@ async function flowWydarzeniaLinki(browser, shotsDir) {
     const cez2 = ((await rest(`wydarzenia_uczestnicy?select=id,wplacono,wplacono_gotowka&id=eq.${cez?.id}`, 'get', undefined, tokA)) || [])[0];
     await page.reload();
     await waitForApp(page);
-    await page.getByText(tytul).first().click({ timeout: 20000 });
+    await otworzWydarzeniePoOdswiezeniu(page, tytul);
     await page.locator('[data-link-umowy="podpisana"]').first().waitFor({ timeout: 15000 });
     const podpisaneK = await page.locator('[data-link-umowy="podpisana"]').count();
     const czekaK = await page.locator('[data-link-umowy="do_podpisu"]').count();
