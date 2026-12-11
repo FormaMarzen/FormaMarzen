@@ -1503,6 +1503,33 @@ async function flowWydarzeniaStrefa(browser, shotsDir) {
       wTrakcie?.ok === true && moje3?.status_platnosci === 'nieoplacone' && (sA3?.koszulki_zamowienia || []).length === 2
         && sA3?.whatsapp_url === WA && sA3?.google_maps_url === MAPA && /Buty/.test(sA3?.ekwipunek || ''),
       { note: `w trakcie ${JSON.stringify(wTrakcie)} | po zapisie ${JSON.stringify(moje3)} | strefa ${sA3?.whatsapp_url} ${sA3?.google_maps_url}` });
+
+    // 6. W5 (11.12.2026): administrator zmienia listę koszulek w formularzu (dopisuje osobę), a w tym czasie
+    //    koszulka klubowicza zostaje opłacona – po zapisie opłata zostaje, dopisana osoba jest, komunikat o opłacie
+    const komunikaty = [];
+    const blad = r => (r && typeof r === 'object' && !Array.isArray(r) && (r.code || r.message)) ? String(r.message || r.code) : '';
+    pA.on('dialog', dl => komunikaty.push(dl.message()));
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta6 = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta6.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).waitFor({ timeout: 10000 });
+    await pA.locator('[data-koszulka-reczna-imie]').fill('Ręczna Robot', { timeout: 10000 });
+    await pA.locator('[data-koszulka-reczna-dodaj]').click();
+    const oplataWTrakcie = await rest('rpc/wydarzenie_koszulka_status', 'post', { p_wydarzenie_id: wid, p_id: String(kid), p_email: ACCOUNTS.klubowicz.email, p_status: 'calosc' }, tokA);
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    await pA.waitForTimeout(3500);
+    const sA4 = await strefa(tokA);
+    const lista4 = sA4?.koszulki_zamowienia || [];
+    const moje4 = lista4.find(z => String(z.id) === String(kid));
+    const reczna4 = lista4.find(z => z.imie === 'Ręczna Robot');
+    const funkcjaKlubowicz = await rest('rpc/wydarzenie_koszulki_zapisz', 'post', { p_wydarzenie_id: wid, p_lista: [], p_poczatkowa: [] }, tokK);
+    const funkcjaSerwerKlubowicz = await rest('rpc/wydarzenie_koszulka_oplacona_online', 'post', { p_wydarzenie_id: wid, p_klient_id: kid, p_email: ACCOUNTS.klubowicz.email }, tokK);
+    const liczba4 = ((await strefa(tokA))?.koszulki_zamowienia || []).length;
+    record('admin', 'zabezpieczenie', 'wydarzenia: koszulki – zmiana listy w formularzu nie kasuje opłaty z czasu edycji (wpłata zostaje, dopisana osoba jest, komunikat „opłacone online: 1”); klubowicz nie zapisze listy ani nie oznaczy opłaty',
+      oplataWTrakcie?.ok === true && moje4?.status_platnosci === 'calosc' && moje4?.rozmiar === 'XL' && !!reczna4 && lista4.length === 3
+        && komunikaty.some(m => /opłacone online: 1/.test(m)) && blad(funkcjaKlubowicz) !== '' && blad(funkcjaSerwerKlubowicz) !== '' && liczba4 === 3,
+      { note: `w trakcie ${JSON.stringify(oplataWTrakcie)} | moje ${JSON.stringify(moje4)} | ręczna ${!!reczna4} | ${lista4.length} zam. | komunikaty ${JSON.stringify(komunikaty).slice(0, 160)} | klubowicz ${blad(funkcjaKlubowicz).slice(0, 60)} / ${blad(funkcjaSerwerKlubowicz).slice(0, 60)} | po ${liczba4}` });
   } catch (e) {
     for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_strefa_blad_${ctx.pages().indexOf(pg)}.png`) }).catch(() => {});
     record('admin', 'czynność', 'wydarzenia: strefa – przebieg', false, { note: String(e.message || e).slice(0, 200) });

@@ -1021,3 +1021,14 @@ Teraz obie funkcje zwracają treść wypełnioną danymi zakrytymi (nowe funkcje
 dotyczy pełnej treści. W bazie bez zmian: podpisany aneks zapisuje pełną treść i skrót; administrator i klubowicz
 w aplikacji widzą pełną treść. Robot: `ONLY_WYDARZENIA_ANEKS`. Cofnięcie:
 `supabase/rollback/20261231264000_wydarzenia_aneks_link_bez_pesel.sql`.
+
+## 11.12.2026 – Wydarzenia: opłacona koszulka nie ginie (W5)
+
+Migracja `20261231266000_wydarzenia_koszulka_wplata_nie_ginie.sql`. Serwer po płatności online za koszulkę
+(Autopay, `koszulka_fee`) zapisywał całą listę zamówień (odczyt → zmiana → zapis), więc zamówienie albo wpłata
+z tej samej chwili mogły zostać nadpisane. Teraz robi to w bazie `wydarzenie_koszulka_oplacona_online` (tylko
+`service_role`, blokada wiersza, zmienia tylko zamówienia tej osoby – e-mail albo numer klubowicza). Formularz
+administratora przy zmianie listy koszulek zapisuje ją przez `wydarzenie_koszulki_zapisz` (tylko administrator,
+blokada wiersza): zamówienie opłacone w czasie edycji zostaje opłacone (gdy administrator nie zmienił jego statusu),
+zamówienia złożone w tym czasie są dopisane, a strona o tym informuje. Baza bez tych funkcji – zapis jak dotąd.
+Robot: `ONLY_WYDARZENIA_STREFA` (krok 6). Cofnięcie: `supabase/rollback/20261231266000_wydarzenia_koszulka_wplata_nie_ginie.sql`.

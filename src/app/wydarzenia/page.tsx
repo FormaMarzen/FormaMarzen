@@ -1981,13 +1981,14 @@ export default function WydarzeniaPage() {
       koszulki_opis: form.pokaz_koszulki ? form.koszulki_opis : null,
       koszulki_grafika_glowna: form.pokaz_koszulki ? form.koszulki_grafika_glowna : null,
       koszulki_grafiki: form.pokaz_koszulki ? form.koszulki_grafiki : [],
-      // lista zamówień: nowe wydarzenie – z formularza; edycja – tylko gdy administrator zmienił ją w formularzu
-      // (wyłączenie koszulek nie kasuje zamówień – są tylko ukryte)
+      // lista zamówień: nowe wydarzenie – z formularza; edycja – osobno niżej (funkcja w bazie), tylko gdy
+      // administrator zmienił ją w formularzu (wyłączenie koszulek nie kasuje zamówień – są tylko ukryte)
       ...(!editingId
         ? { koszulki_zamowienia: form.pokaz_koszulki ? (form.koszulki_zamowienia || []) : [] }
-        : (strefaWczytana && JSON.stringify(form.koszulki_zamowienia || []) !== koszulkiPoczatkoweRef.current
-          ? { koszulki_zamowienia: form.koszulki_zamowienia || [] } : {}))
+        : {})
     };
+    const koszulkiZmienione = !!editingId && strefaWczytana
+      && JSON.stringify(form.koszulki_zamowienia || []) !== koszulkiPoczatkoweRef.current;
 
     try {
       let targetEventId: number | null = editingId;
@@ -1995,6 +1996,37 @@ export default function WydarzeniaPage() {
       if (editingId) {
         const { error } = await supabase.from("wydarzenia").update(payload).eq("id", editingId);
         if (error) throw error;
+        if (koszulkiZmienione) {
+          // W5: baza łączy listę z formularza z tym, co przyszło w czasie edycji (wpłata online, nowe zamówienie);
+          // baza bez tej funkcji (przed wgraniem zmiany) – cała lista jak dotąd
+          const listaKoszulek = form.koszulki_zamowienia || [];
+          let poczatkowe: unknown = [];
+          try { poczatkowe = JSON.parse(koszulkiPoczatkoweRef.current || "[]"); } catch { poczatkowe = []; }
+          const { data: koszulkiWynik, error: koszulkiError } = await supabase.rpc("wydarzenie_koszulki_zapisz", {
+            p_wydarzenie_id: editingId,
+            p_lista: listaKoszulek,
+            p_poczatkowa: poczatkowe
+          });
+          if (koszulkiError && (koszulkiError.code === "PGRST202" || koszulkiError.code === "42883")) {
+            const { error: staraBaza } = await supabase.from("wydarzenia")
+              .update({ koszulki_zamowienia: listaKoszulek }).eq("id", editingId);
+            if (staraBaza) throw staraBaza;
+          } else if (koszulkiError) {
+            throw koszulkiError;
+          } else {
+            const kw = (koszulkiWynik && typeof koszulkiWynik === "object" ? koszulkiWynik : {}) as {
+              oplacone_w_trakcie?: number; dopisane_w_trakcie?: number;
+            };
+            const oplacone = Number(kw.oplacone_w_trakcie || 0);
+            const dopisane = Number(kw.dopisane_w_trakcie || 0);
+            if (oplacone > 0 || dopisane > 0) {
+              alert(`Koszulki – w czasie edycji:\n` +
+                `${oplacone > 0 ? `• opłacone online: ${oplacone} (zostają opłacone)\n` : ""}` +
+                `${dopisane > 0 ? `• nowe zamówienia: ${dopisane} (dopisane do listy)\n` : ""}` +
+                `\nSprawdź aktualną listę zamówień koszulek.`);
+            }
+          }
+        }
       } else {
         const { data: insertedData, error } = await supabase
           .from("wydarzenia")
@@ -5177,6 +5209,7 @@ export default function WydarzeniaPage() {
                           <input 
                             type="text" 
                             placeholder="Imię" 
+                            data-koszulka-reczna-imie
                             value={koszulkaManualImie} 
                             onChange={(e) => setKoszulkaManualImie(e.target.value)} 
                             className="w-full sm:flex-1 min-w-0 bg-white border border-indigo-200 rounded-xl px-3 py-2 text-xs font-semibold focus:outline-none focus:border-indigo-500" 
@@ -5214,6 +5247,7 @@ export default function WydarzeniaPage() {
                           <button 
                             type="button" 
                             onClick={handleAddManualKoszulka} 
+                            data-koszulka-reczna-dodaj
                             className="w-full sm:w-auto bg-indigo-900 hover:bg-indigo-950 text-white font-bold px-4 py-2 rounded-xl text-xs cursor-pointer transition-colors shrink-0"
                           >
                             Dopisz
