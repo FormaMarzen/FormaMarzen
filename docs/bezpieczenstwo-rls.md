@@ -978,3 +978,13 @@ Kolumny zmienia tylko baza i administrator (zasady tabeli bez zmian). Strona: pr
 klubowicz ma płatność za to wydarzenie rozpoczętą w ostatnich 30 minutach i jeszcze nierozliczoną, pyta „Masz
 rozpoczętą płatność – jeśli już zapłaciłeś, nie płać ponownie. Kontynuować?”. Robot `ONLY_WYDARZENIA_NADPLATA`.
 Cofnięcie: `supabase/rollback/20261231256000_wydarzenia_nadplata.sql` (kolumny zostają).
+
+## 11.12.2026 – Wydarzenia: rezerwacja w trakcie płatności i płatność po rezygnacji
+
+Migracja `20261231258000_wydarzenia_platnosc_po_rezerwacji.sql`. `wydarzenia_rezerwacje_wygas`: zapis z płatnością
+online rozpoczętą i jeszcze nierozliczoną (`autopay_transakcje` pending, ostatnie 30 minut) nie wygasa – rezerwacja
+trwa do 30 minut od startu płatności, więc podpisana umowa i miejsce zostają. `wydarzenie_zapis_rozlicz` (tylko
+serwer): gdy administrator przyjął rezygnację osoby po starcie płatności, osoba nie wraca na listę – wpłata trafia
+do listy rezygnacji jako kwota do zwrotu („płatność online po rezygnacji”), płacący dostaje wiadomość, administrator
+powiadomienie; gdy zapis wygasł mimo to (płatność dłuższa niż 30 minut), odtworzony zapis odzyskuje podpisaną umowę.
+Robot: `ONLY_WYDARZENIA_UMOWA` (krok 4a/4b). Cofnięcie: `supabase/rollback/20261231258000_wydarzenia_platnosc_po_rezerwacji.sql`.
