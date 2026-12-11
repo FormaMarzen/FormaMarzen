@@ -1808,6 +1808,126 @@ async function flowWydarzeniaNiepelnoletni(browser, shotsDir) {
   }
 }
 
+// Konto rodzinne – część 1 (11.12.2026, ONLY_KONTO_RODZINNE): prośba o dostęp do konta innej osoby,
+// akceptacja z oświadczeniem (pasek na stronie głównej), wycofanie w profilu, usunięcie przez administratora, rejestr.
+// Trener prosi o dostęp do konta klubowicza (do konta trenera ani administratora nie można prosić).
+async function flowKontoRodzinne(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokT = await tokenFor('trener'), tokK = await tokenFor('klubowicz');
+  const kid = await ownClientId();
+  const [tr] = (await rest(`klienci?select=id&"E-mail"=eq.${ACCOUNTS.trener.email}`, 'get', undefined, tokA)) || [];
+  const tid = tr?.id;
+  const [kl] = (await rest(`klienci?select=${encodeURIComponent('"Nazwisko"')}&id=eq.${kid}`, 'get', undefined, tokA)) || [];
+  const nazwisko = String(kl?.Nazwisko || '').trim();
+  if (!tid || nazwisko.length < 3) { record('trener', 'czynność', 'konto rodzinne – dane testowe (trener i nazwisko klubowicza)', false, { note: `trener ${tid}, nazwisko ${nazwisko.length}` }); return; }
+  const moje = async tok => (await rest('rpc/konto_rodzinne_moje', 'post', {}, tok)) || {};
+  const otwarteTrenera = async () => ((await moje(tokT)).zarzadzam || []).filter(p => p.osoba?.id === kid && ['zaproszenie', 'aktywne'].includes(p.status));
+  const sprzataj = async () => { for (const p of await otwarteTrenera()) await rest('rpc/konto_rodzinne_zakoncz', 'post', { p_id: p.id }, tokT); };
+  const statusP = async id => ((await rest('rpc/konto_rodzinne_admin', 'post', { p_klient_id: kid }, tokA))?.moje_konto || []).find(p => p.id === id)?.status;
+  const ctxT = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const otworzProfil = async page => {
+    await page.locator('button[title="Menu użytkownika"]').first().click({ timeout: 10000 });
+    await page.locator('button:has-text("Mój profil")').first().click({ timeout: 10000 });
+    const s = page.locator('[data-testid="kr-sekcja"]');
+    await s.waitFor({ timeout: 15000 });
+    await s.scrollIntoViewIfNeeded().catch(() => {});
+    return s;
+  };
+  try {
+    await sprzataj();
+
+    // 1. zabezpieczenia w bazie
+    const doTrenera = await rest('rpc/konto_rodzinne_popros', 'post', { p_wlasciciel_id: tid }, tokK);
+    const gosc = await rest('rpc/konto_rodzinne_moje', 'post', {}, TEST_ANON);
+    const tabela = await rest('konta_rodzinne?select=id&limit=1', 'get', undefined, tokK);
+    const rejestrTab = await rest('konta_rodzinne_rejestr?select=id&limit=1', 'get', undefined, tokK);
+    const adminObcy = await rest('rpc/konto_rodzinne_admin', 'post', { p_klient_id: kid }, tokK);
+    record('klubowicz', 'prywatność', 'konto rodzinne: nie można prosić o dostęp do konta trenera; gość i klubowicz nie czytają tabel powiązań ani rejestru; widok administratora tylko dla administratora',
+      doTrenera?.ok === false && /administratora ani trenera/.test(doTrenera?.powod || '') && !Array.isArray(gosc) && !(gosc && gosc.ok)
+        && !Array.isArray(tabela) && !Array.isArray(rejestrTab) && adminObcy?.ok === false,
+      { note: `do trenera ${JSON.stringify(doTrenera).slice(0, 80)} | gość ${JSON.stringify(gosc).slice(0, 60)} | tabela ${JSON.stringify(tabela).slice(0, 60)} | rejestr ${JSON.stringify(rejestrTab).slice(0, 60)} | admin ${JSON.stringify(adminObcy).slice(0, 40)}` });
+
+    // 2. trener w profilu wyszukuje klubowicza i prosi o dostęp
+    const pT = await ctxT.newPage();
+    const komT = [];
+    pT.on('dialog', d => { komT.push(d.message()); d.accept().catch(() => {}); });
+    await login(pT, 'trener');
+    const sT = await otworzProfil(pT);
+    await sT.locator('[data-testid="kr-szukaj"]').fill(nazwisko);
+    await sT.locator(`[data-testid="kr-popros-${kid}"]`).click({ timeout: 15000 });
+    let prosba = null;
+    for (let i = 0; i < 20 && !prosba; i++) { prosba = (await otwarteTrenera())[0] || null; if (!prosba) await pT.waitForTimeout(500); }
+    const naLiscie = prosba ? await sT.locator(`[data-testid="kr-zarzadzam-${prosba.id}"]`).innerText({ timeout: 10000 }).catch(() => '') : '';
+    record('trener', 'czynność', 'konto rodzinne: wyszukiwarka w profilu → „Poproś o dostęp” – prośba czeka na zgodę (7 dni)',
+      !!prosba && prosba.status === 'zaproszenie' && /czeka na zgodę/.test(naLiscie) && komT.some(m => /Prośba wysłana/.test(m)),
+      { note: `prośba ${JSON.stringify(prosba).slice(0, 120)} | lista „${naLiscie.replace(/\s+/g, ' ').slice(0, 80)}” | komunikaty ${JSON.stringify(komT).slice(0, 160)}` });
+    if (!prosba) throw new Error('brak prośby trenera');
+    const P = prosba.id;
+
+    // 3. klubowicz: pasek na stronie głównej – „Daj dostęp” dopiero po zaznaczeniu oświadczenia
+    const pK = await ctxK.newPage();
+    const komK = [];
+    pK.on('dialog', d => { komK.push(d.message()); d.accept().catch(() => {}); });
+    await login(pK, 'klubowicz');
+    const baner = pK.locator('[data-testid="kr-baner"]');
+    await baner.waitFor({ timeout: 20000 });
+    const zablokowany = await baner.locator(`[data-testid="kr-akceptuj-${P}"]`).isDisabled();
+    await baner.locator(`[data-testid="kr-oswiadczenie-${P}"]`).check();
+    await pK.screenshot({ path: path.join(shotsDir, 'klubowicz_konto_rodzinne_prosba.png') }).catch(() => {});
+    await baner.locator(`[data-testid="kr-akceptuj-${P}"]`).click();
+    await baner.waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+    const st3 = await statusP(P);
+    const banerZniknal = (await pK.locator('[data-testid="kr-baner"]').count()) === 0;
+    record('klubowicz', 'czynność', 'konto rodzinne: pasek „Prośba o dostęp do Twojego konta” – „Daj dostęp” wymaga oświadczenia; po akceptacji dostęp aktywny, pasek znika',
+      zablokowany && st3 === 'aktywne' && banerZniknal && komK.some(m => /ma teraz dostęp do Twojego konta/.test(m)),
+      { note: `przycisk zablokowany ${zablokowany} | status ${st3} | pasek zniknął ${banerZniknal} | komunikaty ${JSON.stringify(komK).slice(0, 160)}` });
+
+    // 4. klubowicz w profilu: lista „Dostęp do Twojego konta mają”, rejestr, „Wycofaj dostęp”
+    const sK = await otworzProfil(pK);
+    const wiersz = await sK.locator(`[data-testid="kr-dostep-do-mnie-${P}"]`).innerText({ timeout: 10000 }).catch(() => '');
+    await sK.locator('[data-testid="kr-rejestr"] summary').click();
+    await sK.locator('[data-testid="kr-rejestr-wpis"]').first().waitFor({ timeout: 10000 }).catch(() => {});
+    const wpisy = await sK.locator('[data-testid="kr-rejestr-wpis"]').allInnerTexts();
+    await pK.screenshot({ path: path.join(shotsDir, 'klubowicz_konto_rodzinne_profil.png') }).catch(() => {});
+    await sK.locator(`[data-testid="kr-wycofaj-${P}"]`).click();
+    let st4 = null;
+    for (let i = 0; i < 20 && st4 !== 'wycofane'; i++) { st4 = await statusP(P); if (st4 !== 'wycofane') await pK.waitForTimeout(500); }
+    record('klubowicz', 'czynność', 'konto rodzinne: profil – lista osób z dostępem, rejestr decyzji (prośba, akceptacja z oświadczeniem), „Wycofaj dostęp”',
+      wiersz.length > 0 && wpisy.some(w => /prosi o dostęp/.test(w)) && wpisy.some(w => /oświadczył\(a\)/.test(w)) && st4 === 'wycofane',
+      { note: `wiersz „${wiersz.replace(/\s+/g, ' ').slice(0, 60)}” | wpisy ${wpisy.length}: ${JSON.stringify(wpisy).slice(0, 200)} | status ${st4}` });
+
+    // 5. administrator: profil klienta → „Konto rodzinne” → „Usuń”
+    const p2 = await rest('rpc/konto_rodzinne_popros', 'post', { p_wlasciciel_id: kid }, tokT);
+    const P2 = p2?.id;
+    const pA = await ctxA.newPage();
+    pA.on('dialog', d => d.accept().catch(() => {}));
+    await login(pA, 'admin');
+    await pA.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+    const sA = pA.locator('[data-testid="kr-admin"]').first();
+    await sA.waitFor({ timeout: 40000 });
+    await sA.scrollIntoViewIfNeeded().catch(() => {});
+    await sA.locator(`[data-testid="kr-admin-usun-${P2}"]`).click({ timeout: 10000 });
+    let st5 = null;
+    for (let i = 0; i < 20 && st5 !== 'usuniete'; i++) { st5 = await statusP(P2); if (st5 !== 'usuniete') await pA.waitForTimeout(500); }
+    const rejestrA = (await rest('rpc/konto_rodzinne_rejestr', 'post', { p_klient_id: kid }, tokA)) || [];
+    const usuniecieWpis = Array.isArray(rejestrA) && rejestrA.some(w => w.powiazanie_id === P2 && w.akcja === 'usuniecie');
+    const wycofanieWpis = Array.isArray(rejestrA) && rejestrA.some(w => w.powiazanie_id === P && w.akcja === 'wycofanie');
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_konto_rodzinne.png') }).catch(() => {});
+    record('admin', 'czynność', 'konto rodzinne: profil klienta – powiązania, „Usuń” kończy dostęp; rejestr ma wpisy wycofania i usunięcia',
+      !!P2 && st5 === 'usuniete' && usuniecieWpis && wycofanieWpis,
+      { note: `prośba ${JSON.stringify(p2).slice(0, 60)} | status ${st5} | wpis usunięcia ${usuniecieWpis}, wycofania ${wycofanieWpis}` });
+  } catch (e) {
+    for (const [i, pg] of [...ctxT.pages(), ...ctxK.pages(), ...ctxA.pages()].entries()) await pg.screenshot({ path: path.join(shotsDir, `konto_rodzinne_blad_${i}.png`) }).catch(() => {});
+    record('trener', 'czynność', 'konto rodzinne – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxT.close().catch(() => {});
+    await ctxK.close().catch(() => {});
+    await ctxA.close().catch(() => {});
+    await sprzataj().catch(() => {});
+  }
+}
+
 // Wydarzenia – luka 3 (11.12.2026, ONLY_WYDARZENIA_DRUK): administrator drukuje listę uczestników (nowe okno z tabelą:
 // imię i nazwisko, telefon, wpłata, do zapłaty, kto zapisał, obecność; osobno koszulki). Klubowicz nie ma przycisku.
 async function flowWydarzeniaDruk(browser, shotsDir) {
@@ -10033,7 +10153,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_USUWANIE || process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -10076,6 +10196,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_DATY) await flowWydarzeniaDaty(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DRUK) await flowWydarzeniaDruk(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NIEPELNOLETNI) await flowWydarzeniaNiepelnoletni(b, shotsDir);
+    if (process.env.ONLY_KONTO_RODZINNE) await flowKontoRodzinne(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10337,6 +10458,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaDaty(browser, shotsDir);
   await flowWydarzeniaDruk(browser, shotsDir);
   await flowWydarzeniaNiepelnoletni(browser, shotsDir);
+  await flowKontoRodzinne(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);
