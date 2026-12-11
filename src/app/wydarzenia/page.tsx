@@ -64,11 +64,27 @@ interface UczestnikWiersz {
 }
 
 // Kolumny wydarzenia (uczestnicy są w tabeli wydarzenia_uczestnicy; stara kolumna „uczestnicy” usunięta 10.12.2026)
+// PRYWATNOŚĆ (11.12.2026): strefa uczestnika (WhatsApp, zbiórka, ekwipunek, opis, plan) i lista zamówień koszulek
+// nie są pobierane wprost – podaje je funkcja wydarzenia_strefa() (uczestnik: strefa; każdy: tylko swoje zamówienie).
 const WYDARZENIA_COLS = "id, created_at, tytul, cena, opis, grafika_url, data_od, data_do, zadatek, status, zadatek_do, reszta_do, " +
-  "plan_grafika_url, whatsapp_url, strefa_opis, zbiorka, google_maps_url, ekwipunek, pokaz_whatsapp, pokaz_zbiorka, " +
-  "pokaz_ekwipunek, pokaz_opis_strefy, pokaz_plan_grafika, plan_grafiki, pokaz_koszulki, koszulki_cena, koszulki_termin, " +
-  "koszulki_opis, koszulki_grafika_glowna, koszulki_grafiki, koszulki_zamowienia, pokaz_bonus_calosc, bonus_calosc_opis, " +
+  "pokaz_whatsapp, pokaz_zbiorka, pokaz_ekwipunek, pokaz_opis_strefy, pokaz_plan_grafika, pokaz_koszulki, koszulki_cena, " +
+  "koszulki_termin, koszulki_opis, koszulki_grafika_glowna, koszulki_grafiki, pokaz_bonus_calosc, bonus_calosc_opis, " +
   "bonus_calosc_od, bonus_calosc_do";
+// baza bez funkcji wydarzenia_strefa (przed wgraniem zmiany) – te kolumny czytamy jak dotąd
+const WYDARZENIA_STREFA_COLS = "id, plan_grafika_url, whatsapp_url, strefa_opis, zbiorka, google_maps_url, ekwipunek, " +
+  "plan_grafiki, koszulki_zamowienia";
+type StrefaWydarzenia = {
+  wydarzenie_id?: number;
+  id?: number;
+  plan_grafika_url?: string | null;
+  whatsapp_url?: string | null;
+  strefa_opis?: string | null;
+  zbiorka?: string | null;
+  google_maps_url?: string | null;
+  ekwipunek?: string | null;
+  plan_grafiki?: string[] | null;
+  koszulki_zamowienia?: ZamowienieKoszulki[] | null;
+};
 // + cena koszulki w bonusie (kolumna z 10.12.2026; gdy baza jej jeszcze nie ma – pobieramy bez niej)
 const WYDARZENIA_COLS_KOSZULKA = WYDARZENIA_COLS + ", koszulka_bonus_cena";
 // + wzór umowy obozu (kolumna z 10.12.2026, krok B; gdy baza jej jeszcze nie ma – pobieramy bez niej)
@@ -553,6 +569,11 @@ export default function WydarzeniaPage() {
   const dzienCenRef = useRef(dzisWarszawa());
   // formularz administratora: uczestnicy i liczby miejsc w pulach w chwili otwarcia (zapisy online w tym czasie zostają)
   const znaniUczestnicyRef = useRef<number[]>([]);
+  // lista zamówień koszulek z chwili otwarcia formularza – przy zapisie wysyłana tylko, gdy administrator ją zmienił
+  // (wpłata z banku w czasie edycji nie zostanie nadpisana starą listą)
+  const koszulkiPoczatkoweRef = useRef<string>("[]");
+  // strefa uczestnika wczytana z bazy – bez niej edycja nie wysyła pól strefy (nie wymaże WhatsApp, zbiórki itd.)
+  const [strefaWczytana, setStrefaWczytana] = useState(false);
   const wczytanePuleRef = useRef<Record<number, number>>({});
 
   useEffect(() => {
@@ -768,8 +789,30 @@ export default function WydarzeniaPage() {
       const wszyscyUczestnicy: UczestnikWiersz[] = (!uczestnicyRes.error && Array.isArray(uczestnicyRes.data)) ? uczestnicyRes.data as UczestnikWiersz[] : [];
 
       if (!wydarzeniaRes.error && wydarzeniaRes.data) {
+        // strefa uczestnika i zamówienia koszulek (baza decyduje, kto co widzi); baza bez tej funkcji – odczyt jak dotąd;
+        // błąd – puste (moduły strefy ukryte, bez listy zamówień)
+        let strefaRes = await supabase.rpc("wydarzenia_strefa");
+        if (strefaRes.error && (strefaRes.error.code === "PGRST202" || strefaRes.error.code === "42883")) {
+          strefaRes = await supabase.from("wydarzenia").select(WYDARZENIA_STREFA_COLS) as unknown as typeof strefaRes;
+        }
+        if (strefaRes.error) console.error("Błąd pobierania strefy uczestnika:", strefaRes.error);
+        setStrefaWczytana(!strefaRes.error);
+        const strefa: Record<number, StrefaWydarzenia> = {};
+        if (!strefaRes.error && Array.isArray(strefaRes.data)) {
+          for (const r of strefaRes.data as StrefaWydarzenia[]) {
+            strefa[Number(r.wydarzenie_id ?? r.id)] = r;
+          }
+        }
         const enrichedEvents: Wydarzenie[] = (wydarzeniaRes.data as unknown as Wydarzenie[]).map((ev: Wydarzenie) => ({
           ...ev,
+          whatsapp_url: strefa[Number(ev.id)]?.whatsapp_url ?? null,
+          zbiorka: strefa[Number(ev.id)]?.zbiorka ?? null,
+          google_maps_url: strefa[Number(ev.id)]?.google_maps_url ?? null,
+          ekwipunek: strefa[Number(ev.id)]?.ekwipunek ?? null,
+          strefa_opis: strefa[Number(ev.id)]?.strefa_opis ?? null,
+          plan_grafiki: Array.isArray(strefa[Number(ev.id)]?.plan_grafiki) ? strefa[Number(ev.id)]?.plan_grafiki as string[] : [],
+          koszulki_zamowienia: Array.isArray(strefa[Number(ev.id)]?.koszulki_zamowienia)
+            ? strefa[Number(ev.id)]?.koszulki_zamowienia as ZamowienieKoszulki[] : [],
           uczestnicy: wszyscyUczestnicy.filter((u) => Number(u.wydarzenie_id) === Number(ev.id)).map(zWiersza),
           progi_cenowe: getSortedProgi(
             allProgi.filter((p) => Number(p.wydarzenie_id) === Number(ev.id))
@@ -953,11 +996,13 @@ export default function WydarzeniaPage() {
   };
 
   const userKoszulkaZamowienie = useMemo(() => {
-    if (!selectedEvent || !selectedEvent.koszulki_zamowienia || !currentUserEmail) return null;
+    if (!selectedEvent || !selectedEvent.koszulki_zamowienia || (!currentUserEmail && !currentUserId)) return null;
+    // moje zamówienie: ten sam e-mail albo numer mojego profilu (jak w bazie)
     return selectedEvent.koszulki_zamowienia.find(
-      z => z.email && z.email.toLowerCase() === currentUserEmail.toLowerCase()
+      z => (!!currentUserEmail && !!z.email && z.email.toLowerCase().trim() === currentUserEmail.toLowerCase())
+        || (!!currentUserId && z.id !== undefined && z.id !== null && String(z.id) === String(currentUserId))
     ) || null;
-  }, [selectedEvent, currentUserEmail]);
+  }, [selectedEvent, currentUserEmail, currentUserId]);
 
   const koszulkiSizeBreakdown = useMemo(() => {
     if (!selectedEvent) return [];
@@ -1062,6 +1107,7 @@ export default function WydarzeniaPage() {
       koszulki_zamowienia: []
     });
     znaniUczestnicyRef.current = [];
+    koszulkiPoczatkoweRef.current = "[]";
     wczytanePuleRef.current = {};
     setKlientSearch("");
     setKoszulkaKlientSearch("");
@@ -1072,6 +1118,8 @@ export default function WydarzeniaPage() {
     e.stopPropagation();
     setEditingId(w.id);
     znaniUczestnicyRef.current = (w.uczestnicy || []).map(u => Number(u.rowId)).filter(n => Number.isFinite(n) && n > 0);
+    const koszulkiFormularza: ZamowienieKoszulki[] = Array.isArray(w.koszulki_zamowienia)
+      ? w.koszulki_zamowienia.map(z => ({ ...z, status_platnosci: z.status_platnosci || "nieoplacone" })) : [];
     wczytanePuleRef.current = Object.fromEntries(
       (w.progi_cenowe || []).filter(p => p.id).map(p => [Number(p.id), Math.max(0, Number(p.liczba_miejsc) || 0)])
     );
@@ -1123,8 +1171,9 @@ export default function WydarzeniaPage() {
       koszulki_opis: w.koszulki_opis || "",
       koszulki_grafika_glowna: w.koszulki_grafika_glowna || null,
       koszulki_grafiki: Array.isArray(w.koszulki_grafiki) ? w.koszulki_grafiki : [],
-      koszulki_zamowienia: Array.isArray(w.koszulki_zamowienia) ? w.koszulki_zamowienia.map(z => ({ ...z, status_platnosci: z.status_platnosci || "nieoplacone" })) : []
+      koszulki_zamowienia: koszulkiFormularza
     });
+    koszulkiPoczatkoweRef.current = JSON.stringify(koszulkiFormularza);
     setKlientSearch("");
     setKoszulkaKlientSearch("");
     setIsAdminModalOpen(true);
@@ -1380,10 +1429,24 @@ export default function WydarzeniaPage() {
     setSelectedEvent({ ...selectedEvent, koszulki_zamowienia: updatedOrders });
     setWydarzenia(prev => prev.map(w => w.id === selectedEvent.id ? { ...w, koszulki_zamowienia: updatedOrders } : w));
 
-    const { error } = await supabase
-      .from("wydarzenia")
-      .update({ koszulki_zamowienia: updatedOrders })
-      .eq("id", selectedEvent.id);
+    // zmiana jednego zamówienia w bazie (bez nadpisywania całej listy – wpłata z banku w tej samej chwili nie zginie);
+    // baza bez tej funkcji (przed wgraniem zmiany) – jak dotąd
+    const wynik = await supabase.rpc("wydarzenie_koszulka_status", {
+      p_wydarzenie_id: selectedEvent.id,
+      p_id: target.id === undefined || target.id === null ? "" : String(target.id),
+      p_email: target.email || "",
+      p_status: nextStatus
+    });
+    let error: { message: string } | null = wynik.error;
+    if (wynik.error && (wynik.error.code === "PGRST202" || wynik.error.code === "42883")) {
+      ({ error } = await supabase
+        .from("wydarzenia")
+        .update({ koszulki_zamowienia: updatedOrders })
+        .eq("id", selectedEvent.id));
+    } else if (!wynik.error && !wynik.data?.ok) {
+      error = { message: wynik.data?.powod || "Nie udało się zmienić statusu koszulki." };
+      alert(error.message);
+    }
 
     if (error) {
       console.error("Błąd aktualizacji statusu płatności koszulki:", error);
@@ -1741,6 +1804,10 @@ export default function WydarzeniaPage() {
 
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingId && !strefaWczytana && !window.confirm(
+      "Nie udało się wczytać strefy uczestnika (WhatsApp, zbiórka, ekwipunek, opis, plan, zamówienia koszulek). " +
+      "Te pola nie zostaną zmienione – pozostałe zmiany zapiszę. Kontynuować?"
+    )) return;
     setIsSaving(true);
 
     const payload = {
@@ -1769,20 +1836,19 @@ export default function WydarzeniaPage() {
         : {}),
       
       pokaz_whatsapp: form.pokaz_whatsapp,
-      whatsapp_url: form.pokaz_whatsapp ? form.whatsapp_url : null,
-      
       pokaz_zbiorka: form.pokaz_zbiorka,
-      zbiorka: form.pokaz_zbiorka ? form.zbiorka : null,
-      google_maps_url: form.pokaz_zbiorka ? form.google_maps_url : null,
-      
       pokaz_ekwipunek: form.pokaz_ekwipunek,
-      ekwipunek: form.pokaz_ekwipunek ? form.ekwipunek : null,
-      
       pokaz_opis_strefy: form.pokaz_opis_strefy,
-      strefa_opis: form.pokaz_opis_strefy ? form.strefa_opis : null,
-      
       pokaz_plan_grafika: form.pokaz_plan_grafika,
-      plan_grafiki: form.pokaz_plan_grafika ? form.plan_grafiki : [],
+      // treść strefy uczestnika – przy edycji tylko, gdy została wczytana z bazy (inaczej formularz ma puste pola)
+      ...(!editingId || strefaWczytana ? {
+        whatsapp_url: form.pokaz_whatsapp ? form.whatsapp_url : null,
+        zbiorka: form.pokaz_zbiorka ? form.zbiorka : null,
+        google_maps_url: form.pokaz_zbiorka ? form.google_maps_url : null,
+        ekwipunek: form.pokaz_ekwipunek ? form.ekwipunek : null,
+        strefa_opis: form.pokaz_opis_strefy ? form.strefa_opis : null,
+        plan_grafiki: form.pokaz_plan_grafika ? form.plan_grafiki : [],
+      } : {}),
 
       pokaz_koszulki: form.pokaz_koszulki,
       koszulki_cena: form.pokaz_koszulki ? form.koszulki_cena : null,
@@ -1790,7 +1856,12 @@ export default function WydarzeniaPage() {
       koszulki_opis: form.pokaz_koszulki ? form.koszulki_opis : null,
       koszulki_grafika_glowna: form.pokaz_koszulki ? form.koszulki_grafika_glowna : null,
       koszulki_grafiki: form.pokaz_koszulki ? form.koszulki_grafiki : [],
-      koszulki_zamowienia: form.pokaz_koszulki ? (form.koszulki_zamowienia || []) : []
+      // lista zamówień: nowe wydarzenie – z formularza; edycja – tylko gdy administrator zmienił ją w formularzu
+      // (wyłączenie koszulek nie kasuje zamówień – są tylko ukryte)
+      ...(!editingId
+        ? { koszulki_zamowienia: form.pokaz_koszulki ? (form.koszulki_zamowienia || []) : [] }
+        : (strefaWczytana && JSON.stringify(form.koszulki_zamowienia || []) !== koszulkiPoczatkoweRef.current
+          ? { koszulki_zamowienia: form.koszulki_zamowienia || [] } : {}))
     };
 
     try {
@@ -1958,7 +2029,8 @@ export default function WydarzeniaPage() {
   };
 
   const getGoogleMapsLink = (mapsUrl?: string | null, textLocation?: string | null) => {
-    if (mapsUrl && mapsUrl.trim().length > 0) {
+    // tylko adres internetowy (http/https) – inny wpis w polu linku nie trafia do przycisku
+    if (mapsUrl && /^https?:\/\//i.test(mapsUrl.trim())) {
       return mapsUrl.trim();
     }
     if (textLocation && textLocation.trim().length > 0) {
@@ -2379,6 +2451,9 @@ export default function WydarzeniaPage() {
     : null;
   const selectedPast = selectedEvent ? (selectedEvent.data_do || selectedEvent.data_od) < dzisiajStr : false;
   const mapsLink = selectedEvent ? getGoogleMapsLink(selectedEvent?.google_maps_url, selectedEvent?.zbiorka) : null;
+  // link do grupy WhatsApp – tylko adres internetowy (http/https)
+  const whatsappLink = selectedEvent?.whatsapp_url && /^https?:\/\//i.test(selectedEvent.whatsapp_url.trim())
+    ? selectedEvent.whatsapp_url.trim() : null;
   
   const sortedSelectedProgi = selectedEvent ? getSortedProgi(selectedEvent.progi_cenowe) : [];
   const stanSelected = selectedEvent ? stanCenyWydarzenia(selectedEvent, sortedSelectedProgi) : null;
@@ -2612,8 +2687,8 @@ export default function WydarzeniaPage() {
     || koszulkiBonusWszystkie.length > 0 || mojeKoszulkiBonus.length > 0);
 
   const hasAnyParticipantModule = selectedEvent && (
-    (selectedEvent.pokaz_whatsapp && selectedEvent.whatsapp_url) ||
-    (selectedEvent.pokaz_zbiorka && selectedEvent.zbiorka) ||
+    (selectedEvent.pokaz_whatsapp && whatsappLink) ||
+    (selectedEvent.pokaz_zbiorka && (selectedEvent.zbiorka || mapsLink)) ||
     (selectedEvent.pokaz_ekwipunek && selectedEvent.ekwipunek) ||
     (selectedEvent.pokaz_opis_strefy && selectedEvent.strefa_opis) ||
     (selectedEvent.pokaz_plan_grafika && selectedEvent.plan_grafiki && selectedEvent.plan_grafiki.length > 0)
@@ -3701,12 +3776,27 @@ export default function WydarzeniaPage() {
                             </div>
                           </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-bold text-slate-500">Status wpłaty:</span>
                           <span className={`px-2.5 py-1 rounded-xl text-xs font-black border flex items-center gap-1 ${getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).bg}`}>
                             <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).icon}</span>
                             <span>{getKoszulkaPaymentBadge(userKoszulkaZamowienie.status_platnosci).text}</span>
                           </span>
+                          {/* nieopłacone (np. przerwana płatność) – można zapłacić ponownie albo zmienić rozmiar do terminu */}
+                          {userKoszulkaZamowienie.status_platnosci !== "calosc" && !koszulkiExpired && enrolledInSelected && (
+                            <button
+                              type="button"
+                              data-koszulka-zaplac-ponownie
+                              onClick={() => {
+                                if (userKoszulkaZamowienie.rozmiar) setMemberKoszulkaRozmiar(userKoszulkaZamowienie.rozmiar);
+                                if (userKoszulkaZamowienie.typ) setMemberKoszulkaTyp(userKoszulkaZamowienie.typ);
+                                setIsMemberKoszulkaModalOpen(true);
+                              }}
+                              className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs px-4 py-2 rounded-xl uppercase tracking-wider shadow transition-all cursor-pointer shrink-0"
+                            >
+                              Zapłać / zmień rozmiar ➔
+                            </button>
+                          )}
                         </div>
                       </div>
                     ) : !enrolledInSelected ? (
@@ -3795,6 +3885,7 @@ export default function WydarzeniaPage() {
                             return (
                               <div 
                                 key={zIdx} 
+                                data-koszulka-zamowienie={z.id ?? zIdx}
                                 className="bg-sky-50/70 border border-sky-100/90 px-3.5 py-2.5 rounded-2xl flex items-center justify-between gap-3 transition-all"
                               >
                                 <div className="flex items-center gap-2 min-w-0 flex-1">
@@ -3810,6 +3901,7 @@ export default function WydarzeniaPage() {
                                   </span>
 
                                   <button
+                                    data-koszulka-przelacz
                                     onClick={() => handleQuickKoszulkaPaymentToggle(zIdx)}
                                     title="Kliknij, aby przełączyć: Do wpłaty ➔ Opłacone"
                                     className={`px-2.5 py-1 rounded-lg text-[10px] font-black border transition-all cursor-pointer flex items-center gap-1 shadow-xs hover:scale-105 ${
@@ -3909,8 +4001,8 @@ export default function WydarzeniaPage() {
                   </div>
 
                   {/* Moduł WhatsApp */}
-                  {selectedEvent?.pokaz_whatsapp && selectedEvent?.whatsapp_url && (
-                    <div className="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  {selectedEvent?.pokaz_whatsapp && whatsappLink && (
+                    <div data-modul-whatsapp className="bg-emerald-50 border border-emerald-200 p-4 rounded-2xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                       <div className="flex items-center gap-3">
                         <span className="text-3xl shrink-0">💬</span>
                         <div>
@@ -3919,7 +4011,7 @@ export default function WydarzeniaPage() {
                         </div>
                       </div>
                       <a 
-                        href={selectedEvent.whatsapp_url} 
+                        href={whatsappLink} 
                         target="_blank" 
                         rel="noopener noreferrer" 
                         className="w-full sm:w-auto text-center bg-emerald-600 hover:bg-emerald-700 text-white font-black px-5 py-2.5 rounded-xl text-xs transition-colors shadow-sm uppercase tracking-wider shrink-0"
@@ -3930,13 +4022,15 @@ export default function WydarzeniaPage() {
                   )}
 
                   {/* Moduł Zbiórka / Lokalizacja z Google Maps */}
-                  {selectedEvent?.pokaz_zbiorka && selectedEvent?.zbiorka && (
-                    <div className="bg-white p-5 rounded-2xl border border-amber-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                  {selectedEvent?.pokaz_zbiorka && (selectedEvent?.zbiorka || mapsLink) && (
+                    <div data-modul-zbiorka className="bg-white p-5 rounded-2xl border border-amber-100 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
                       <div className="space-y-1">
                         <h4 className="text-xs font-black text-amber-900 uppercase tracking-wider flex items-center gap-2">
                           <span>📍</span> Miejsce i czas zbiórki / Wyjazd
                         </h4>
-                        <p className="text-sm font-bold text-slate-800 leading-snug">{selectedEvent.zbiorka}</p>
+                        {selectedEvent.zbiorka && (
+                          <p className="text-sm font-bold text-slate-800 leading-snug whitespace-pre-line">{selectedEvent.zbiorka}</p>
+                        )}
                       </div>
                       {mapsLink && (
                         <a 

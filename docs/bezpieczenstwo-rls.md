@@ -906,3 +906,18 @@ uczestnika (umowa i aneks – istniejące wyzwalacze), oddaje miejsce do jego pu
 dodatkową osobę – do zapisującego, z informacją o zwrocie. `wydarzenie_rezygnacja_zwrot_oznacz(p_id)` – „Zwrócone”
 (raz, tylko gdy jest kwota do zwrotu). Robot `ONLY_WYDARZENIA_REZYGNACJA`.
 Cofnięcie: `supabase/rollback/20261231242000_wydarzenia_rezygnacja.sql` (funkcje; tabela z historią zostaje).
+
+## 11.12.2026 – Wydarzenia: strefa uczestnika i zamówienia koszulek poufne
+
+Migracja `20261231246000_wydarzenia_strefa_prywatnosc.sql`. Tabela `wydarzenia`: rola `authenticated` ma prawo SELECT
+tylko do kolumn jawnych (grant na listę kolumn). Kolumny poufne – `koszulki_zamowienia` (imiona, nazwiska, e-maile),
+`whatsapp_url`, `zbiorka`, `google_maps_url`, `ekwipunek`, `strefa_opis`, `plan_grafiki`, `plan_grafika_url` – nie są
+do odczytu wprost (także `select=*` daje odmowę; administrator też czyta je funkcją). Funkcja
+`wydarzenia_strefa()` (security definer, tylko zalogowani): administrator – wszystko; uczestnik (na liście, nie sama
+rezerwacja czekająca na wpłatę) – strefa uczestnika; każdy zalogowany – tylko własne zamówienie koszulki (numer
+profilu albo e-mail). `wydarzenie_koszulka_status(p_wydarzenie_id, p_id, p_email, p_status)` – tylko `is_admin()`,
+zmienia status jednego zamówienia (bez nadpisywania całej listy). Strona: zapis formularza wydarzenia wysyła listę
+zamówień tylko, gdy administrator ją zmienił (wpłata z banku w czasie edycji nie ginie); nieopłaconą koszulkę
+klubowicz może opłacić ponownie („Zapłać / zmień rozmiar”); zbiórka z samym linkiem do mapy jest widoczna; linki
+WhatsApp i mapy tylko http/https. **Nowa kolumna w `wydarzenia` wymaga własnego `grant select (kolumna)`.**
+Robot `ONLY_WYDARZENIA_STREFA`. Cofnięcie: `supabase/rollback/20261231246000_wydarzenia_strefa_prywatnosc.sql`.
