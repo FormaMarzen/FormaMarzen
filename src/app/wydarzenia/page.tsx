@@ -2423,6 +2423,107 @@ export default function WydarzeniaPage() {
     }
   };
 
+  // Administrator: lista uczestników do druku (nowe okno → drukarka albo „Zapisz jako PDF”).
+  // Okno otwierane od razu po kliknięciu (inaczej przeglądarka je blokuje), telefony dociągane z bazy potem.
+  const drukujListeUczestnikow = async () => {
+    if (!isAdmin || !selectedEvent) return;
+    const okno = window.open("", "_blank");
+    if (!okno) {
+      alert("Przeglądarka zablokowała nowe okno. Zezwól na wyskakujące okna dla tej strony i spróbuj ponownie.");
+      return;
+    }
+    okno.document.write('<!doctype html><meta charset="utf-8"><title>Lista uczestników</title><p style="font-family:sans-serif">Przygotowuję listę…</p>');
+    const ev = selectedEvent;
+    const osoby = ev.uczestnicy || [];
+    const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c] as string));
+    // telefony: klubowicz – swój; dodatkowa osoba – telefon płatnika
+    const idKlientow = Array.from(new Set(osoby.flatMap(u => [u.id, u.platnik_id]).filter(x => x != null).map(Number)));
+    const telefony: Record<number, string> = {};
+    if (idKlientow.length > 0) {
+      const { data } = await supabase.from("klienci").select('id, "Numer tel."').in("id", idKlientow);
+      ((data || []) as Record<string, unknown>[]).forEach(r => {
+        const t = String(r["Numer tel."] ?? "").trim();
+        if (t) telefony[Number(r.id)] = t;
+      });
+    }
+    const nazwaKlienta = (id?: number | string | null) => {
+      const k = id != null ? klienciBaza.find(x => Number(x.id) === Number(id)) : null;
+      return k ? `${k.imie} ${k.nazwisko}`.trim() : `klubowicz nr ${id}`;
+    };
+    const statusWplaty = (u: Uczestnik) => czyRezerwacjaGotowka(u) ? "Czeka na gotówkę"
+      : czyRezerwacja(u) ? "Rezerwacja"
+      : u.status_platnosci === "calosc" ? "Całość" : u.status_platnosci === "zadatek" ? "Zadatek" : "Oczekuje";
+    const doZaplaty = (u: Uczestnik) => u.cena != null && u.status_platnosci !== "calosc"
+      ? Math.max(0, Math.round((u.cena - (u.wplacono ?? 0)) * 100) / 100) : 0;
+    const zUmowa = !!ev.umowa_wzor_id;
+    const umowaOsoby = (u: Uczestnik): string => {
+      if (!u.rowId) return "–";
+      if (u.id != null) {
+        const um = umowyObozu.find(m => Number(m.uczestnik_id) === Number(u.rowId));
+        if (um?.status === "podpisana") return "✔ podpisana";
+        if ((u.wplacono ?? 0) > 0 || (u.zrodlo !== "online" && u.zrodlo !== "gotowka")) return "–";
+        return "✘ brak podpisu";
+      }
+      const um = umowyDodatkowychAdmin.find(m => Number(m.uczestnik_id) === Number(u.rowId) && (m.status === "podpisana" || m.status === "do_podpisu"));
+      if (um?.status === "podpisana") return um.szczegoly?.podpisal_opiekun ? "✔ podpisana (opiekun)" : "✔ podpisana";
+      if (um?.status === "do_podpisu") return "czeka na podpis (link)";
+      return "–";
+    };
+    const wiersze = osoby.map((u, i) => {
+      const tel = u.id != null ? telefony[Number(u.id)] : (u.platnik_id ? telefony[Number(u.platnik_id)] : undefined);
+      const telOpis = tel ? `${esc(tel)}${u.id == null && u.platnik_id ? " <small>(płatnik)</small>" : ""}` : "";
+      const zapisal = u.platnik_id ? `<br><small>zapisał(a): ${esc(nazwaKlienta(u.platnik_id))}</small>` : "";
+      const reszta = doZaplaty(u);
+      const koszulka = u.koszulka_rozmiar ? `${esc(u.koszulka_rozmiar)}${u.koszulka_typ ? " " + esc(u.koszulka_typ) : ""}` : "";
+      return `<tr><td class="lp">${i + 1}</td><td><b>${esc(`${u.imie} ${u.nazwisko || ""}`.trim())}</b>${zapisal}</td><td>${telOpis}</td>` +
+        `<td>${esc(statusWplaty(u))}</td><td class="kw">${reszta > 0 ? esc(kwotaPLN(reszta)) : "–"}</td><td>${koszulka}</td>` +
+        (zUmowa ? `<td>${esc(umowaOsoby(u))}</td>` : "") + `<td class="kratka">☐</td><td class="uwagi"></td></tr>`;
+    }).join("");
+    const ile = (s: string) => osoby.filter(u => statusWplaty(u) === s).length;
+    const sumaDoZaplaty = osoby.reduce((a, u) => a + doZaplaty(u), 0);
+    // koszulki: zamówione osobno + w bonusie za całość
+    const koszulki = [
+      ...(ev.koszulki_zamowienia || []).map(z => ({ osoba: `${z.imie} ${z.nazwisko || ""}`.trim(), rozmiar: z.rozmiar, typ: z.typ, status: z.status_platnosci === "calosc" ? "Opłacone" : "Do wpłaty" })),
+      ...osoby.filter(u => !!u.koszulka_rozmiar).map(u => ({ osoba: `${u.imie} ${u.nazwisko || ""}`.trim(), rozmiar: u.koszulka_rozmiar || "", typ: u.koszulka_typ || undefined, status: "Bonus za całość" })),
+    ];
+    const rozmiary: Record<string, number> = {};
+    koszulki.forEach(k => { const r = (k.rozmiar || "B/D").toUpperCase(); rozmiary[r] = (rozmiary[r] || 0) + 1; });
+    const terminy = [ev.data_od, ev.data_do].filter(Boolean).map(d => dataPL(String(d))).join(" – ");
+    const teraz = new Date().toLocaleString("pl-PL", { timeZone: "Europe/Warsaw", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    const html = `<!doctype html><html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Lista uczestników – ${esc(ev.tytul)}</title>
+<style>
+@page { size: A4 landscape; margin: 12mm; }
+body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 16px; font-size: 12px; }
+h1 { font-size: 18px; margin: 0 0 4px; } h2 { font-size: 14px; margin: 18px 0 6px; }
+.info { color: #444; margin-bottom: 10px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid #999; padding: 4px 6px; text-align: left; vertical-align: top; }
+th { background: #eee; font-size: 11px; }
+td.lp, td.kratka { text-align: center; width: 28px; } td.kw { white-space: nowrap; } td.uwagi { width: 140px; }
+small { color: #555; }
+.pasek { margin: 0 0 12px; } .pasek button { font-size: 14px; padding: 8px 14px; cursor: pointer; }
+.stopka { margin-top: 14px; color: #666; font-size: 10px; }
+tr { page-break-inside: avoid; }
+@media print { .pasek { display: none; } body { margin: 0; } }
+</style></head><body>
+<div class="pasek"><button onclick="window.print()">🖨️ Drukuj / zapisz jako PDF</button></div>
+<h1>${esc(ev.tytul)}</h1>
+<div class="info">${terminy ? `Termin: ${esc(terminy)} · ` : ""}Uczestników: <b>${osoby.length}</b> · Całość: ${ile("Całość")} · Zadatek: ${ile("Zadatek")} · Oczekuje: ${ile("Oczekuje") + ile("Rezerwacja") + ile("Czeka na gotówkę")}${sumaDoZaplaty > 0 ? ` · Do zapłaty razem: ${esc(kwotaPLN(sumaDoZaplaty))}` : ""}</div>
+<table data-druk-uczestnicy><thead><tr><th>Lp.</th><th>Imię i nazwisko</th><th>Telefon</th><th>Wpłata</th><th>Do zapłaty</th><th>Koszulka (bonus)</th>${zUmowa ? "<th>Umowa</th>" : ""}<th>Obecność</th><th>Uwagi</th></tr></thead>
+<tbody>${wiersze || `<tr><td colspan="${zUmowa ? 9 : 8}">Brak uczestników</td></tr>`}</tbody></table>
+${koszulki.length > 0 ? `<h2>Koszulki (${koszulki.length}) – ${Object.entries(rozmiary).map(([r, n]) => `${esc(r)}: ${n}`).join(", ")}</h2>
+<table data-druk-koszulki><thead><tr><th>Lp.</th><th>Imię i nazwisko</th><th>Rozmiar</th><th>Typ</th><th>Wpłata</th><th>Wydano</th></tr></thead><tbody>
+${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</td><td>${esc(k.rozmiar)}</td><td>${esc(k.typ || "")}</td><td>${esc(k.status)}</td><td class="kratka">☐</td></tr>`).join("")}
+</tbody></table>` : ""}
+<div class="stopka">Wydrukowano ${esc(teraz)} · Forma Marzeń · Dokument zawiera dane osobowe – po wydarzeniu zniszcz go.</div>
+<script>window.addEventListener("load", function () { setTimeout(function () { window.print(); }, 300); });</script>
+</body></html>`;
+    okno.document.open();
+    okno.document.write(html);
+    okno.document.close();
+  };
+
   const getKoszulkaPaymentBadge = (status?: KoszulkaPaymentStatus) => {
     switch (status) {
       case "calosc":
@@ -3938,7 +4039,11 @@ export default function WydarzeniaPage() {
                     )}
 
                     {isAdmin && (
-                      <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+                        <button type="button" data-drukuj-liste onClick={drukujListeUczestnikow}
+                          className="px-2.5 py-1 rounded-md bg-sky-900 hover:bg-sky-800 text-white font-black">
+                          🖨️ Drukuj listę
+                        </button>
                         <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200">
                           Zadatek: {(selectedEvent?.uczestnicy || []).filter(u => u.status_platnosci === "zadatek").length}
                         </span>
