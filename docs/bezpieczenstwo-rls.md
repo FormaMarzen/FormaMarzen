@@ -1098,3 +1098,16 @@ numer klubowicza + e-mail, więc dwie koszulki tej samej osoby wyglądały tak s
   ostatnią nieopłaconą koszulkę (tę zmienia „Zapłać / zmień rozmiar”).
 Robot: `ONLY_WYDARZENIA_KOSZULKA_NR` (flowWydarzeniaKoszulkaNr). Wpłatę online (jedna wpłata = jedna koszulka) sprawdza test SQL.
 Cofnięcie: `supabase/rollback/20261231274000_wydarzenia_koszulka_nr.sql` (pole `nr` zostaje – stare funkcje go nie używają).
+
+## 11.12.2026 – Wydarzenia: sprawdzanie dat w formularzu (luka 1)
+
+Bez zmian w bazie – tylko strona `src/app/wydarzenia/page.tsx` (funkcja `sprawdzDatyWydarzenia`).
+Formularz wydarzenia (administrator) sprawdza daty na bieżąco i przy „Zapisz do bazy”.
+- Błąd – zapis zablokowany (czerwona ramka „Popraw daty”): brak daty rozpoczęcia/zakończenia, koniec przed początkiem,
+  termin reszty przed terminem zadatku, koniec bonusu za całość przed jego początkiem, pula kończąca się przed swoim
+  startem, dwie pule nakładające się terminami.
+- Ostrzeżenie – pytanie „Zapisać mimo to?” (żółta ramka „Sprawdź daty”): termin zadatku po rozpoczęciu, termin reszty
+  po zakończeniu, termin koszulek po zakończeniu, pula trwająca dłużej niż wydarzenie, nowe wydarzenie kończące się w przeszłości.
+  To tylko ostrzeżenia, bo bywają celowe (np. sprzedaż ostatniej puli w trakcie obozu).
+Daty aneksu sprawdza już baza (`wydarzenie_aneks_przygotuj`) – bez zmian.
+Robot: `ONLY_WYDARZENIA_DATY` (flowWydarzeniaDaty).

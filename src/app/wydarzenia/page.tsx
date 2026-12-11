@@ -240,6 +240,49 @@ const oznaczKoszulkiWidziane = (wid: string | number, lista: ZamowienieKoszulki[
   } catch {}
 };
 
+// Sprawdzenie dat w formularzu wydarzenia (luka 1, 11.12.2026).
+// Błędy (zapis zablokowany) – daty niemożliwe: koniec przed początkiem, reszta przed zadatkiem, pule „od” po „do”
+// albo nachodzące na siebie. Ostrzeżenia (pytanie „Zapisać mimo to?”) – daty nietypowe, ale możliwe.
+type DatyFormularza = {
+  data_od: string; data_do: string; zadatek_do: string; reszta_do: string;
+  pokaz_koszulki: boolean; koszulki_termin: string;
+  bonus_calosc_od: string; bonus_calosc_do: string;
+  progi_cenowe: { cena: string; data_od?: string | null; data_do: string }[];
+};
+const dataPL = (d: string) => d.slice(0, 10).split("-").reverse().join(".");
+const sprawdzDatyWydarzenia = (f: DatyFormularza, dzis: string, noweWydarzenie: boolean) => {
+  const bledy: string[] = [];
+  const ostrzezenia: string[] = [];
+  const od = (f.data_od || "").slice(0, 10), doD = (f.data_do || "").slice(0, 10);
+  if (!od || !doD) bledy.push("Podaj datę rozpoczęcia i zakończenia wydarzenia.");
+  else if (doD < od) bledy.push(`Data zakończenia (${dataPL(doD)}) jest wcześniejsza niż data rozpoczęcia (${dataPL(od)}).`);
+  const zad = (f.zadatek_do || "").slice(0, 10), reszta = (f.reszta_do || "").slice(0, 10);
+  if (zad && reszta && reszta < zad) bledy.push(`Termin płatności reszty (${dataPL(reszta)}) jest wcześniejszy niż termin zadatku (${dataPL(zad)}).`);
+  const bOd = (f.bonus_calosc_od || "").slice(0, 10), bDo = (f.bonus_calosc_do || "").slice(0, 10);
+  if (bOd && bDo && bDo < bOd) bledy.push(`Bonus za całość: data „do” (${dataPL(bDo)}) jest wcześniejsza niż data „od” (${dataPL(bOd)}).`);
+  // pule zapisywane do bazy (z ceną i datą „do”) – numer jak na liście w formularzu
+  const pule = f.progi_cenowe
+    .map((p, i) => ({ nr: i + 1, od: (p.data_od || "").slice(0, 10), do: (p.data_do || "").slice(0, 10), cena: (p.cena || "").trim() }))
+    .filter(p => p.cena !== "" && p.do);
+  pule.forEach(p => {
+    if (p.od && p.od > p.do) bledy.push(`Pula ${p.nr}: data „od” (${dataPL(p.od)}) jest późniejsza niż data „do” (${dataPL(p.do)}).`);
+  });
+  const poKolei = [...pule].sort((a, b) => a.do.localeCompare(b.do) || a.nr - b.nr);
+  for (let i = 1; i < poKolei.length; i++) {
+    const poprz = poKolei[i - 1], ta = poKolei[i];
+    if (ta.od && ta.od <= poprz.do) bledy.push(`Pule ${poprz.nr} i ${ta.nr} nakładają się terminami (pula ${ta.nr} zaczyna się ${dataPL(ta.od)}, a pula ${poprz.nr} trwa do ${dataPL(poprz.do)}).`);
+  }
+  if (od && zad && zad > od) ostrzezenia.push(`Termin zadatku (${dataPL(zad)}) jest po rozpoczęciu wydarzenia (${dataPL(od)}).`);
+  if (doD && reszta && reszta > doD) ostrzezenia.push(`Termin płatności reszty (${dataPL(reszta)}) jest po zakończeniu wydarzenia (${dataPL(doD)}).`);
+  const kosz = (f.koszulki_termin || "").slice(0, 10);
+  if (f.pokaz_koszulki && doD && kosz && kosz > doD) ostrzezenia.push(`Termin zamawiania koszulek (${dataPL(kosz)}) jest po zakończeniu wydarzenia (${dataPL(doD)}).`);
+  pule.forEach(p => {
+    if (doD && p.do > doD) ostrzezenia.push(`Pula ${p.nr} trwa do ${dataPL(p.do)} – po zakończeniu wydarzenia (${dataPL(doD)}).`);
+  });
+  if (noweWydarzenie && doD && doD < dzis) ostrzezenia.push(`Nowe wydarzenie kończy się w przeszłości (${dataPL(doD)}) – sprawdź rok.`);
+  return { bledy, ostrzezenia };
+};
+
 export interface ProgCenowy {
   id?: number;
   wydarzenie_id?: number;
@@ -1074,6 +1117,9 @@ export default function WydarzeniaPage() {
       isOneTime: activeDiscountDetails.type === 'jednorazowy'
     };
   };
+
+  // luka 1: sprawdzenie dat w formularzu wydarzenia (na bieżąco nad przyciskiem zapisu)
+  const sprawdzenieDat = useMemo(() => sprawdzDatyWydarzenia(form, dzisiajStr, !editingId), [form, dzisiajStr, editingId]);
 
   const userKoszulkaZamowienie = useMemo(() => {
     if (!selectedEvent || !selectedEvent.koszulki_zamowienia || (!currentUserEmail && !currentUserId)) return null;
@@ -2019,6 +2065,13 @@ export default function WydarzeniaPage() {
 
   const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
+    // luka 1: daty niemożliwe blokują zapis, nietypowe – pytanie
+    const daty = sprawdzDatyWydarzenia(form, dzisiajStr, !editingId);
+    if (daty.bledy.length > 0) {
+      alert("Popraw daty przed zapisem:\n\n• " + daty.bledy.join("\n• "));
+      return;
+    }
+    if (daty.ostrzezenia.length > 0 && !window.confirm("Sprawdź daty:\n\n• " + daty.ostrzezenia.join("\n• ") + "\n\nZapisać mimo to?")) return;
     if (editingId && !strefaWczytana && !window.confirm(
       "Nie udało się wczytać strefy uczestnika (WhatsApp, zbiórka, ekwipunek, opis, plan, zamówienia koszulek). " +
       "Te pola nie zostaną zmienione – pozostałe zmiany zapiszę. Kontynuować?"
@@ -4786,6 +4839,7 @@ export default function WydarzeniaPage() {
                   <input 
                     type="date" 
                     required 
+                    data-pole-daty="data_od"
                     value={form.data_od} 
                     onChange={(e) => setForm({...form, data_od: e.target.value})} 
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:outline-none focus:border-sky-500" 
@@ -4796,6 +4850,7 @@ export default function WydarzeniaPage() {
                   <input 
                     type="date" 
                     required 
+                    data-pole-daty="data_do"
                     value={form.data_do} 
                     onChange={(e) => setForm({...form, data_do: e.target.value})} 
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:outline-none focus:border-sky-500" 
@@ -4829,6 +4884,7 @@ export default function WydarzeniaPage() {
                   <label className="font-bold text-slate-700 text-xs block uppercase">Zadatek płatny do</label>
                   <input 
                     type="date" 
+                    data-pole-daty="zadatek_do"
                     value={form.zadatek_do} 
                     onChange={(e) => setForm({...form, zadatek_do: e.target.value})} 
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 sm:px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-800 focus:outline-none focus:border-sky-500" 
@@ -4854,6 +4910,7 @@ export default function WydarzeniaPage() {
                   </label>
                   <input 
                     type="date" 
+                    data-pole-daty="reszta_do"
                     value={form.reszta_do} 
                     onChange={(e) => setForm({...form, reszta_do: e.target.value})} 
                     className="w-full bg-white border border-slate-200 rounded-xl px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold text-slate-800 focus:outline-none focus:border-sky-500" 
@@ -5698,6 +5755,23 @@ export default function WydarzeniaPage() {
                 </div>
 
               </div>
+
+              {(sprawdzenieDat.bledy.length > 0 || sprawdzenieDat.ostrzezenia.length > 0) && (
+                <div className="space-y-2">
+                  {sprawdzenieDat.bledy.length > 0 && (
+                    <div data-bledy-dat className="bg-rose-50 border border-rose-300 text-rose-900 rounded-xl p-3 text-xs font-bold space-y-1">
+                      <div className="uppercase text-[10px] font-black text-rose-700">Popraw daty – bez tego nie zapiszesz</div>
+                      {sprawdzenieDat.bledy.map((b, i) => <div key={i}>• {b}</div>)}
+                    </div>
+                  )}
+                  {sprawdzenieDat.ostrzezenia.length > 0 && (
+                    <div data-ostrzezenia-dat className="bg-amber-50 border border-amber-300 text-amber-900 rounded-xl p-3 text-xs font-bold space-y-1">
+                      <div className="uppercase text-[10px] font-black text-amber-700">Sprawdź daty</div>
+                      {sprawdzenieDat.ostrzezenia.map((b, i) => <div key={i}>• {b}</div>)}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="pt-2 flex flex-col-reverse sm:flex-row gap-3">
                 <button type="button" onClick={() => setIsAdminModalOpen(false)} className="w-full sm:flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold px-4 py-3 rounded-xl transition-colors cursor-pointer text-sm">
