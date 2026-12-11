@@ -867,3 +867,21 @@ i bez żadnej umowy; pola `{{…}}` tylko ze znanej listy, bez niedomkniętych n
 DOWOD, ADRES, CENA, ZADATEK (wewnętrzna `wydarzenie_umowa_wzor_blad`, bez uprawnień). Nowe kolumny
 `zmieniono_at`, `zmienil`. Robot `ONLY_WZORY_UMOW`.
 Cofnięcie: `supabase/rollback/20261231233000_wydarzenia_umowy_wzory_edytor.sql` (wzory dodane w aplikacji zostają).
+
+**11.12.2026 – Wydarzenia krok D: aneks do umowy obozu z dokładnym terminem (migracja
+`20261231236000_wydarzenia_aneks.sql`).** Gdy znany jest dokładny termin, administrator klika przy wydarzeniu
+„📝 Przygotuj aneks” (wzór aneksu, daty z godzinami, termin dopłaty reszty). Nowa tabela `wydarzenia_aneksy`
+(RLS: odczyt – administrator albo własny aneks przez `klient_id`; zapis wprost – nikt, tylko funkcje; jeden aneks
+„do podpisu” na umowę). `wydarzenia_umowy_wzory.rodzaj` (umowa / aneks); nowe kolumny `wydarzenia.aneks_*`.
+Funkcje dla zalogowanych: `wydarzenie_aneks_przygotuj` (tylko `is_admin()`: sprawdza daty, zapisuje termin
+w wydarzeniu – także `data_od`, `data_do`, `reszta_do` – i tworzy aneks dla każdej podpisanej umowy; te same warunki
+– bez nowego aneksu, inne – kolejny numer; wiadomość na czacie do uczestnika albo płatnika z tym samym linkiem),
+`wydarzenie_aneks_tresc` (własny albo administrator), `wydarzenie_aneks_podpisz` (tylko sam klubowicz, zgoda wymagana),
+`wydarzenia_aneksy_do_podpisu` (moje i osób, za które płacę – czerwony wykrzyknik). Dla niezalogowanych (`anon`)
+przez link do umowy: `wydarzenie_umowa_link` (nowy stan „aneks”) i `wydarzenie_aneks_link_podpisz` (gdy umowę zawarł
+rodzic/opiekun – wymagane zaznaczenie, że podpisuje rodzic/opiekun). Wewnętrzne (bez uprawnień):
+`wydarzenie_aneks_doplata`, `_wypelnij`, `_tresc_teraz`, `_utworz` i wyzwalacz `wydarzenia_umowy_aneks_po_zmianie`
+(umowa podpisana po ogłoszeniu terminu – od razu aneks; umowa wygasła / zastąpiona / rozwiązana – aneks „do podpisu”
+anulowany). Brak podpisu aneksu nie zmienia umowy ani zapisu. Edytor wzorów obsługuje aneksy (własne pola `{{…}}`,
+obowiązkowe UCZESTNIK, PESEL, DATA_OD, DATA_DO). Robot `ONLY_WYDARZENIA_ANEKS`.
+Cofnięcie: `supabase/rollback/20261231236000_wydarzenia_aneks.sql` (tabela, wzory i podpisane aneksy zostają).

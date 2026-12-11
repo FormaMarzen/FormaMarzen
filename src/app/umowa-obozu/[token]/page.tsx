@@ -5,6 +5,8 @@
 // opiekun prawny, gdy z PESEL-u wynika, że ma mniej niż 18 lat) uzupełnia dane, czyta umowę, zaznacza zgody i podpisuje.
 // Wszystko sprawdza i zapisuje baza: wydarzenie_umowa_link (stan i podgląd) oraz wydarzenie_umowa_link_podpisz.
 // Zasady: supabase/migrations/20261231230000_wydarzenia_linki_dodatkowych.sql
+// Krok D: gdy znany jest dokładny termin, ten sam link pokazuje aneks do podpisu (wydarzenie_aneks_link_podpisz,
+// supabase/migrations/20261231236000_wydarzenia_aneks.sql).
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
@@ -18,11 +20,17 @@ import {
 import { cenaPL, dataICzasPL, komunikatBledu } from '@/lib/umowy';
 import { zapiszPlik } from '@/lib/umowaPdf';
 import {
+  OPIEKUN_ANEKS_OBOZU,
   OPIEKUN_OBOZU,
   OSWIADCZENIE_DANE_LINK,
+  ZGODA_ANEKS_OBOZU,
   ZGODA_UMOWA_OBOZU,
   ZGODA_ZADATEK_OBOZU,
+  dataAneksuPL,
+  pdfAneksuObozu,
   pdfUmowyObozu,
+  terminAneksuPL,
+  type AneksObozu,
   type UmowaObozu,
 } from '@/lib/umowaObozu';
 
@@ -34,7 +42,7 @@ const supabase = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL || '', proces
 type StanLinku = {
   ok: boolean;
   powod?: string;
-  stan?: 'do_podpisu' | 'podpisana' | 'wygasla';
+  stan?: 'do_podpisu' | 'podpisana' | 'wygasla' | 'aneks';
   tytul?: string | null;
   osoba?: { imie?: string; nazwisko?: string } | null;
   platnik?: string | null;
@@ -43,6 +51,11 @@ type StanLinku = {
   cena?: number | string | null;
   zadatek?: number | string | null;
   tresc?: string | null;
+  // krok D: aneks z dokładnym terminem
+  opiekun?: { imie?: string; nazwisko?: string } | null;
+  aneks?: { id: number; numer: number; data_od: string; godz_od?: string | null; data_do: string; godz_do?: string | null;
+    termin_doplaty?: string | null; reszta?: number | string | null } | null;
+  aneks_podpisany?: number | null;
 };
 
 // Czy osoba z tą datą urodzenia (RRRR-MM-DD) ma dziś mniej niż 18 lat (czas polski)
@@ -73,6 +86,11 @@ export default function UmowaObozuLink() {
   const [praca, setPraca] = useState(false);
   const [blad, setBlad] = useState('');
   const [podpisana, setPodpisana] = useState<UmowaObozu | null>(null);
+  // krok D: aneks (stan linku 'aneks' – od razu albo zaraz po podpisaniu umowy)
+  const [aneksInfo, setAneksInfo] = useState<StanLinku | null>(null);
+  const [aneksZgoda, setAneksZgoda] = useState(false);
+  const [aneksOpiekun, setAneksOpiekun] = useState(false);
+  const [aneksPodpisany, setAneksPodpisany] = useState<AneksObozu | null>(null);
   const licznik = useRef(0);
 
   const urodzenie = useMemo(() => (peselPoprawny(pesel) ? peselDataUrodzenia(pesel) : null), [pesel]);
@@ -86,7 +104,8 @@ export default function UmowaObozuLink() {
       const wynik = (data || null) as StanLinku | null;
       if (error || !wynik) { setInfo({ ok: false, powod: 'Nie udało się wczytać umowy. Sprawdź internet i odśwież stronę.' }); return; }
       setInfo(wynik);
-      setTresc(String(wynik.tresc || ''));
+      if (wynik.stan === 'aneks') setAneksInfo(wynik);
+      else setTresc(String(wynik.tresc || ''));
     });
     return () => { anulowano = true; };
   }, [token]);
@@ -140,6 +159,37 @@ export default function UmowaObozuLink() {
     const wynik = data as { ok?: boolean; umowa?: UmowaObozu } | null;
     if (error || !wynik?.ok || !wynik.umowa) { setBlad(error?.message || 'Nie udało się zawrzeć umowy. Spróbuj jeszcze raz.'); return; }
     setPodpisana(wynik.umowa);
+    // znany już dokładny termin – zaraz po umowie podpisuje się aneks (baza przygotowała go przy podpisie umowy)
+    const { data: poUmowie } = await supabase.rpc('wydarzenie_umowa_link', { p_token: token, p_dane: null });
+    const stanPo = (poUmowie || null) as StanLinku | null;
+    if (stanPo?.ok && stanPo.stan === 'aneks') setAneksInfo(stanPo);
+  };
+
+  const podpiszAneks = async () => {
+    if (!aneksInfo?.aneks) return;
+    setBlad('');
+    setPraca(true);
+    const { data, error } = await supabase.rpc('wydarzenie_aneks_link_podpisz', {
+      p_token: token,
+      p_zgoda: aneksZgoda,
+      p_opiekun: aneksOpiekun,
+      p_urzadzenie: typeof navigator !== 'undefined' ? navigator.userAgent : null,
+    });
+    setPraca(false);
+    const wynik = data as { ok?: boolean; aneks?: AneksObozu } | null;
+    if (error || !wynik?.ok || !wynik.aneks) { setBlad(error?.message || 'Nie udało się podpisać aneksu. Spróbuj jeszcze raz.'); return; }
+    setAneksPodpisany(wynik.aneks);
+  };
+
+  const pobierzPdfAneksu = async () => {
+    if (!aneksPodpisany) return;
+    setBlad('');
+    try {
+      const { nazwa, blob } = await pdfAneksuObozu(aneksPodpisany);
+      zapiszPlik(nazwa, blob);
+    } catch (e) {
+      setBlad(komunikatBledu(e, 'Nie udało się przygotować PDF.'));
+    }
   };
 
   const pobierzPdf = async () => {
@@ -171,9 +221,60 @@ export default function UmowaObozuLink() {
     </label>
   );
 
+  const aneksOpiekunNazwa = [aneksInfo?.opiekun?.imie, aneksInfo?.opiekun?.nazwisko].filter(Boolean).join(' ');
+  const renderAneks = () => {
+    if (aneksPodpisany) {
+      return (
+        <div data-testid="umowa-link-aneks-gotowe" className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 space-y-2">
+          <div className="font-black text-emerald-800">✅ Aneks nr {aneksPodpisany.numer} podpisany</div>
+          <p className="text-xs text-emerald-900">
+            Termin: <strong>{terminAneksuPL(aneksPodpisany)}</strong>. Podpisano {dataICzasPL(aneksPodpisany.podpisano_at)}.
+            Pobierz aneks jako PDF i zachowaj razem z umową.
+          </p>
+          <button type="button" data-testid="umowa-link-aneks-pdf" onClick={pobierzPdfAneksu}
+            className="bg-violet-700 hover:bg-violet-800 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
+            📝 Pobierz aneks (PDF)
+          </button>
+        </div>
+      );
+    }
+    const a = aneksInfo?.aneks;
+    if (!a) return null;
+    const mozeAneks = aneksZgoda && (!aneksOpiekunNazwa || aneksOpiekun) && !praca;
+    const reszta = Number(a.reszta ?? 0);
+    return (
+      <div data-testid="umowa-link-aneks" className="bg-white border-2 border-violet-300 rounded-2xl p-3 sm:p-4 space-y-3">
+        <div className="font-black text-violet-900">📝 Aneks nr {a.numer} – dokładny termin</div>
+        <div className="text-xs space-y-1">
+          <div data-testid="umowa-link-aneks-termin"><span className="text-slate-500">Termin:</span> <strong className="text-slate-900">{terminAneksuPL(a)}</strong></div>
+          <div><span className="text-slate-500">Pozostało do zapłaty:</span> <strong className="text-slate-900">{reszta > 0 ? cenaPL(reszta) : 'nic – całość opłacona'}</strong>
+            {reszta > 0 && a.termin_doplaty ? <> do <strong>{dataAneksuPL(a.termin_doplaty)}</strong></> : null}</div>
+        </div>
+        <div data-testid="umowa-link-aneks-tresc" className="border border-slate-200 bg-slate-50 rounded-xl p-3 max-h-[45vh] overflow-y-auto whitespace-pre-wrap text-[11.5px] leading-relaxed text-slate-800">
+          {aneksInfo?.tresc || 'Wczytywanie…'}
+        </div>
+        {aneksOpiekunNazwa && (
+          <div className="bg-sky-50 border border-sky-200 rounded-xl p-3 space-y-2">
+            <p className="text-xs font-bold text-sky-950">Umowę w imieniu niepełnoletniego uczestnika zawarł(a) {aneksOpiekunNazwa} – aneks podpisuje rodzic lub opiekun prawny.</p>
+            {zgoda('umowa-link-aneks-opiekun', aneksOpiekun, setAneksOpiekun, OPIEKUN_ANEKS_OBOZU)}
+          </div>
+        )}
+        {zgoda('umowa-link-aneks-zgoda', aneksZgoda, setAneksZgoda, ZGODA_ANEKS_OBOZU)}
+        <button type="button" data-testid="umowa-link-aneks-podpisz" disabled={!mozeAneks} onClick={podpiszAneks}
+          className="w-full bg-violet-700 hover:bg-violet-800 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-black px-4 py-3 rounded-2xl cursor-pointer uppercase tracking-wider text-sm">
+          {praca ? 'Zapisywanie…' : `Podpisuję Aneks nr ${a.numer}`}
+        </button>
+        <p className="text-[10.5px] text-slate-500 leading-snug">
+          Kliknięcie przycisku oznacza podpisanie aneksu. Zapiszemy jego treść, czas, adres IP i urządzenie jako potwierdzenie.
+          Bez podpisu aneksu umowa i zapis zostają ważne.
+        </p>
+      </div>
+    );
+  };
+
   return (
     <div className="min-h-screen bg-sky-50 py-6 px-4">
-      <div className="max-w-2xl mx-auto space-y-4" data-testid="umowa-link" data-stan={podpisana ? 'podpisana-teraz' : info ? (info.ok ? info.stan : 'blad') : 'wczytywanie'}>
+      <div className="max-w-2xl mx-auto space-y-4" data-testid="umowa-link" data-stan={aneksPodpisany ? 'aneks-podpisany' : podpisana ? 'podpisana-teraz' : info ? (info.ok ? info.stan : 'blad') : 'wczytywanie'}>
         <div className="text-center">
           <div className="text-[11px] font-black uppercase tracking-widest text-sky-700">Forma Marzeń</div>
           <h1 className="text-xl sm:text-2xl font-black text-sky-950">Umowa udziału w wydarzeniu</h1>
@@ -195,11 +296,20 @@ export default function UmowaObozuLink() {
               className="bg-sky-800 hover:bg-sky-900 text-white font-black px-4 py-2 rounded-xl cursor-pointer text-xs uppercase tracking-wider">
               📄 Pobierz umowę (PDF)
             </button>
+            {aneksInfo?.aneks && !aneksPodpisany && (
+              <p data-testid="umowa-link-teraz-aneks" className="text-xs font-bold text-violet-900">Znamy już dokładny termin – teraz podpisz aneks poniżej.</p>
+            )}
+          </div>
+        ) : info.stan === 'aneks' ? (
+          <div data-testid="umowa-link-podpisana" className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-sm text-emerald-900">
+            <div className="font-black">✅ Umowa jest podpisana</div>
+            <p className="text-xs mt-1">Uczestnik: <strong>{osoba}</strong>. Podpisano: {dataICzasPL(info.podpisano_at)}.{aneksPodpisany ? '' : ' Znamy już dokładny termin – podpisz aneks poniżej.'}</p>
           </div>
         ) : info.stan === 'podpisana' ? (
           <div data-testid="umowa-link-podpisana" className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 text-sm text-emerald-900">
             <div className="font-black">✅ Umowa jest już podpisana</div>
             <p className="text-xs mt-1">Uczestnik: <strong>{osoba}</strong>. Podpisano: {dataICzasPL(info.podpisano_at)}. Kopię umowy przekaże Ci klub albo osoba, która Cię zapisała.</p>
+            {info.aneks_podpisany ? <p data-testid="umowa-link-aneks-juz" className="text-xs mt-1">📝 Aneks nr {info.aneks_podpisany} (dokładny termin) też jest podpisany.</p> : null}
           </div>
         ) : info.stan === 'wygasla' ? (
           <div data-testid="umowa-link-wygasla" className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-sm font-bold text-amber-900">
@@ -272,6 +382,8 @@ export default function UmowaObozuLink() {
             </p>
           </>
         )}
+
+        {info?.ok && (aneksInfo?.aneks || aneksPodpisany) && renderAneks()}
 
         {blad && <div data-testid="umowa-link-blad" className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">{blad}</div>}
       </div>
