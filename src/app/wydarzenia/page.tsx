@@ -1202,15 +1202,44 @@ export default function WydarzeniaPage() {
 
   const handleDelete = async (id: number, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!window.confirm("Czy na pewno chcesz usunąć to wydarzenie? Tej operacji nie można cofnąć.")) return;
+    // W4: przed usunięciem – ilu uczestników, ile wpłacono (online / gotówką), ile podpisanych umów
+    const tytul = wydarzenia.find(w => w.id === id)?.tytul || "to wydarzenie";
+    const [ucz, um] = await Promise.all([
+      supabase.from("wydarzenia_uczestnicy").select("*").eq("wydarzenie_id", id),
+      supabase.from("wydarzenia_umowy").select("id", { count: "exact", head: true }).eq("wydarzenie_id", id).eq("status", "podpisana"),
+    ]);
+    if (ucz.error) {
+      alert(`Nie udało się sprawdzić uczestników tego wydarzenia: ${ucz.error.message}\n\nNie usuwam – spróbuj ponownie.`);
+      return;
+    }
+    const wiersze = (ucz.data || []) as UczestnikWiersz[];
+    const zl = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100;
+    const razem = Math.round(wiersze.reduce((s, r) => s + zl(r.wplacono), 0) * 100) / 100;
+    const online = Math.round(wiersze.reduce((s, r) => s + Math.min(zl(r.wplacono_online), zl(r.wplacono)), 0) * 100) / 100;
+    const zWplata = wiersze.filter(r => zl(r.wplacono) > 0).length;
+    const umowy = um.error ? null : (um.count ?? 0);
+    const opis = [
+      `Uczestnicy: ${wiersze.length}${zWplata ? ` (z wpłatą: ${zWplata})` : ""}`,
+      `Wpłacono: ${formatCenaZl(razem)}${razem > 0 ? ` (online ${formatCenaZl(online)}, gotówką ${formatCenaZl(Math.round((razem - online) * 100) / 100)})` : ""}`,
+      ...(umowy ? [`Podpisane umowy: ${umowy}`] : []),
+    ].join("\n");
+    if (!window.confirm(`Usunąć wydarzenie „${tytul}”?\n\n${opis}\n\nUsunięte zostaną też lista uczestników i pule cenowe. Tej operacji nie można cofnąć.`)) return;
+    if (razem > 0 && !window.confirm(
+      `Na pewno? Uczestnicy wpłacili ${formatCenaZl(razem)}.\n\nPo usunięciu wydarzenia aplikacja nie będzie pamiętać, komu i ile trzeba oddać – ` +
+      "zwroty trzeba zrobić ręcznie. Bezpieczniej: najpierw „🚪 Rezygnacja” przy każdej osobie z wpłatą.\n\nUsunąć mimo to?"
+    )) return;
 
+    const { data: usuniete, error } = await supabase.from("wydarzenia").delete().eq("id", id).select("id");
+    if (error || !usuniete?.length) {
+      alert(error ? `Nie udało się usunąć wydarzenia: ${error.message}` : "Nie udało się usunąć wydarzenia – odśwież stronę i spróbuj ponownie.");
+      await fetchData();
+      return;
+    }
     setWydarzenia(prev => prev.filter(w => w.id !== id));
     if (selectedEvent?.id === id) {
       setSelectedEvent(null);
       setIsViewModalOpen(false);
     }
-
-    await supabase.from("wydarzenia").delete().eq("id", id);
   };
 
   const handleImageCompress = (file: File, callback: (compressed: string) => void) => {
@@ -1330,6 +1359,14 @@ export default function WydarzeniaPage() {
   };
 
   const handleRemoveParticipant = (indexToRemove: number) => {
+    // W4: osoby z wpłatą nie usuwamy z formularza – zwrot pieniędzy zapisuje „Rezygnacja” (baza też ich nie usunie)
+    const osoba = form.uczestnicy[indexToRemove];
+    const wplacono = Math.round(Number(osoba?.wplacono ?? 0) * 100) / 100;
+    if (osoba?.rowId && wplacono > 0) {
+      alert(`${`${osoba.imie || ""} ${osoba.nazwisko || ""}`.trim() || "Ta osoba"} wpłaciła ${formatCenaZl(wplacono)} – nie usuwam jej z listy.\n\n` +
+        "Zamknij formularz i przy tej osobie na liście uczestników kliknij „🚪 Rezygnacja” – zapisze ona, ile pieniędzy trzeba oddać.");
+      return;
+    }
     setForm(prev => ({
       ...prev,
       uczestnicy: prev.uczestnicy.filter((_, idx) => idx !== indexToRemove)
@@ -2000,11 +2037,15 @@ export default function WydarzeniaPage() {
         } else {
           // zmiany z czasu edycji (wpłata online, gotówka, rezygnacja) – baza ich nie nadpisała; informujemy administratora
           const wynik = (uczestnicyWynik && typeof uczestnicyWynik === "object" ? uczestnicyWynik : {}) as {
-            konflikty?: unknown; pominieci?: unknown;
+            konflikty?: unknown; pominieci?: unknown; zostawieni?: unknown;
           };
           const konflikty = Array.isArray(wynik.konflikty) ? wynik.konflikty.map(String) : [];
           const pominieci = Array.isArray(wynik.pominieci) ? wynik.pominieci.map(String) : [];
+          const zostawieni = Array.isArray(wynik.zostawieni) ? wynik.zostawieni.map(String) : [];
           const uwagi: string[] = [];
+          if (zostawieni.length) {
+            uwagi.push(`Te osoby mają wpłatę i nie zostały usunięte z listy: ${zostawieni.join(", ")}. Jeśli rezygnują, użyj przy nich „🚪 Rezygnacja” (zapisze zwrot pieniędzy).`);
+          }
           if (konflikty.length) {
             uwagi.push(`Status płatności nie został zmieniony (w czasie edycji zmienił się w bazie, np. wpłata online): ${konflikty.join(", ")}.`);
           }
@@ -2074,6 +2115,7 @@ export default function WydarzeniaPage() {
 
           if (progiError) {
             console.error("Błąd zapisu progów cenowych:", progiError);
+            alert(`Wydarzenie zapisane, ale pule cenowe nie: ${progiError.message}`);
           }
         }
         }
@@ -2082,7 +2124,10 @@ export default function WydarzeniaPage() {
       setIsAdminModalOpen(false);
       await fetchData();
     } catch (err) {
+      // W4: błąd zapisu był widoczny tylko w konsoli – formularz zostaje otwarty, zmiany nie giną
       console.error("Błąd podczas zapisywania wydarzenia:", err);
+      const tresc = err && typeof err === "object" && "message" in err ? String((err as { message?: unknown }).message) : String(err);
+      alert(`Nie udało się zapisać wydarzenia: ${tresc}\n\nFormularz zostaje otwarty – popraw dane i spróbuj ponownie.`);
     } finally {
       setIsSaving(false);
     }
@@ -5015,7 +5060,8 @@ export default function WydarzeniaPage() {
 
                             <button 
                               type="button" 
-                              onClick={() => handleRemoveParticipant(index)} 
+                              onClick={() => handleRemoveParticipant(index)}
+                              data-usun-uczestnika={u.rowId ?? ""}
                               className="text-rose-500 hover:text-rose-700 p-1 font-black cursor-pointer ml-1" 
                               title="Usuń uczestnika"
                             >
