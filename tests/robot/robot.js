@@ -930,6 +930,35 @@ async function flowWydarzeniaUczestnicy(browser, shotsDir) {
         && ostrzezenie.includes('usunięte'),
       { note: `po ${po3.map(q => `${q.imie}/${q.status_platnosci}/${q.wplacono}`).join(', ')} | komunikat: ${(ostrzezenie || komunikaty.join(' / ')).replace(/\s+/g, ' ').slice(0, 160)}` });
 
+    // 3d. (Formularz, 11.12.2026) osoba z ceną: w formularzu status wpłaty tylko do odczytu (wpłaty przyciskami 💵/↩️);
+    // zapis listy ze zmienionym statusem nie zmienia go w bazie i zwraca nazwisko w „bez_zmiany_statusu”;
+    // osoba bez ceny nadal ma przełącznik statusu
+    const recz = po3.find(q => q.imie === 'Ręczny');
+    await rest(`wydarzenia_uczestnicy?id=eq.${recz?.id}`, 'patch', { cena: 1080, zadatek: 400 }, tokA);
+    const przedD = (await rest(`wydarzenia_uczestnicy?select=status_platnosci,wplacono&id=eq.${recz?.id}`, 'get', undefined, tokA) || [])[0];
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    const karta4 = pA.locator('div').filter({ hasText: tytul }).filter({ has: pA.locator('button[title="Edytuj"]') }).last();
+    await karta4.locator('button[title="Edytuj"]').first().click({ timeout: 15000 });
+    const znaczek = pA.locator(`[data-status-formularz="${recz?.id}"]`).first();
+    await znaczek.waitFor({ timeout: 15000 }).catch(() => {});
+    const znaczekTekst = await znaczek.innerText().catch(() => '');
+    const przelaczniki = await pA.getByRole('button', { name: 'Oczekuje', exact: true }).count().catch(() => 0);
+    const przyZnaczku = await znaczek.locator('xpath=..').getByRole('button', { name: /Oczekuje|Zadatek|Całość/ }).count().catch(() => -1);
+    await znaczek.scrollIntoViewIfNeeded({ timeout: 5000 }).catch(() => {});
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenia_formularz_status.png') }).catch(() => {});
+    await pA.getByRole('button', { name: 'Anuluj', exact: true }).first().click({ timeout: 5000 }).catch(() => {});
+    const zapD = await rest('rpc/wydarzenie_uczestnicy_zapisz', 'post', { p_wydarzenie_id: wid,
+      p_lista: po3.map(q => ({ rowId: q.id, imie: q.imie, nazwisko: q.imie === 'Ręczny' ? 'Robotowy' : undefined,
+        status_platnosci: q.imie === 'Ręczny' ? 'calosc' : q.status_platnosci, status_przed: q.status_platnosci })),
+      p_znane: po3.map(q => q.id) }, tokA);
+    const poD = (await rest(`wydarzenia_uczestnicy?select=status_platnosci,wplacono&id=eq.${recz?.id}`, 'get', undefined, tokA) || [])[0];
+    record('admin', 'zabezpieczenie', 'wydarzenia: formularz – osoba z ceną ma status wpłaty tylko do odczytu (wpłata przyciskiem 💵, cofnięcie ↩️); zmiana statusu z formularza nie zapisuje się w bazie, administrator dostaje nazwisko; osoby bez ceny mają przełącznik',
+      !!recz && /Zadatek/.test(znaczekTekst) && /1\s?080/.test(znaczekTekst) && przelaczniki >= 2 && przyZnaczku === 0
+        && zapD?.ok === true && Array.isArray(zapD?.bez_zmiany_statusu) && zapD.bez_zmiany_statusu.includes('Ręczny Robotowy')
+        && poD?.status_platnosci === przedD?.status_platnosci && Number(poD?.wplacono) === Number(przedD?.wplacono),
+      { note: `znaczek „${znaczekTekst.replace(/\s+/g, ' ')}” | przełączniki ${przelaczniki}, przy znaczku ${przyZnaczku} | zapis ${JSON.stringify(zapD).slice(0, 160)} | przed ${przedD?.status_platnosci}/${przedD?.wplacono} po ${poD?.status_platnosci}/${poD?.wplacono}` });
+
     // 4. ekran zapisanego klubowicza i niezapisanego trenera
     const pK = await otworz('klubowicz');
     const tekstK = await pK.locator('div.space-y-4').filter({ has: pK.getByText(/Lista uczestników \(3\)/) }).last().innerText().catch(() => '');
