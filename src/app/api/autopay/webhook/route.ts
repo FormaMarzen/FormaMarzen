@@ -667,27 +667,30 @@ export async function POST(req: Request) {
               '/wydarzenia'
             );
           } else if (eventData) {
-            const currentOrders: any[] = eventData.koszulki_zamowienia || [];
             const userEmail = (klient?.['E-mail'] || klient?.email || transakcja.email || '').toLowerCase().trim();
 
-            const updatedOrders = currentOrders.map((order: any) => {
-              const orderEmail = (order.email || '').toLowerCase().trim();
-              const orderId = String(order.id || '');
-              const matchesUser = (userEmail && orderEmail === userEmail) || (transakcja.user_id && orderId === String(transakcja.user_id));
-
-              if (matchesUser) {
-                return {
-                  ...order,
-                  status_platnosci: 'calosc'
-                };
-              }
-              return order;
+            // W5: oznaczenie w bazie, z blokadą – zmienia tylko zamówienia tej osoby (zamówienie albo wpłata
+            // z tej samej chwili nie zostaną nadpisane). Baza bez tej funkcji (przed wgraniem zmiany) – jak dotąd.
+            const { error: bladOznaczenia } = await supabase.rpc('wydarzenie_koszulka_oplacona_online', {
+              p_wydarzenie_id: eventData.id,
+              p_klient_id: transakcja.user_id ? Number(transakcja.user_id) : null,
+              p_email: userEmail
             });
-
-            await supabase
-              .from('wydarzenia')
-              .update({ koszulki_zamowienia: updatedOrders })
-              .eq('id', eventData.id);
+            if (bladOznaczenia && (bladOznaczenia.code === 'PGRST202' || bladOznaczenia.code === '42883')) {
+              const currentOrders: any[] = eventData.koszulki_zamowienia || [];
+              const updatedOrders = currentOrders.map((order: any) => {
+                const orderEmail = (order.email || '').toLowerCase().trim();
+                const orderId = String(order.id || '');
+                const matchesUser = (userEmail && orderEmail === userEmail) || (transakcja.user_id && orderId === String(transakcja.user_id));
+                return matchesUser ? { ...order, status_platnosci: 'calosc' } : order;
+              });
+              await supabase
+                .from('wydarzenia')
+                .update({ koszulki_zamowienia: updatedOrders })
+                .eq('id', eventData.id);
+            } else if (bladOznaczenia) {
+              console.error(`[Autopay Webhook] Koszulka ${orderID}: nie udało się oznaczyć opłaty:`, bladOznaczenia);
+            }
 
             await supabase.from('transakcje').insert([{
               klient_id: transakcja.user_id,
