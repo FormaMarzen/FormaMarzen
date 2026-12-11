@@ -2029,8 +2029,11 @@ async function flowWydarzeniaAneks(browser, shotsDir) {
     const bezOpiekunaBaza = await rest('rpc/wydarzenie_aneks_link_podpisz', 'post', { p_token: po('Bartek')?.token, p_zgoda: true, p_opiekun: false }, TEST_ANON);
     await pg.locator('[data-testid="umowa-link-aneks-opiekun"]').check();
     await pg.screenshot({ path: path.join(shotsDir, 'gosc_aneks_link.png'), fullPage: true }).catch(() => {});
+    const odpPodpisB = pg.waitForResponse(r => r.url().includes('rpc/wydarzenie_aneks_link_podpisz'), { timeout: 20000 }).catch(() => null);
     await pg.locator('[data-testid="umowa-link-aneks-podpisz"]').click();
     await pg.locator('[data-testid="umowa-link-aneks-gotowe"]').waitFor({ timeout: 15000 });
+    const odpB = await odpPodpisB;
+    const odpTekstB = odpB ? await odpB.text().catch(() => '') : '';
     const [dlB] = await Promise.all([pg.waitForEvent('download', { timeout: 60000 }), pg.locator('[data-testid="umowa-link-aneks-pdf"]').click()]);
     const plikB = path.join(shotsDir, 'aneks_obozu_link_robot.pdf');
     await dlB.saveAs(plikB);
@@ -2040,10 +2043,16 @@ async function flowWydarzeniaAneks(browser, shotsDir) {
     const aB = (await aneksy()).find(a => a.umowa_id === po('Bartek')?.umowa_id);
     const czatB = (await rest(`czat_wiadomosci?select=tresc&odbiorca_id=eq.${kid}&tresc=like.*Bartek*podpisał(a) Aneks nr 1*`, 'get', undefined, tokK)) || [];
     record('gość', 'czynność', 'wydarzenia: aneks – link osoby niepełnoletniej: treść z danymi z umowy, bez zaznaczenia „rodzic / opiekun” przycisk nieaktywny (baza też odmawia), podpis, PDF; zapisujący dostaje wiadomość; po odświeżeniu „aneks też podpisany”',
-      trescB.includes(`PESEL: ${PB}`) && trescB.includes('Bartek Aneksowy') && bezOpiekuna && /opiekun/.test(blad(bezOpiekunaBaza)) && pdfB
+      trescB.includes(`PESEL: *******${PB.slice(-4)}`) && trescB.includes('Bartek Aneksowy') && bezOpiekuna && /opiekun/.test(blad(bezOpiekunaBaza)) && pdfB
         && aB?.status === 'podpisany' && aB?.szczegoly?.podpis_przez_link === true && aB?.szczegoly?.podpisal_opiekun === 'Ewa Aneksowa' && aB?.podpis_email == null
         && Array.isArray(czatB) && czatB.length >= 1,
       { note: `opiekun ${bezOpiekuna} | baza ${blad(bezOpiekunaBaza).slice(0, 60)} | PDF ${pdfB} | aneks ${aB?.status} ${JSON.stringify(aB?.szczegoly)} | czat ${Array.isArray(czatB) ? czatB.length : '?'}` });
+    // W6 (11.12.2026): link do aneksu nie pokazuje pełnego PESEL-u (ani w treści na stronie, ani w odpowiedzi po podpisie do PDF);
+    // w bazie zostaje pełna podpisana treść
+    record('gość', 'czynność', 'wydarzenia: aneks – link: PESEL zakryty („*******1234”) w treści i w odpowiedzi po podpisie (PDF z dopiskiem „zakryte”); w bazie pełna treść z PESEL-em',
+      !trescB.includes(PB) && trescB.includes(`*******${PB.slice(-4)}`) && odpTekstB.length > 100 && !odpTekstB.includes(PB)
+        && /"dane_zakryte":\s*true/.test(odpTekstB) && (aB?.tresc || '').includes(`PESEL: ${PB}`),
+      { note: `strona pełny ${trescB.includes(PB)} | odpowiedź ${odpTekstB.length} zn., pełny ${odpTekstB.includes(PB)}, zakryte ${/"dane_zakryte":\s*true/.test(odpTekstB)} | baza pełny ${(aB?.tresc || '').includes(PB)}` });
 
     // 5. osoba, która podpisuje umowę po ogłoszeniu terminu – zaraz po umowie podpisuje aneks
     await pg.goto(`${BASE_URL}/umowa-obozu/${po('Celina')?.token}`);

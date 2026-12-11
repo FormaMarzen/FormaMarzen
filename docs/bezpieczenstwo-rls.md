@@ -1009,3 +1009,15 @@ Usunięcie wydarzenia (RLS: tylko administrator, bez zmian) najpierw pokazuje li
 (online / gotówką) i podpisane umowy, przy wpłatach pyta drugi raz; wynik usunięcia jest sprawdzany. Błąd zapisu
 wydarzenia jest pokazywany (dotąd tylko w konsoli), formularz zostaje otwarty.
 Robot: `ONLY_WYDARZENIA_USUWANIE`. Cofnięcie: `supabase/rollback/20261231262000_wydarzenia_formularz_nie_usuwa_wplat.sql`.
+
+## 11.12.2026 – Wydarzenia: link do aneksu bez PESEL-u, dowodu i adresu (W6)
+
+Migracja `20261231264000_wydarzenia_aneks_link_bez_pesel.sql`. Strona z linkiem do umowy (bez logowania) w stanie
+„aneks” dostawała treść aneksu wypełnioną danymi z podpisanej umowy, a po podpisie – cały zapis aneksu z danymi
+(`wydarzenie_umowa_link`, `wydarzenie_aneks_link_podpisz`). Kto miał link, widział PESEL, numer dowodu i adres.
+Teraz obie funkcje zwracają treść wypełnioną danymi zakrytymi (nowe funkcje wewnętrzne `wydarzenie_dane_zakryte`,
+`wydarzenie_aneks_tresc_zakryta`, bez dostępu z zewnątrz): PESEL „*******1234”, dowód „******456”, adres
+„(adres jak w umowie)”; odpowiedź po podpisie ma `dane_zakryte: true`, a PDF z linku dopisek, że skrót SHA-256
+dotyczy pełnej treści. W bazie bez zmian: podpisany aneks zapisuje pełną treść i skrót; administrator i klubowicz
+w aplikacji widzą pełną treść. Robot: `ONLY_WYDARZENIA_ANEKS`. Cofnięcie:
+`supabase/rollback/20261231264000_wydarzenia_aneks_link_bez_pesel.sql`.

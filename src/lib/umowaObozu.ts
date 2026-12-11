@@ -206,6 +206,8 @@ export type AneksObozu = {
   podpisano_at?: string | null;
   podpis_email?: string | null;
   podpis_ip?: string | null;
+  /** true: kopia ze strony z linkiem – PESEL, dowód i adres zakryte (pełna treść zostaje w klubie). */
+  dane_zakryte?: boolean;
   podpis_urzadzenie?: string | null;
 };
 
@@ -277,6 +279,10 @@ export async function pdfAneksuObozu(a: AneksObozu): Promise<{ nazwa: string; bl
         ? 'Aneks podpisany w formie dokumentowej (§ 6 ust. 2 Umowy) na stronie z linkiem przekazanym przez osobę, która zapisała Uczestnika.'
         : 'Aneks podpisany w formie dokumentowej (§ 6 ust. 2 Umowy) po zalogowaniu na konto Uczestnika.',
       fontSize: 7.5, color: '#475569' },
+    ...(a.dane_zakryte ? [{
+      text: 'Kopia ze strony z linkiem: PESEL, numer dowodu i adres są zakryte. Skrót SHA-256 dotyczy pełnej treści, którą przechowuje klub.',
+      fontSize: 7.5, color: '#475569', margin: [0, 4, 0, 0],
+    }] : []),
   );
 
   const doc = {
