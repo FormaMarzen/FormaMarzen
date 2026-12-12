@@ -1208,3 +1208,13 @@ zapisuje przy tym rekordzie, kto naprawdę działał, i dodaje wpis do rejestru 
 - Widać go: raport Transakcje, historia operacji w profilu klienta, portfel, PDF umowy / umowy na wydarzenie /
   aneksu („Podpisał(a) przez konto rodzinne”), rejestr konta rodzinnego (wpisy wyróżnione).
 Cofnięcie: `supabase/rollback/20261231280000_konto_rodzinne_w_imieniu.sql` (kolumny zostają).
+
+## 12.12.2026 – Medicover: wyjątek dla wybranej osoby
+
+Migracja `20261231281000_medicover_wyjatki.sql` (decyzja właściciela, jednorazowo). Nowa tabela `medicover_wyjatki`
+(klient_id, chroniony_do, powod): RLS włączony, brak uprawnień dla `anon`/`authenticated` – wpis dodaje się tylko
+na serwerze, po zgodzie właściciela. `medicover_do_usuniecia` pomija osobę z wpisem, dopóki `chroniony_do` ≥ dziś
+(ani 7 dni bez zapisu, ani 10 dni bez obecności); od następnego dnia działają zwykłe zasady. `medicover_usun`,
+harmonogram i strażnik profilu bez zmian. Robot (`ONLY_MEDICOVER=1`) sprawdza, że gość, klubowicz i administrator
+z aplikacji nie czytają ani nie dopisują wyjątku.
+Cofnięcie: `supabase/rollback/20261231281000_medicover_wyjatki.sql` (tabela zostaje).
