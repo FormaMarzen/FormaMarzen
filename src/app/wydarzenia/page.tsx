@@ -2678,7 +2678,7 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
         }`}
       >
         {/* Plakietki na zdjęciu – jeden wiersz, który się zawija, więc nic na siebie nie nachodzi */}
-        <div data-plakietki-karty className="absolute top-3 inset-x-3 z-20 flex items-start justify-between gap-2 pointer-events-none">
+        <div data-plakietki-karty className="absolute top-3 inset-x-3 z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
           <div className="flex flex-wrap items-start gap-2 min-w-0">
             {zamkniete && !isPast && (
               <div className="bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 animate-pulse">
@@ -2686,7 +2686,7 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-start justify-end gap-2 shrink-0 pointer-events-auto">
+          <div className="flex flex-wrap items-start justify-end gap-2 shrink-0 ml-auto pointer-events-auto">
             {unread && (
               <div data-wykrzyknik={w.id} className="relative flex h-6 w-6 shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
@@ -2704,10 +2704,10 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
             )}
 
             {isAdmin && (
-              <div className="flex gap-2 bg-white/95 p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
-                <button onClick={(e) => handleOpenCopy(w, e)} data-wydarzenie-kopiuj={w.id} className="w-9 h-9 flex items-center justify-center bg-amber-100 text-amber-800 rounded-lg hover:bg-amber-200 transition-colors shadow-sm cursor-pointer" title="Kopiuj – nowe wydarzenie na podstawie tego">📋</button>
-                <button onClick={(e) => handleOpenEdit(w, e)} className="w-9 h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
-                <button onClick={(e) => handleDelete(w.id, e)} className="w-9 h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
+              <div className="flex gap-1.5 sm:gap-2 bg-white/95 p-1 sm:p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
+                <button onClick={(e) => handleOpenCopy(w, e)} data-wydarzenie-kopiuj={w.id} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-amber-100 text-amber-800 rounded-lg hover:bg-amber-200 transition-colors shadow-sm cursor-pointer" title="Kopiuj – nowe wydarzenie na podstawie tego">📋</button>
+                <button onClick={(e) => handleOpenEdit(w, e)} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
+                <button onClick={(e) => handleDelete(w.id, e)} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
               </div>
             )}
           </div>
