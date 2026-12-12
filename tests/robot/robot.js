@@ -6565,6 +6565,54 @@ async function flowMedicover(browser, shotsDir) {
     if (shotsDir) await page.screenshot({ path: path.join(shotsDir, 'medicover-karnet.png') }).catch(() => {});
     record('klubowicz', 'czynność', 'Medicover: Karnet pokazuje, od kiedy można przedłużyć (bez przycisku „Przedłuż”)',
       /20\. dnia|końca kolejnego miesiąca/.test(tekst), { note: tekst.slice(0, 160) || 'brak informacji' });
+
+    // ramka przy karnecie Medicover w profilu (admin, 12.12): daty automatu + ręczna ochrona tego karnetu
+    const s1 = await rest('rpc/medicover_stan', 'post', { p_klient_id: kid }, tokK);
+    const s2 = await rest('rpc/medicover_ochrona_ustaw', 'post', { p_klient_id: kid, p_karnet_id: '1', p_chroniony_do: '2099-12-31' }, tokK);
+    record('klubowicz', 'zabezpieczenie', 'Medicover: klubowicz nie odczyta dat automatu i nie ustawi sobie ochrony',
+      Boolean(s1 && s1.code === '42501' && s2 && s2.code === '42501'), { note: `${s1 && s1.code} / ${s2 && s2.code}` });
+    const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const pa = await ctxA.newPage();
+      await login(pa, 'admin');
+      await pa.goto(`${BASE_URL}/raporty/klienci?klient=${kid}`);
+      const ramka = pa.locator('[data-medicover-automat]').first();
+      await ramka.waitFor({ timeout: 40000 });
+      await ramka.scrollIntoViewIfNeeded().catch(() => {});
+      const usuniecie = (await ramka.locator('[data-medicover-usuniecie]').innerText().catch(() => '')).trim();
+      const [stanPrzed] = await rest('rpc/medicover_stan', 'post', { p_klient_id: kid }, tokA) || [];
+      const plData = (x) => x ? `${x.slice(8, 10)}.${x.slice(5, 7)}.${x.slice(0, 4)}` : '';
+      record('admin', 'czynność', 'Medicover: profil klubowicza – ramka przy karnecie z datą usunięcia liczoną przez automat',
+        Boolean(stanPrzed && stanPrzed.usuniecie_dnia && usuniecie === plData(stanPrzed.usuniecie_dnia)),
+        { note: `ekran „${usuniecie}”, baza ${stanPrzed && stanPrzed.usuniecie_dnia}` });
+
+      const ochronaDo = new Date(Date.UTC(r, m - 1, d + 20)).toISOString().slice(0, 10);
+      await ramka.locator('[data-medicover-ochrona-zmien]').click();
+      await ramka.locator('[data-medicover-ochrona-data]').fill(ochronaDo);
+      await ramka.locator('[data-medicover-ochrona-zapisz]').click();
+      await ramka.locator('[data-medicover-ochrona-zdejmij]').waitFor({ timeout: 15000 });
+      const napis = (await ramka.locator('[data-medicover-ochrona]').innerText().catch(() => '')).trim();
+      const usuniecie2 = (await ramka.locator('[data-medicover-usuniecie]').innerText().catch(() => '')).trim();
+      const [stanPo] = await rest('rpc/medicover_stan', 'post', { p_klient_id: kid }, tokA) || [];
+      if (shotsDir) await pa.screenshot({ path: path.join(shotsDir, 'admin-medicover-ochrona.png') }).catch(() => {});
+      const nastepny = new Date(Date.UTC(r, m - 1, d + 21)).toISOString().slice(0, 10);
+      record('admin', 'czynność', 'Medicover: admin ustawia ochronę karnetu – zapisana w bazie, termin usunięcia przesunięty na dzień po ochronie',
+        Boolean(stanPo && stanPo.chroniony_do === ochronaDo && stanPo.usuniecie_dnia >= nastepny && napis.includes(plData(ochronaDo)) && usuniecie2 === plData(stanPo.usuniecie_dnia)),
+        { note: `„${napis}”, usunięcie „${usuniecie2}”, baza ${stanPo && stanPo.chroniony_do}/${stanPo && stanPo.usuniecie_dnia}` });
+
+      await ramka.locator('[data-medicover-ochrona-zdejmij]').click();
+      await ramka.locator('[data-medicover-ochrona-zmien]', { hasText: 'Ustaw ochronę' }).waitFor({ timeout: 15000 });
+      const [stanZdjete] = await rest('rpc/medicover_stan', 'post', { p_klient_id: kid }, tokA) || [];
+      const hist = await rest(`transakcje?select=opis&klient_id=eq.${kid}&typ_operacji=eq.medicover_ochrona&order=id.desc&limit=2`, 'get', undefined, tokA) || [];
+      record('admin', 'czynność', 'Medicover: admin zdejmuje ochronę; oba kroki zapisane w historii operacji klubowicza',
+        Boolean(stanZdjete && stanZdjete.chroniony_do === null && Array.isArray(hist) && hist.length === 2 && /zdjęto/.test(hist[0].opis) && /do /.test(hist[1].opis)),
+        { note: `chroniony_do ${stanZdjete && stanZdjete.chroniony_do}; ${Array.isArray(hist) ? hist.map(h => h.opis).join(' | ').slice(0, 160) : JSON.stringify(hist).slice(0, 80)}` });
+    } catch (e) {
+      record('admin', 'czynność', 'Medicover: ramka w profilu klubowicza', false, { note: e.message.split('\n')[0].slice(0, 160) });
+    } finally {
+      await ctxA.close();
+      await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.medicover_ochrona`, 'delete', undefined, tokA).catch(() => {});
+    }
   } catch (e) {
     record('klubowicz', 'czynność', 'Medicover', false, { note: e.message.split('\n')[0].slice(0, 160) });
   } finally {
