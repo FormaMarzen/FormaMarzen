@@ -2235,11 +2235,19 @@ async function flowWydarzeniaPrzeszle(browser, shotsDir) {
     await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_kopia_formularz.png') }).catch(() => {});
     await poleTytul.fill(kopia);
     await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    // strefa uczestnika (WhatsApp, zbiórka, ekwipunek) nie jest do odczytu wprost z tabeli – tylko przez funkcję w bazie
+    const strefaWyd = async id => {
+      const r = await rest('rpc/wydarzenia_strefa', 'post', {}, tokA);
+      return (Array.isArray(r) ? r : []).find(x => Number(x.wydarzenie_id ?? x.id) === Number(id)) || {};
+    };
+    const kolumny = 'id,tytul,opis,cena,zadatek,data_od,zadatek_do,pokaz_whatsapp,pokaz_bonus_calosc,pokaz_koszulki';
     let nowe = null;
     for (let i = 0; i < 20 && !nowe; i++) {
       await pA.waitForTimeout(1000);
-      [nowe] = (await rest(`wydarzenia?select=*&tytul=eq.${encodeURIComponent(kopia)}`, 'get', undefined, tokA)) || [];
+      const r = await rest(`wydarzenia?select=${kolumny}&tytul=eq.${encodeURIComponent(kopia)}`, 'get', undefined, tokA);
+      nowe = Array.isArray(r) ? r[0] || null : null;
     }
+    if (nowe) Object.assign(nowe, await strefaWyd(nowe.id), { id: nowe.id });
     const pule = nowe ? (await rest(`wydarzenia_progi_cenowe?select=id&wydarzenie_id=eq.${nowe.id}`, 'get', undefined, tokA)) || [] : [];
     const ucz = nowe ? (await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${nowe.id}`, 'get', undefined, tokA)) || [] : [];
     record('admin', 'czynność', 'wydarzenia: „Kopiuj” – nowe wydarzenie z opisem, ceną, zbiórką i ekwipunkiem; daty od dziś, bez pul, uczestników i WhatsAppa; bonus i koszulki wyłączone',
@@ -2251,7 +2259,8 @@ async function flowWydarzeniaPrzeszle(browser, shotsDir) {
       { note: `formularz: nagłówek ${naglowekFormularza}, tytuł ${tytulWFormularzu === tytul}, od ${dataOd} | nowe ${nowe ? JSON.stringify({ id: nowe.id, opis: nowe.opis === stare.opis, cena: nowe.cena, zad: nowe.zadatek, ekw: nowe.ekwipunek, zb: nowe.zbiorka, wa: nowe.whatsapp_url, od: nowe.data_od, zd: nowe.zadatek_do, bonus: nowe.pokaz_bonus_calosc, kosz: nowe.pokaz_koszulki }) : 'brak'} | pule ${pule.length}, uczestnicy ${ucz.length} | komunikaty ${JSON.stringify(komunikaty).slice(0, 150)}` });
 
     // 3) stare wydarzenie bez zmian
-    const [po] = (await rest(`wydarzenia?select=tytul,data_od,data_do,whatsapp_url,pokaz_koszulki,koszulki_opis,pokaz_bonus_calosc&id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    const poR = await rest(`wydarzenia?select=tytul,data_od,data_do,pokaz_koszulki,koszulki_opis,pokaz_bonus_calosc&id=eq.${wid}`, 'get', undefined, tokA);
+    const po = Array.isArray(poR) && poR[0] ? { ...poR[0], whatsapp_url: (await strefaWyd(wid)).whatsapp_url } : null;
     record('admin', 'zabezpieczenie', 'wydarzenia: kopiowanie nie zmienia przeszłego wydarzenia',
       !!po && po.tytul === tytul && po.data_od === stare.data_od && po.data_do === stare.data_do && po.whatsapp_url === stare.whatsapp_url
         && po.pokaz_koszulki === true && po.koszulki_opis === stare.koszulki_opis && po.pokaz_bonus_calosc === true,
