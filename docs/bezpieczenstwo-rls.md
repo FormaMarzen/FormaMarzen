@@ -1255,3 +1255,20 @@ do”, sprawdza cenę z umową, pobiera portfel (bez długu, bonus pierwszy), zd
 historię (`oplata_raty_12m`) i odrzuca podwójne kliknięcie. Gdy funkcji brak – po staremu. Bez migracji.
 Robot: `flowKarnetPrzedluzPortfelem` (`ONLY_KARNET_PRZEDLUZ=1`) – krok 4 „rata umowy z zakładki Portfel przez bazę”
 (w tym: brak wpisu w `klienci_zmiany_obserwacja`). Cofnięcie: wycofanie PR.
+
+## 12.12.2026 – Transakcje → „Obozy / wydarzenia”: karta rozliczenia obozu (VAT marża)
+
+Nowa zakładka w Transakcjach (tylko administrator): wybór turnusu i karta dla księgowości – dane turnusu (nazwa,
+miejsce, termin), uczestnicy (należne / otrzymane), każda wpłata i zwrot z datą, formą i numerem paragonu, raporty
+z kasy fiskalnej, koszty pomniejszające marżę (faktury, nr KSeF), zwroty / rezygnacje / korekty oraz wyliczenie:
+sprzedaż brutto − koszty = marża brutto, VAT = marża × 23/123. Przycisk „Drukuj kartę / PDF”.
+Migracja `20261231283000_wydarzenia_rozliczenie_obozu.sql`:
+- `wydarzenia_ksiega` – księga wpłat i zwrotów turnusu. Wiersze dopisują wyzwalacze (bez zmian w funkcjach płatności):
+  zmiana `wplacono` / `wplacono_online` / `wplacono_gotowka` uczestnika (online, gotówka, cofnięcie, zwrot nadpłaty),
+  płatność online po rezygnacji, „Zwrócone” przy rezygnacji i przy umowie bez podpisu. Wpłaty sprzed karty dopisane
+  raz jako „przeniesione” (data i forma do uzupełnienia). Strażnik: automatycznej kwoty nie zmienia ani nie usuwa nikt
+  (tylko paragon i opis; przy przeniesionych także data i forma); ręczne wpisy administratora – zawsze z opisem.
+- `wydarzenia_koszty`, `wydarzenia_raporty_kasy`, `wydarzenia_rozliczenia` (miejsce, uwagi).
+RLS: wszystkie cztery tabele – tylko administrator (`is_admin()`); klubowicz i trener nic nie widzą.
+Robot: `flowKartaObozu` (`ONLY_KARTA_OBOZU=1`). Cofnięcie: `supabase/rollback/20261231283000_wydarzenia_rozliczenie_obozu.sql`
++ wycofanie PR.

@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createClient } from '@supabase/supabase-js';
 import { opisWImieniu } from '@/lib/kontoRodzinne';
+import KartaObozu from './KartaObozu';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -37,6 +38,7 @@ interface TransactionItem {
 }
 
 export default function TransactionsPage() {
+  const [widok, setWidok] = useState<'transakcje' | 'obozy'>('transakcje');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<TransactionCategory>('all');
   
@@ -451,6 +453,24 @@ export default function TransactionsPage() {
         </div>
       </div>
 
+      {/* Zakładki widoku: wszystkie transakcje / obozy i wydarzenia (karta rozliczenia dla księgowości) */}
+      <div className="flex flex-wrap gap-2" data-transakcje-widok>
+        <button
+          onClick={() => setWidok('transakcje')}
+          className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${widok === 'transakcje' ? 'bg-sky-900 text-white shadow-sm' : 'bg-white border border-sky-200 text-sky-800 hover:bg-sky-50'}`}
+        >
+          💳 Wszystkie transakcje
+        </button>
+        <button
+          onClick={() => setWidok('obozy')}
+          data-transakcje-obozy
+          className={`px-4 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer ${widok === 'obozy' ? 'bg-emerald-700 text-white shadow-sm' : 'bg-white border border-sky-200 text-sky-800 hover:bg-sky-50'}`}
+        >
+          🏕️ Obozy / wydarzenia – karta rozliczenia
+        </button>
+      </div>
+
+      {widok === 'obozy' ? <KartaObozu supabase={supabase} /> : (<>
       {/* Karty podsumowań finansowych */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <div className="bg-white border border-sky-200 rounded-3xl p-5 shadow-sm space-y-2 relative overflow-hidden">
@@ -730,6 +750,8 @@ export default function TransactionsPage() {
           </div>
         )}
       </div>
+
+      </>)}
 
     </div>
   );

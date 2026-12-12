@@ -10542,11 +10542,129 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   }
 }
 
+// Transakcje → „Obozy / wydarzenia” (12.12.2026, ONLY_KARTA_OBOZU): karta rozliczenia obozu dla księgowości (VAT marża).
+// Baza sama zapisuje każdą wpłatę i zwrot w księdze turnusu; administrator dopisuje miejsce, paragon, koszt (faktura/KSeF),
+// raport z kasy fiskalnej i wpis ręczny (gotówka poza aplikacją). Marża = sprzedaż − koszty, VAT = marża × 23/123.
+// Klubowicz nie widzi księgi i nie dopisze wpisu; automatycznej kwoty nie zmieni nawet administrator.
+async function flowKartaObozu(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz');
+  const tytul = `${stamp()} karta obozu`;
+  const [w] = (await rest('wydarzenia', 'post', { tytul, cena: '1000', zadatek: '300 zł', status: 'aktywne', opis: 'test karty rozliczenia', data_od: dzisWarszawa(40), data_do: dzisWarszawa(44) }, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'karta obozu – dodanie wydarzenia testowego', false); return; }
+  const kid = await ownClientId();
+  const ctx = await browser.newContext({ viewport: { width: 1400, height: 1000 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const nrFv = `FV/${Date.now() % 100000}/2027`, nrRap = `R/${Date.now() % 1000}`, nrPar = `P/${Date.now() % 10000}`;
+  try {
+    const dodaj = async (o) => (await rest('wydarzenia_uczestnicy', 'post', { wydarzenie_id: wid, status_platnosci: 'nieoplacone', cena: 1000, zadatek: 300, wplacono: 0, zrodlo: 'admin', ...o }, tokA))?.[0];
+    const u1 = await dodaj({ klient_id: kid, imie: 'Robot', nazwisko: 'Karta', kolejnosc: 1 });
+    const u2 = await dodaj({ klient_id: null, platnik_id: kid, imie: 'Rezygnujący', nazwisko: 'Karta', kolejnosc: 2 });
+    const u3 = await dodaj({ klient_id: null, imie: 'Przeniesiony', nazwisko: 'Karta', zrodlo: 'przeniesione', status_platnosci: 'zadatek', wplacono: 500, kolejnosc: 3 });
+    if (!u1?.id || !u2?.id || !u3?.id) throw new Error('nie dodano uczestników testowych');
+    const g1 = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: u1.id, p_kwota: 300 }, tokA);
+    const g2 = await rest('rpc/wydarzenie_gotowka_wplata', 'post', { p_uczestnik_id: u2.id, p_kwota: 300 }, tokA);
+    const rz = await rest('rpc/wydarzenie_rezygnacja', 'post', { p_uczestnik_id: u2.id, p_zwrot: 100 }, tokA);
+    const zw = await rest('rpc/wydarzenie_rezygnacja_zwrot_oznacz', 'post', { p_id: rz?.id }, tokA);
+    const ksiega = await rest(`wydarzenia_ksiega?select=id,rodzaj,forma,kwota,zrodlo,imie&wydarzenie_id=eq.${wid}&order=id`, 'get', undefined, tokA) || [];
+    const opis = ksiega.map(k => `${k.imie}:${k.rodzaj}/${k.forma}/${Number(k.kwota)}`).join(', ');
+    record('admin', 'czynność', 'karta obozu: baza zapisuje w księdze turnusu wpłaty gotówką, wpłatę przeniesioną i zwrot przy rezygnacji',
+      g1?.ok === true && g2?.ok === true && rz?.ok === true && zw?.ok === true && ksiega.length === 4
+        && ksiega.some(k => k.imie === 'Robot' && k.rodzaj === 'wplata' && k.forma === 'gotowka' && Number(k.kwota) === 300)
+        && ksiega.some(k => k.imie === 'Rezygnujący' && k.rodzaj === 'wplata' && Number(k.kwota) === 300)
+        && ksiega.some(k => k.imie === 'Rezygnujący' && k.rodzaj === 'zwrot' && Number(k.kwota) === -100)
+        && ksiega.some(k => k.imie === 'Przeniesiony' && k.forma === 'przeniesione' && k.zrodlo === 'przeniesienie' && Number(k.kwota) === 500),
+      { note: `${g1?.powod || g1?.ok} / ${g2?.powod || g2?.ok} / ${rz?.powod || rz?.ok} / ${zw?.powod || zw?.ok} | ${opis}` });
+
+    // zabezpieczenia: klubowicz nie widzi i nie dopisze; administrator nie zmieni automatycznej kwoty ani jej nie usunie
+    const kWidzi = await rest(`wydarzenia_ksiega?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokK);
+    const kDopisz = await rest('wydarzenia_ksiega', 'post', { wydarzenie_id: wid, rodzaj: 'wplata', forma: 'gotowka', kwota: 5, opis: 'robot', zrodlo: 'admin' }, tokK);
+    const kKoszt = await rest('wydarzenia_koszty', 'post', { wydarzenie_id: wid, rodzaj: 'inne', nr_dokumentu: 'X', data_wystawienia: dzisWarszawa(), kwota: 1 }, tokK);
+    const auto = ksiega.find(k => k.zrodlo === 'automat');
+    const aZmien = await rest(`wydarzenia_ksiega?id=eq.${auto?.id}`, 'patch', { kwota: 1 }, tokA);
+    const aUsun = await rest(`wydarzenia_ksiega?id=eq.${auto?.id}`, 'delete', undefined, tokA);
+    const poZab = await rest(`wydarzenia_ksiega?select=id,kwota&id=eq.${auto?.id}`, 'get', undefined, tokA) || [];
+    const kosztyK = await rest(`wydarzenia_koszty?select=id&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'zabezpieczenie', 'karta obozu: klubowicz nie widzi księgi i nie dopisze wpłaty ani kosztu; admin nie zmieni ani nie usunie automatycznej kwoty',
+      Array.isArray(kWidzi) && kWidzi.length === 0 && !Array.isArray(kDopisz) && !Array.isArray(kKoszt) && kosztyK.length === 0
+        && poZab.length === 1 && Number(poZab[0].kwota) === Number(auto?.kwota),
+      { note: `klubowicz widzi ${JSON.stringify(kWidzi).slice(0, 40)} | dopisz ${JSON.stringify(kDopisz).slice(0, 80)} | koszt ${JSON.stringify(kKoszt).slice(0, 60)} | admin zmiana ${JSON.stringify(aZmien).slice(0, 80)} | usuń ${JSON.stringify(aUsun).slice(0, 60)} | po ${JSON.stringify(poZab)}` });
+
+    // ekran administratora
+    const page = await ctx.newPage();
+    const komunikaty = [];
+    page.on('dialog', dl => { komunikaty.push(dl.message()); dl.accept().catch(() => {}); });
+    await login(page, 'admin');
+    await page.goto(BASE_URL + '/raporty/transakcje');
+    await waitForApp(page);
+    await page.locator('[data-transakcje-obozy]').click({ timeout: 20000 });
+    await page.locator('[data-karta-wybor]').selectOption(String(wid), { timeout: 15000 });
+    await page.locator('[data-karta-ksiega] tbody tr[data-karta-wpis]').nth(3).waitFor({ timeout: 15000 });
+    await page.locator('[data-karta-miejsce]').fill('Hotel Robot, Wałcz');
+    await page.locator('[data-karta-zapisz-dane]').click();
+    await page.waitForTimeout(1200);
+    const nowy = page.locator('[data-karta-nowy-wpis]');
+    await nowy.locator('select').nth(0).selectOption('wplata');
+    await nowy.locator('select').nth(1).selectOption('gotowka');
+    await nowy.getByPlaceholder('Kwota zł').fill('200');
+    await nowy.getByPlaceholder('Opis (wymagany)').fill('gotówka przyjęta poza aplikacją (robot)');
+    await page.locator('[data-karta-dodaj-wpis]').click();
+    await page.waitForTimeout(1500);
+    await page.getByPlaceholder('Nr dokumentu').fill(nrFv);
+    await page.getByPlaceholder('Nr KSeF (opcjonalnie)').fill('1234567890-20270101-ABCDEF-12');
+    await page.getByPlaceholder('Kwota brutto zł').fill('600');
+    await page.locator('[data-karta-dodaj-koszt]').click();
+    await page.waitForTimeout(1500);
+    await page.getByPlaceholder('Nr raportu').fill(nrRap);
+    await page.locator('[data-karta-dodaj-raport]').locator('xpath=..').getByPlaceholder('Kwota zł').fill('300');
+    await page.locator('[data-karta-dodaj-raport]').click();
+    await page.waitForTimeout(1500);
+    const pierwszy = page.locator('[data-karta-paragon]').first();
+    await pierwszy.fill(nrPar);
+    await pierwszy.press('Tab');
+    await page.waitForTimeout(1500);
+    const kw = async (a) => (await page.locator(`[data-karta-kwota="${a}"]`).innerText().catch(() => '')).replace(/\s+/g, ' ');
+    const [sprzedaz, koszty, marza, vat] = [await kw('sprzedaz'), await kw('koszty'), await kw('marza'), await kw('vat')];
+    await page.screenshot({ path: path.join(shotsDir, 'admin_karta_obozu.png'), fullPage: true }).catch(() => {});
+    const [roz] = await rest(`wydarzenia_rozliczenia?select=miejsce&wydarzenie_id=eq.${wid}`, 'get', undefined, tokA) || [];
+    const zParagonem = await rest(`wydarzenia_ksiega?select=id&wydarzenie_id=eq.${wid}&paragon_nr=eq.${encodeURIComponent(nrPar)}`, 'get', undefined, tokA) || [];
+    const reczne = await rest(`wydarzenia_ksiega?select=id,kwota,przez&wydarzenie_id=eq.${wid}&zrodlo=eq.admin`, 'get', undefined, tokA) || [];
+    // sprzedaż: 300 + 300 − 100 + 500 + 200 = 1200; koszty 600; marża 600; VAT 600 × 23/123 = 112,20
+    record('admin', 'czynność', 'karta obozu: miejsce, wpis ręczny (gotówka poza aplikacją), koszt z KSeF, raport z kasy, paragon; marża i VAT 23/123',
+      /1200,00 zł/.test(sprzedaz) && /600,00 zł/.test(koszty) && /600,00 zł/.test(marza) && /112,20 zł/.test(vat)
+        && roz?.miejsce === 'Hotel Robot, Wałcz' && zParagonem.length === 1 && reczne.length === 1 && Number(reczne[0].kwota) === 200 && !!reczne[0].przez
+        && !komunikaty.some(k => /Nie udało się/.test(k)),
+      { note: `sprzedaż ${sprzedaz} | koszty ${koszty} | marża ${marza} | VAT ${vat} | miejsce ${roz?.miejsce} | paragon ${zParagonem.length} | ręczne ${JSON.stringify(reczne).slice(0, 80)} | komunikaty ${JSON.stringify(komunikaty).slice(0, 160)}` });
+
+    // wydruk karty
+    const [okno] = await Promise.all([ctx.waitForEvent('page', { timeout: 15000 }), page.locator('[data-karta-drukuj]').click()]);
+    await okno.waitForLoadState('domcontentloaded').catch(() => {});
+    await okno.locator('h1').waitFor({ timeout: 15000 });
+    const tekst = (await okno.locator('body').innerText().catch(() => '')).replace(/\s+/g, ' ');
+    await okno.screenshot({ path: path.join(shotsDir, 'admin_karta_obozu_wydruk.png'), fullPage: true }).catch(() => {});
+    record('admin', 'czynność', 'karta obozu: wydruk – dane turnusu, uczestnicy, wpłaty z paragonem, raport kasy, koszty, rezygnacje, marża i VAT',
+      /Karta rozliczenia obozu/.test(tekst) && tekst.includes(tytul) && tekst.includes('Hotel Robot, Wałcz') && /Robot Karta/.test(tekst)
+        && tekst.includes(nrPar) && tekst.includes(nrRap) && tekst.includes(nrFv) && /Rezygnujący Karta/.test(tekst)
+        && /Marża brutto 600,00 zł/.test(tekst) && /× 23\/123\) 112,20 zł/.test(tekst),
+      { note: tekst.slice(0, 300) });
+    await okno.close().catch(() => {});
+  } catch (e) {
+    for (const [i, pg] of ctx.pages().entries()) await pg.screenshot({ path: path.join(shotsDir, `karta_obozu_blad_${i}.png`), fullPage: true }).catch(() => {});
+    record('admin', 'czynność', 'karta obozu – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`wydarzenia_koszty?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia_raporty_kasy?wydarzenie_id=eq.${wid}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia_ksiega?wydarzenie_id=eq.${wid}&zrodlo=eq.admin`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    if (process.env.ONLY_KARTA_OBOZU) await flowKartaObozu(b, shotsDir);
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
     if (process.env.ONLY_KOD_UI) await flowKodRabatowyUI(b, shotsDir);
