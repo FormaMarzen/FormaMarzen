@@ -1287,3 +1287,16 @@ Bez migracji – tylko strona `src/app/portfel/page.tsx`:
   pokazywana raz, gdy numer zamówienia (BUY-, EXT-, SHOP-, RED-, TSHIRT-, WYD-…) jest już w opisie transakcji.
 - Po powrocie z bramki (`status=success`) dane wczytują się ponownie po 3, 8 i 20 s oraz po powrocie do karty.
 Robot: `flowPortfelUmowa` (`ONLY_PORTFEL_UMOWA=1`). Cofnięcie: wycofanie PR.
+
+## 12.12.2026 – Strażnik portfela: stan portfela zmienia z aplikacji tylko administrator
+
+Migracja `20261231284000_klienci_portfel_straznik.sql` – wyzwalacz `klienci_portfel_straznik_trg` (BEFORE INSERT / UPDATE
+na `klienci`, funkcja bez `security definer`):
+- Działa tylko dla zapytań wysłanych wprost z aplikacji (rola `authenticated` / `anon`). Funkcje w bazie
+  (`karnet_przedluz_portfelem`, `portfel_zmien_admin`, zakupy, zwroty…) i serwer (Autopay, automaty) – bez zmian.
+- Administrator (`is_admin()`) – bez zmian.
+- Klubowicz i trener: zmiana „Portfel”, `portfel` albo `portfel_bonus` → odmowa (403, komunikat po polsku).
+  Ta sama kwota zapisana inaczej (np. „100 PLN” / „100.00 PLN”) przechodzi, więc zapis innych danych profilu działa.
+- Nowy profil (rejestracja) musi zaczynać z pustym portfelem.
+Robot: `flowPortfelStraznik` (`ONLY_PORTFEL_STRAZNIK=1`). Cofnięcie:
+`supabase/rollback/20261231284000_klienci_portfel_straznik.sql` + wycofanie PR.
