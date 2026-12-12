@@ -1080,6 +1080,22 @@ export default function DashboardPage() {
     return hasPromotions;
   };
 
+  // Czy zajęcia (dowolny wariant klucza) były już odwołane automatycznie albo ręcznie przywrócone przez Admina.
+  // Dziennik zapisów (booking_logs) czyta tylko admin i trener – klubowicz pyta funkcję w bazie, która zwraca tylko tak / nie.
+  // Gdy funkcji jeszcze nie ma – po staremu z dziennika; przy innym błędzie – bezpiecznie: „tak” (nie odwołujemy).
+  const odwolanieZablokowane = async (klucze: string[]): Promise<boolean> => {
+    const { data, error } = await supabase.rpc('zajecia_odwolanie_zablokowane', { p_klucze: klucze });
+    if (!error) return data === true;
+    if (error.code !== 'PGRST202') return true;
+    const { data: logi } = await supabase
+      .from('booking_logs')
+      .select('id')
+      .in('action_type', ['CLASS_AUTO_CANCELLED', 'CLASS_AUTO_CANCELLED_ON_UNENROLL', 'CLASS_MANUAL_RESTORED'])
+      .in('rule_applied', klucze.map(vk => `auto_cancel_guard_${vk}`))
+      .limit(1);
+    return !!logi && logi.length > 0;
+  };
+
   // AUTOMATYCZNE ODWOŁYWANIE ZAJĘĆ (DZIAŁA JEDNORAZOWO DLA KAŻDEJ ROLI — RĘCZNE PRZYWRÓCENIE PRZEZ ADMINA JEST NADRZĘDNE)
   const processAutoCancellations = async (
     classes: any[],
@@ -1151,14 +1167,7 @@ export default function DashboardPage() {
             }
 
             // Ochrona w bazie przed wielokrotnym odwołaniem tego samego terminu (oraz po ręcznym przywróceniu przez Admina)
-            const { data: existingCancelOrRestoreLog } = await supabase
-              .from('booking_logs')
-              .select('id')
-              .in('action_type', ['CLASS_AUTO_CANCELLED', 'CLASS_AUTO_CANCELLED_ON_UNENROLL', 'CLASS_MANUAL_RESTORED'])
-              .in('rule_applied', allVariantKeys.map(vk => `auto_cancel_guard_${vk}`))
-              .limit(1);
-
-            if (existingCancelOrRestoreLog && existingCancelOrRestoreLog.length > 0) {
+            if (await odwolanieZablokowane(allVariantKeys)) {
               continue;
             }
 
@@ -1311,14 +1320,7 @@ export default function DashboardPage() {
         const allVariantKeys = getKeysVariants(classItem.id, displayDate, classYear);
 
         // Jeśli zajęcia były już wcześniej automatycznie odwołane i ręcznie przywrócone przez Admina -> NIE odwołuj ponownie
-        const { data: existingRestoreOrCancel } = await supabase
-          .from('booking_logs')
-          .select('id')
-          .in('action_type', ['CLASS_AUTO_CANCELLED', 'CLASS_AUTO_CANCELLED_ON_UNENROLL', 'CLASS_MANUAL_RESTORED'])
-          .in('rule_applied', allVariantKeys.map(vk => `auto_cancel_guard_${vk}`))
-          .limit(1);
-
-        if (existingRestoreOrCancel && existingRestoreOrCancel.length > 0) {
+        if (await odwolanieZablokowane(allVariantKeys)) {
           return false;
         }
 
@@ -1857,7 +1859,15 @@ export default function DashboardPage() {
         fetchAllFromSupabase('wydarzenia_kilkudniowe', 'date_from', true, 50, '*', undefined, true),
         fetchAllFromSupabase('indywidualne_limity_zapisow', 'created_at', false, 10),
         supabase.from('odliczanie_wydarzen').select('*').gte('data_wydarzenia', todayIsoInit).order('data_wydarzenia', { ascending: true }).order('created_at', { ascending: true }),
-        supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500),
+        // zajęcia ręcznie przywrócone przez Admina – klucze z funkcji w bazie (dziennik czyta tylko admin i trener);
+        // gdy funkcji jeszcze nie ma – po staremu z dziennika
+        (async () => {
+          const r = await supabase.rpc('grafik_przywrocone_klucze');
+          if (r.error?.code === 'PGRST202') {
+            return supabase.from('booking_logs').select('rule_applied, payload').eq('action_type', 'CLASS_MANUAL_RESTORED').order('created_at', { ascending: false }).limit(500);
+          }
+          return { data: ((r.data as string[] | null) || []).map(k => ({ rule_applied: `auto_cancel_guard_${k}`, payload: null })), error: r.error };
+        })(),
         // powód odwołania na kafelku: zajęcia odwołane z powodu małej liczby osób (zapisanych / minimum)
         supabase.rpc('grafik_odwolania_powody'),
         // dni świąteczne: od miesiąca przed wybranym tygodniem do ponad roku naprzód

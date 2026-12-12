@@ -10659,6 +10659,86 @@ async function flowKartaObozu(browser, shotsDir) {
   }
 }
 
+// DZIENNIK ZAPISÓW (12.12.2026, migracja 20261231286000): booking_logs czyta tylko administrator i trener.
+// Klubowicz dostaje z bazy tylko klucze zajęć ręcznie przywróconych (grafik_przywrocone_klucze) i „tak / nie”
+// dla blokady odwołania (zajecia_odwolanie_zablokowane) – grafik dalej pokazuje przywrócone zajęcia jako nieodwołane.
+async function flowDziennikZapisow(browser, shotsDir) {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const ts = Date.now();
+  const X = await utworzZajeciaRobota(tokA, `ROBOT Przywrocone ${ts}`, 30);
+  const Y = await utworzZajeciaRobota(tokA, `ROBOT Kontrola ${ts}`, 35);
+  const inK = x => `(${x.klucze.map(k => `"${k}"`).join(',')})`;
+  try {
+    const ile = async tok => { const r = await rest('booking_logs?select=id&limit=20', 'get', undefined, tok); return Array.isArray(r) ? r.length : -1; };
+    const [nK, nT, nA] = [await ile(tokK), await ile(tokT), await ile(tokA)];
+    record('klubowicz', 'zabezpieczenie', 'dziennik zapisów: klubowicz nie czyta wpisów (booking_logs)', nK === 0, { note: `widzi ${nK}` });
+    record('trener', 'czynność', 'dziennik zapisów: trener czyta wpisy', nT > 0, { note: `widzi ${nT}` });
+    record('admin', 'czynność', 'dziennik zapisów: administrator czyta wpisy', nA > 0, { note: `widzi ${nA}` });
+    if (!X || !Y) { record('klubowicz', 'czynność', 'dziennik zapisów: przywrócone zajęcia w grafiku', true, { note: 'pominięte (północ)', skipped: true }); return; }
+
+    // X: ręcznie przywrócone przez administratora (wiersz zajęć + wpis w dzienniku); Y: bez przywrócenia (kontrola)
+    for (const z of [X, Y]) {
+      await rest('nadpisania_zajec', 'post', z.klucze.map(k => ({ class_key: k, start: z.t.hm, end: z.t.hm, trainer: 'Robot', limit: 12, is_odwolane: false, is_usuniete: false })), tokA);
+    }
+    await rest('booking_logs', 'post', { action_type: 'CLASS_MANUAL_RESTORED', status: 'SUCCESS', reason: 'robot dziennik', rule_applied: `auto_cancel_guard_${X.klucze[0]}`,
+      payload: { class_key: X.klucze[0], variant_keys: X.klucze } }, tokA);
+
+    const klucze = await rest('rpc/grafik_przywrocone_klucze', 'post', {}, tokK);
+    const bX = await rest('rpc/zajecia_odwolanie_zablokowane', 'post', { p_klucze: X.klucze }, tokK);
+    const bY = await rest('rpc/zajecia_odwolanie_zablokowane', 'post', { p_klucze: Y.klucze }, tokK);
+    record('klubowicz', 'czynność', 'dziennik zapisów: klubowicz dostaje z bazy tylko klucze przywróconych zajęć i „tak / nie”',
+      Array.isArray(klucze) && X.klucze.every(k => klucze.includes(k)) && !klucze.some(k => Y.klucze.includes(k)) && bX === true && bY === false,
+      { note: `kluczy ${Array.isArray(klucze) ? klucze.length : JSON.stringify(klucze).slice(0, 60)}, blokada X ${bX}, Y ${bY}` });
+
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+    try {
+      const page = await ctx.newPage();
+      // co strona klubowicza pobiera: klucze z funkcji w bazie; dziennik wprost – nic (albo wcale)
+      const odpKlucze = [], odpDziennik = [];
+      page.on('response', async r => {
+        const u = r.url();
+        if (u.includes('/rest/v1/rpc/grafik_przywrocone_klucze')) odpKlucze.push(await r.json().catch(() => null));
+        else if (u.includes('/rest/v1/booking_logs') && r.request().method() === 'GET') odpDziennik.push(await r.json().catch(() => null));
+      });
+      await login(page, 'klubowicz');
+      await page.goto(BASE_URL + '/');
+      await waitForApp(page);
+      for (let i = 0; i < 20 && !odpKlucze.length; i++) await page.waitForTimeout(500);
+      const dostal = odpKlucze.some(d => Array.isArray(d) && X.klucze.every(k => d.includes(k)));
+      const zDziennika = odpDziennik.reduce((s, d) => s + (Array.isArray(d) ? d.length : 0), 0);
+      record('klubowicz', 'czynność', 'grafik: strona klubowicza dostaje klucze przywróconych zajęć z funkcji w bazie (bez czytania dziennika)',
+        dostal && zDziennika === 0, { note: `odpowiedzi funkcji ${odpKlucze.length}, zawiera X ${dostal}, wpisów z dziennika ${zDziennika}` });
+
+      // kafelek – grafik pokazuje dni robocze (pn–pt); w weekend dzisiejszych zajęć nie widać
+      const dzienTyg = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Warsaw' })).getDay();
+      if (dzienTyg === 0 || dzienTyg === 6) {
+        record('klubowicz', 'czynność', 'grafik: zajęcia przywrócone przez administratora nie pokazują „Odwołane”', true, { note: 'pominięte (weekend – grafik pokazuje pn–pt)', skipped: true });
+      } else {
+        const kafelek = t => page.locator(`h3[title="${t}"]`).locator('xpath=ancestor::div[contains(@class,"rounded-xl")][1]');
+        const kX = kafelek(`ROBOT Przywrocone ${ts}`), kY = kafelek(`ROBOT Kontrola ${ts}`);
+        await kY.locator('[data-testid="zajecia-odwolane"]').waitFor({ timeout: 30000 }).catch(() => {});
+        await kX.waitFor({ timeout: 10000 }).catch(() => {});
+        const odwY = await kY.locator('[data-testid="zajecia-odwolane"]').count();
+        const odwX = await kX.locator('[data-testid="zajecia-odwolane"]').count();
+        const jestX = await kX.count();
+        await kX.scrollIntoViewIfNeeded().catch(() => {});
+        await page.screenshot({ path: path.join(shotsDir, 'klubowicz_przywrocone_zajecia.png') }).catch(() => {});
+        record('klubowicz', 'czynność', 'grafik: zajęcia przywrócone przez administratora nie pokazują „Odwołane” (kontrola bez przywrócenia – pokazuje)',
+          jestX > 0 && odwX === 0 && odwY > 0, { note: `kafelek X ${jestX}, odwołane X ${odwX}, kontrola Y ${odwY}` });
+      }
+    } finally {
+      await ctx.close();
+    }
+  } catch (e) {
+    record('klubowicz', 'czynność', 'dziennik zapisów: przywrócone zajęcia w grafiku', false, { note: String(e?.message || e).slice(0, 160) });
+  } finally {
+    for (const z of [X, Y].filter(Boolean)) {
+      await rest(`nadpisania_zajec?class_key=in.${inK(z)}`, 'delete', undefined, tokA);
+      await rest(`zajecia_jednorazowe?id=eq.${z.id}`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 // PŁATNOŚCI (12.12.2026, migracja 20261231285000): wpisy w transakcje zmienia i usuwa z aplikacji tylko administrator;
 // klubowicz (nawet swoje) i trener – bez skutku (RLS: 0 zmienionych wierszy)
 async function flowTransakcjeTylkoAdmin() {
@@ -10871,10 +10951,11 @@ async function flowPortfelUmowa(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_PORTFEL_STRAZNIK || process.env.ONLY_TRANSAKCJE_ADMIN || process.env.ONLY_PORTFEL_UMOWA ||process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_PORTFEL_STRAZNIK || process.env.ONLY_TRANSAKCJE_ADMIN || process.env.ONLY_DZIENNIK_ZAPISOW || process.env.ONLY_PORTFEL_UMOWA ||process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_PORTFEL_STRAZNIK) await flowPortfelStraznik();
     if (process.env.ONLY_TRANSAKCJE_ADMIN) await flowTransakcjeTylkoAdmin();
+    if (process.env.ONLY_DZIENNIK_ZAPISOW) await flowDziennikZapisow(b, shotsDir);
     if (process.env.ONLY_PORTFEL_UMOWA) await flowPortfelUmowa(b, shotsDir);
     if (process.env.ONLY_KARTA_OBOZU) await flowKartaObozu(b, shotsDir);
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);

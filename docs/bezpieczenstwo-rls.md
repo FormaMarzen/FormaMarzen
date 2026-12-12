@@ -1309,3 +1309,16 @@ Bez zmian: odczyt (swoje / trener / admin), dodawanie, funkcje w bazie (security
 W aplikacji jedyne bezpośrednie usuwanie płatności jest przy usuwaniu klienta w panelu administratora.
 Robot: `flowTransakcjeTylkoAdmin` (`ONLY_TRANSAKCJE_ADMIN=1`). Cofnięcie:
 `supabase/rollback/20261231285000_transakcje_zmiana_tylko_admin.sql` + wycofanie PR.
+
+## 12.12.2026 – Dziennik zapisów (booking_logs): czyta tylko administrator i trener
+
+Migracja `20261231286000_booking_logs_odczyt_admin_trener.sql`:
+- odczyt `booking_logs` (zasada `booking_logs_odczyt`) – tylko `is_admin()` / `is_trener()`; dotąd każdy zalogowany
+  (klubowicz widział m.in. kto się zapisał, wypisał, kto ma blokadę). Dopisywanie wpisów – bez zmian.
+- `grafik_przywrocone_klucze()` (security definer) – klucze zajęć ręcznie przywróconych przez administratora; grafik
+  klubowicza nadal pokazuje je jako nieodwołane.
+- `zajecia_odwolanie_zablokowane(klucze)` (security definer) – tylko „tak / nie”: czy zajęcia były już odwołane
+  automatycznie albo przywrócone (ochrona przed ponownym odwołaniem w przeglądarce).
+Strona `src/app/page.tsx` korzysta z tych funkcji; gdy ich brak – czyta dziennik po staremu.
+Robot: `flowDziennikZapisow` (`ONLY_DZIENNIK_ZAPISOW=1`). Cofnięcie:
+`supabase/rollback/20261231286000_booking_logs_odczyt_admin_trener.sql` + wycofanie PR.
