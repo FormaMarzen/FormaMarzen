@@ -9051,6 +9051,31 @@ async function flowKarnetPrzedluzPortfelem(browser, shotsDir) {
       r6?.powod === 'nieprawidłowa cena' && u3.rata === '4 / 12' && u3.waznyDo === eomNast && po3.umowa_oplacona_do === eomNast
         && u3.cena === '289.00 PLN' && !po3.powodBlokady && Number(po3.portfel) === 111 && Number(t3?.kwota) === -289 && wpisy.length === 0,
       { note: `za tanio: ${r6?.powod}, rata ${u3.rata}, ważna ${u3.waznyDo}, opłacona do ${po3.umowa_oplacona_do}, blokada ${po3.powodBlokady || 'brak'}, portfel ${po3.portfel}, historia ${t3?.kwota}, dziennik ${wpisy.length}` });
+
+    // 4. Etap 3j: ta sama rata z zakładki PORTFEL („Opłać z portfela”) – też przez bazę, telefon nic nie zapisuje w profilu
+    await postarz();
+    await rest(`transakcje?klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(new Date(Date.parse(start) - 120000).toISOString())}`, 'delete', undefined, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [umowa], umowa_oplacona_do: null, blokadaDo: '2099-01-01', powodBlokady: 'Brak wpłaty raty umowy (robot)' }, tokA);
+    await ustaw(400);
+    const ostatniWpis4 = (await rest('klienci_zmiany_obserwacja?select=id&order=id.desc&limit=1', 'get', undefined, tokA))?.[0]?.id || 0;
+    let komunikat4 = '';
+    page.removeAllListeners('dialog');
+    page.on('dialog', dl => { if (dl.type() === 'alert') komunikat4 = dl.message(); dl.accept().catch(() => {}); });
+    await page.goto(BASE_URL + '/portfel');
+    await waitForApp(page);
+    await page.getByRole('button', { name: /Opłać z portfela \(289\.00 PLN\)/ }).click({ timeout: 20000 });
+    for (let i = 0; i < 40 && !komunikat4; i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(1500);
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_portfel_rata_umowy.png') }).catch(() => {});
+    const po4 = await stan();
+    const wpisy4 = await rest(`klienci_zmiany_obserwacja?select=id,kolumny&klient_id=eq.${kid}&id=gt.${ostatniWpis4}`, 'get', undefined, tokA) || [];
+    const u4 = (po4.karnetyKlubowicza || []).find(k => k.id === umowa.id) || {};
+    const t4 = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&typ_operacji=eq.oplata_raty_12m&created_at=gte.${encodeURIComponent(start)}`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'zabezpieczenie', 'etap 3j: rata umowy z zakładki Portfel przez bazę – rata, ważność, opłacona do, blokada, portfel, jeden wpis historii, bez zapisu z telefonu',
+      /Pomyślnie opłacono ratę umowy \(289\.00 PLN\)! Rata 4 \/ 12/.test(komunikat4) && u4.rata === '4 / 12' && u4.waznyDo === eomNast
+        && po4.umowa_oplacona_do === eomNast && u4.cena === '289.00 PLN' && !po4.powodBlokady && Number(po4.portfel) === 111
+        && t4.length === 1 && Number(t4[0]?.kwota) === -289 && wpisy4.length === 0,
+      { note: `komunikat: ${komunikat4.slice(0, 90)}; rata ${u4.rata}, ważna ${u4.waznyDo}, opłacona do ${po4.umowa_oplacona_do}, blokada ${po4.powodBlokady || 'brak'}, portfel ${po4.portfel}, historia ${JSON.stringify(t4).slice(0, 80)}, dziennik ${JSON.stringify(wpisy4).slice(0, 60)}` });
   } catch (e) {
     for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_rata_z_portfela_blad.png') }).catch(() => {});
     record('klubowicz', 'czynność', 'etap 3e2: przedłużenie / rata z portfela', false, { note: e.message.split('\n')[0].slice(0, 160) });

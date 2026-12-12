@@ -39,7 +39,7 @@ export async function kupKarnetPrzezBaze(
 // Przedłużenie karnetu / opłacenie raty umowy (albo bonus za zawieszenie) w całości z portfela lub bezpłatnie –
 // funkcja karnet_przedluz_portfelem (etap 3e2). Baza bierze karnet z aktualnej listy po id, sama ustala ratę,
 // ważność umowy i opłacenie; dla innych karnetów sprawdza ważność od strony. null = brak funkcji w bazie.
-export type WynikPrzedluzenia = WynikKupnaKarnetu & { rata?: string; bonus?: boolean };
+export type WynikPrzedluzenia = WynikKupnaKarnetu & { rata?: string; bonus?: boolean; waznyDo?: string; cena?: number };
 
 export async function przedluzKarnetPrzezBaze(
   supabase: SupabaseClient,
