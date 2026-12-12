@@ -584,6 +584,8 @@ export default function WydarzeniaPage() {
 
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
+  // tytuł wydarzenia, z którego admin skopiował treści do nowego wydarzenia (null = zwykłe dodawanie / edycja)
+  const [kopiaZ, setKopiaZ] = useState<string | null>(null);
   
   const [form, setForm] = useState({
     tytul: "",
@@ -1197,7 +1199,8 @@ export default function WydarzeniaPage() {
 
   const handleOpenAdd = () => {
     setEditingId(null);
-    setForm({ 
+    setKopiaZ(null);
+    setForm({
       tytul: "", 
       data_od: dzisiajStr, 
       data_do: dzisiajStr, 
@@ -1245,9 +1248,43 @@ export default function WydarzeniaPage() {
     setIsAdminModalOpen(true);
   };
 
+  // „Kopiuj” – kreator NOWEGO wydarzenia z treściami starego (np. z przeszłego wyjazdu). Stare wydarzenie się nie zmienia.
+  // Nie kopiujemy: dat i terminów, pul cenowych, uczestników, zamówień koszulek, linku do grupy WhatsApp.
+  // Bonus za całość i koszulki – teksty i grafiki są skopiowane, ale wyłączone, dopóki admin nie ustawi nowych terminów.
+  const handleOpenCopy = (w: Wydarzenie, e: React.MouseEvent) => {
+    e.stopPropagation();
+    handleOpenAdd();
+    setKopiaZ(w.tytul || "wydarzenie");
+    setForm(prev => ({
+      ...prev,
+      tytul: w.tytul || "",
+      cena: w.cena || "",
+      zadatek: w.zadatek || "",
+      opis: w.opis || "",
+      grafika_url: w.grafika_url || null,
+      bonus_calosc_opis: w.bonus_calosc_opis || "",
+      koszulka_bonus_cena: w.koszulka_bonus_cena != null && Number(w.koszulka_bonus_cena) > 0 ? String(Number(w.koszulka_bonus_cena)) : "",
+      umowa_wzor_id: w.umowa_wzor_id != null ? String(w.umowa_wzor_id) : "",
+      pokaz_zbiorka: !!w.pokaz_zbiorka,
+      zbiorka: w.zbiorka || "",
+      google_maps_url: w.google_maps_url || "",
+      pokaz_ekwipunek: !!w.pokaz_ekwipunek,
+      ekwipunek: w.ekwipunek || "",
+      pokaz_opis_strefy: !!w.pokaz_opis_strefy,
+      strefa_opis: w.strefa_opis || "",
+      pokaz_plan_grafika: !!w.pokaz_plan_grafika,
+      plan_grafiki: Array.isArray(w.plan_grafiki) ? w.plan_grafiki : [],
+      koszulki_cena: w.koszulki_cena || "",
+      koszulki_opis: w.koszulki_opis || "",
+      koszulki_grafika_glowna: w.koszulki_grafika_glowna || null,
+      koszulki_grafiki: Array.isArray(w.koszulki_grafiki) ? w.koszulki_grafiki : [],
+    }));
+  };
+
   const handleOpenEdit = (w: Wydarzenie, e: React.MouseEvent) => {
     e.stopPropagation();
     setEditingId(w.id);
+    setKopiaZ(null);
     znaniUczestnicyRef.current = (w.uczestnicy || []).map(u => Number(u.rowId)).filter(n => Number.isFinite(n) && n > 0);
     wczytaneStatusyRef.current = Object.fromEntries(
       (w.uczestnicy || []).filter(u => Number(u.rowId) > 0).map(u => [Number(u.rowId), u.status_platnosci || "nieoplacone"])
@@ -2633,13 +2670,15 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
 
     return (
       <div 
-        onClick={() => !isPast && handleOpenEventModal(w)}
+        onClick={() => (!isPast || isAdmin) && handleOpenEventModal(w)}
+        data-wydarzenie-karta={w.id}
+        data-przeszle={isPast ? "tak" : undefined}
         className={`relative bg-white rounded-3xl overflow-hidden border border-sky-100 flex flex-col group transition-all duration-300 ${
-          isPast ? "opacity-60 grayscale hover:grayscale-0 cursor-default" : "shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-sky-300 cursor-pointer"
+          isPast ? `opacity-60 grayscale hover:grayscale-0 ${isAdmin ? "cursor-pointer hover:opacity-100" : "cursor-default"}` : "shadow-sm hover:shadow-xl hover:-translate-y-1 hover:border-sky-300 cursor-pointer"
         }`}
       >
         {/* Plakietki na zdjęciu – jeden wiersz, który się zawija, więc nic na siebie nie nachodzi */}
-        <div data-plakietki-karty className="absolute top-3 inset-x-3 z-20 flex items-start justify-between gap-2 pointer-events-none">
+        <div data-plakietki-karty className="absolute top-3 inset-x-3 z-20 flex flex-wrap items-start justify-between gap-2 pointer-events-none">
           <div className="flex flex-wrap items-start gap-2 min-w-0">
             {zamkniete && !isPast && (
               <div className="bg-rose-600 text-white px-3 py-1.5 rounded-xl text-xs font-black uppercase tracking-wider shadow-lg flex items-center gap-1.5 animate-pulse">
@@ -2647,7 +2686,7 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
               </div>
             )}
           </div>
-          <div className="flex flex-wrap items-start justify-end gap-2 shrink-0 pointer-events-auto">
+          <div className="flex flex-wrap items-start justify-end gap-2 shrink-0 ml-auto pointer-events-auto">
             {unread && (
               <div data-wykrzyknik={w.id} className="relative flex h-6 w-6 shrink-0">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75"></span>
@@ -2665,9 +2704,10 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
             )}
 
             {isAdmin && (
-              <div className="flex gap-2 bg-white/95 p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
-                <button onClick={(e) => handleOpenEdit(w, e)} className="w-9 h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
-                <button onClick={(e) => handleDelete(w.id, e)} className="w-9 h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
+              <div className="flex gap-1.5 sm:gap-2 bg-white/95 p-1 sm:p-1.5 rounded-xl backdrop-blur-md shadow-md border border-slate-100">
+                <button onClick={(e) => handleOpenCopy(w, e)} data-wydarzenie-kopiuj={w.id} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-amber-100 text-amber-800 rounded-lg hover:bg-amber-200 transition-colors shadow-sm cursor-pointer" title="Kopiuj – nowe wydarzenie na podstawie tego">📋</button>
+                <button onClick={(e) => handleOpenEdit(w, e)} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-sky-100 text-sky-700 rounded-lg hover:bg-sky-200 transition-colors shadow-sm cursor-pointer" title="Edytuj">✏️</button>
+                <button onClick={(e) => handleDelete(w.id, e)} className="w-8 h-8 sm:w-9 sm:h-9 flex items-center justify-center bg-rose-100 text-rose-700 rounded-lg hover:bg-rose-200 transition-colors shadow-sm cursor-pointer" title="Usuń">🗑️</button>
               </div>
             )}
           </div>
@@ -3337,6 +3377,16 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
                 )}
                 <h2 className="text-2xl sm:text-4xl font-black text-sky-950 leading-tight uppercase tracking-tighter break-words">{selectedEvent?.tytul}</h2>
                 <div className="w-16 h-1.5 bg-amber-500 mx-auto mt-4 rounded-full"></div>
+                {isAdmin && selectedPast && selectedEvent && (
+                  <div data-podglad-przeszle className="mt-4 flex flex-col sm:flex-row items-center justify-center gap-2">
+                    <span className="text-xs font-black text-slate-500 uppercase tracking-wider">🕰️ Wydarzenie zakończone</span>
+                    <button type="button" data-podglad-kopiuj
+                      onClick={(e) => { zamknijPodgladWydarzenia(); handleOpenCopy(selectedEvent, e); }}
+                      className="bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 px-3 py-1.5 rounded-lg text-xs font-black cursor-pointer">
+                      📋 Kopiuj do nowego wydarzenia
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Kafelki z informacjami */}
@@ -4894,6 +4944,13 @@ ${koszulki.map((k, i) => `<tr><td class="lp">${i + 1}</td><td>${esc(k.osoba)}</t
               <p className="text-xs sm:text-sm font-medium text-slate-500 mt-1">
                 Uzupełnij informacje ogólne, termin zadatku i dopłaty oraz zarządzaj listą uczestników i statusem ich wpłat.
               </p>
+              {!editingId && kopiaZ && (
+                <div data-kopia-info className="mt-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-xl px-4 py-3 text-xs sm:text-sm font-medium leading-relaxed">
+                  📋 <b>Kopia wydarzenia „{kopiaZ}”.</b> Skopiowano tytuł, ceny, opis, plakat, plan, zbiórkę, ekwipunek, opis strefy, wzór umowy
+                  oraz teksty bonusu i koszulek. Ustaw nowe daty, terminy zadatku i dopłaty oraz pule cenowe.
+                  Bonus za całość i koszulki są wyłączone – włącz je po ustawieniu nowych terminów. Stare wydarzenie się nie zmienia.
+                </div>
+              )}
             </div>
 
             <form onSubmit={handleSaveEvent} className="space-y-6">
