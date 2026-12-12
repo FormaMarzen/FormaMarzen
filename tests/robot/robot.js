@@ -6546,6 +6546,14 @@ async function flowMedicover(browser, shotsDir) {
     const st2 = await rest('rpc/medicover_do_usuniecia', 'post', {}, tokA);
     record('klubowicz', 'czynność', 'Medicover: automat usuwania niedostępny dla klubowicza i administratora z aplikacji',
       Boolean(st1 && st1.code && st2 && st2.code), { note: `${st1 && st1.code} / ${st2 && st2.code}` });
+    // wyjątki Medicover (12.12) – tylko serwer: aplikacja nie czyta ani nie dopisuje wyjątku
+    const wyj = [];
+    for (const tok of [TEST_ANON, tokK, tokA]) {
+      wyj.push(await rest('medicover_wyjatki?select=klient_id&limit=1', 'get', undefined, tok));
+      wyj.push(await rest('medicover_wyjatki', 'post', { klient_id: kid, chroniony_do: '2099-12-31' }, tok));
+    }
+    record('klubowicz', 'zabezpieczenie', 'Medicover: lista wyjątków niedostępna dla gościa, klubowicza i administratora z aplikacji',
+      wyj.every(x => x && !Array.isArray(x) && x.code), { note: wyj.map(x => (x && x.code) || JSON.stringify(x).slice(0, 40)).join(' / ') });
 
     // strona Karnet: zamiast „Przedłuż” – informacja, od kiedy można
     await login(page, 'klubowicz');
