@@ -1235,3 +1235,13 @@ Migracja `20261231282000_medicover_ochrona_karnetu.sql`.
 Robot (`ONLY_MEDICOVER=1`): klubowicz nie odczyta dat i nie ustawi ochrony; admin widzi ramkę z datą z bazy, ustawia
 i zdejmuje ochronę, oba kroki w historii.
 Cofnięcie: `supabase/rollback/20261231282000_medicover_ochrona_karnetu.sql` + wycofanie PR (tabela zostaje).
+
+## 12.12.2026 – Etap 3i: rejestracja z karnetem 0 PLN (Medicover) przez bazę
+
+Dotąd strona `/rejestracja-karnet` przy karnecie 0 PLN zapisywała nowy profil od razu z karnetem, „Cena”, „Wygasa” i wpisem
+historii – wprost z telefonu (jedyny taki zapis klubowicza w obserwacji od 07.12). Teraz profil powstaje bez karnetu,
+a karnet przypisuje baza tą samą funkcją co zakup w zakładce Karnet (`karnet_kup_portfelem`: cena z oferty, ważność,
+zasady Medicover, wpis „Aktywacja bezpłatnego karnetu: … (rejestracja…)” w `transakcje`). Gdy baza odmówi – konto zostaje,
+klubowicz widzi komunikat, a administrator wiadomość na czacie i push „karnet NIE został przypisany – przypisz ręcznie”.
+Płatne karnety – bez zmian (aktywują się po płatności online). Bez migracji. Robot: `flowRejestracjaBezDlugu`
+(`ONLY_REJESTRACJA_KARNET=1`) – nowy punkt „karnet przypisała baza, nie telefon”. Cofnięcie: wycofanie PR.
