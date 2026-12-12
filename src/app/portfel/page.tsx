@@ -6,6 +6,7 @@ import { exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
 import { bonusPortfela, OPIS_BONUSU } from '@/lib/portfel';
 import { opisWImieniu } from '@/lib/kontoRodzinne';
+import { przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -469,6 +470,30 @@ export default function PortfelPage() {
     setIsProcessingPayment(true);
 
     try {
+      // Rata umowy z portfela przez bazę (etap 3j ochrony klientów) – ta sama funkcja co w zakładce Karnet:
+      // baza sama ustala kolejną ratę, ważność i „opłacona do”, pobiera portfel (bez długu), zdejmuje blokadę
+      // za brak wpłaty i zapisuje historię. Gdy funkcji jeszcze nie ma w bazie (null) – po staremu poniżej.
+      const wynikBazy = await przedluzKarnetPrzezBaze(supabase, {
+        karnetId: activeContractPass.id,
+        cena: contractMonthlyFee,
+        karnet: {},
+        profil: {},
+      });
+      if (wynikBazy) {
+        if (!wynikBazy.ok) throw new Error(wynikBazy.powod || 'baza odrzuciła płatność');
+        const doKiedy = String((wynikBazy.zmiany as Record<string, unknown> | undefined)?.umowa_oplacona_do || wynikBazy.waznyDo || '');
+        await supabase.from('booking_logs').insert([{
+          action_type: 'CONTRACT_PAID_WALLET',
+          status: 'SUCCESS',
+          reason: `Klubowicz ID:${currentUser.id} opłacił ratę umowy z portfela do ${doKiedy}.`,
+          rule_applied: 'contract_wallet_settlement',
+          payload: { klient_id: currentUser.id, amount: wynikBazy.cena ?? contractMonthlyFee, paid_until: doKiedy, rata: wynikBazy.rata, transakcja_id: wynikBazy.transakcja_id }
+        }]);
+        alert(`Pomyślnie opłacono ratę umowy (${Number(wynikBazy.cena ?? contractMonthlyFee).toFixed(2)} PLN)!${wynikBazy.rata ? ` Rata ${wynikBazy.rata}.` : ''} Ważność opłacenia przedłużona do ${doKiedy}.`);
+        await loadData();
+        return;
+      }
+
       const targetPaidUntil = getContractEndOfMonthDate(contractBillingInfo.oplaconaDo);
       const newWalletNum = Math.max(0, walletVal - contractMonthlyFee);
       const newWalletStr = `${newWalletNum.toFixed(2)} PLN`;

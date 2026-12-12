@@ -1245,3 +1245,13 @@ zasady Medicover, wpis „Aktywacja bezpłatnego karnetu: … (rejestracja…)�
 klubowicz widzi komunikat, a administrator wiadomość na czacie i push „karnet NIE został przypisany – przypisz ręcznie”.
 Płatne karnety – bez zmian (aktywują się po płatności online). Bez migracji. Robot: `flowRejestracjaBezDlugu`
 (`ONLY_REJESTRACJA_KARNET=1`) – nowy punkt „karnet przypisała baza, nie telefon”. Cofnięcie: wycofanie PR.
+
+## 12.12.2026 – Etap 3j: rata umowy z zakładki Portfel przez bazę
+
+Przycisk „Opłać z portfela” w zakładce Portfel (rozliczenie umowy 12M) zapisywał wprost z telefonu portfel, listę
+karnetów (rata, ważność), „opłacona do”, zdjęcie blokady i wpis historii – bez żadnego sprawdzenia w bazie. Teraz woła
+tę samą funkcję co zakładka Karnet (`karnet_przedluz_portfelem`): baza sama ustala kolejną ratę, ważność i „opłacona
+do”, sprawdza cenę z umową, pobiera portfel (bez długu, bonus pierwszy), zdejmuje blokadę za brak wpłaty, zapisuje
+historię (`oplata_raty_12m`) i odrzuca podwójne kliknięcie. Gdy funkcji brak – po staremu. Bez migracji.
+Robot: `flowKarnetPrzedluzPortfelem` (`ONLY_KARNET_PRZEDLUZ=1`) – krok 4 „rata umowy z zakładki Portfel przez bazę”
+(w tym: brak wpisu w `klienci_zmiany_obserwacja`). Cofnięcie: wycofanie PR.
