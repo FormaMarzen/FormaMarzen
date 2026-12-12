@@ -10659,11 +10659,138 @@ async function flowKartaObozu(browser, shotsDir) {
   }
 }
 
+// PORTFEL (12.12.2026): umowa w przedłużeniu (prorata / rata nowej umowy), umowa w całości opłacona (12 / 12),
+// znaki kwot w historii (bonus / zwrot na plus, zakup online na minus) i brak podwójnych wpisów tej samej płatności.
+async function flowPortfelUmowa(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"karnetyKlubowicza",umowa_oplacona_do,"blokadaDo","powodBlokady","hasLostContinuity",has_lost_continuity';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const ustaw = async (kwota) => {
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+    await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: kwota, Portfel: `${kwota.toFixed(2)} PLN` }, tokA);
+  };
+  const start = new Date(Date.now() - 5000).toISOString();
+  const znak = `robot-portfel-${Date.now()}`;
+  const nrZam = `SHOP-${kid}-${Date.now()}`;
+  const iso = d => d.toISOString().slice(0, 10);
+  const [rr, mm] = dzisWarszawa().split('-').map(Number);
+  const prorataOd = iso(new Date(Date.UTC(rr, mm - 1, Number(dzisWarszawa().slice(8)) + 1)));
+  const prorataDo = iso(new Date(Date.UTC(rr, mm, 0)));
+  const startNowej = iso(new Date(Date.UTC(rr, mm, 1))), koniecNowej = iso(new Date(Date.UTC(rr + 1, mm, 0)));
+  const wPrzedluzeniu = { id: 1790000000951, nazwa: 'OPEN - umowa 12 miesięcy', cena: '289.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: dzisWarszawa(), pozostaloWejsc: null, bonusClaimed: true,
+    przedluzenie: { typ: 'przedluzenie', cena: 275, nazwa: 'OPEN - umowa 12 miesięcy', start: startNowej, koniec: koniecNowej, rodzaj: 'open', ciaglosc: true,
+      umowa_id: null, bonus_dni: 0, podpisano: dzisWarszawa(), prorata_od: prorataOd, prorata_do: prorataDo, prorata_kwota: 100, prorata_oplacona: false } };
+  const oplacona = { id: 1790000000952, nazwa: 'OPEN - umowa 12 miesięcy', cena: '289.00 PLN', cykl: 1, rata: '12 / 12', isContract12M: true,
+    typKarnetu: 'umowa', waznyDo: dzisWarszawa(10), pozostaloWejsc: null };
+  const zBonusem = { ...oplacona, id: 1790000000953, historiaZawieszen: [{ dni: 7 }] };
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [wPrzedluzeniu], hasLostContinuity: false, has_lost_continuity: false, blokadaDo: null, powodBlokady: null }, tokA);
+    await ustaw(500);
+    const page = await ctx.newPage();
+    let komunikat = '';
+    page.on('dialog', dl => { if (dl.type() === 'alert') komunikat = dl.message(); dl.accept().catch(() => {}); });
+    await login(page, 'klubowicz');
+
+    // 1. Umowa w przedłużeniu: rata „Prorata”, kwota 100 zł (nie 289 z karnetu), opłata z portfela przez bazę
+    await page.goto(BASE_URL + '/portfel');
+    await waitForApp(page);
+    const box = page.locator('[data-portfel-umowa]');
+    await box.waitFor({ timeout: 30000 });
+    const rata1 = (await box.locator('[data-portfel-rata]').innerText()).trim();
+    const kwota1 = (await box.locator('[data-portfel-umowa-kwota]').innerText()).trim();
+    const status1 = (await box.locator('[data-portfel-umowa-status]').innerText()).replace(/\s+/g, ' ');
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_portfel_prorata.png') }).catch(() => {});
+    await box.locator('[data-portfel-umowa-z-portfela]').click({ timeout: 10000 });
+    for (let i = 0; i < 40 && !komunikat; i++) await page.waitForTimeout(500);
+    await page.waitForTimeout(1500);
+    const po1 = await stan();
+    const k1 = (po1.karnetyKlubowicza || []).find(k => k.id === wPrzedluzeniu.id) || {};
+    const t1 = await rest(`transakcje?select=kwota,opis&klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}&kwota=eq.-100`, 'get', undefined, tokA) || [];
+    record('klubowicz', 'czynność', 'Portfel: umowa w przedłużeniu – pokazuje i pobiera prorata (100 zł), nie ratę z karnetu (289 zł)',
+      rata1 === 'Rata: Prorata' && kwota1 === '100.00 PLN' && /Prorata za dni/.test(status1) && /Pomyślnie opłacono prorata przed nową umową \(100\.00 PLN\)/.test(komunikat)
+        && Number(po1.portfel) === 400 && k1.przedluzenie?.prorata_oplacona === true && k1.waznyDo === prorataDo && t1.length === 1,
+      { note: `${rata1} / ${kwota1} / ${status1.slice(0, 70)} / ${komunikat.slice(0, 80)} / portfel ${po1.portfel} / prorata_oplacona ${k1.przedluzenie?.prorata_oplacona} / ważny ${k1.waznyDo} / historia ${t1.length}` });
+
+    // 2. Po proracie: kolejna płatność to rata 1 / 12 nowej umowy za 275 zł
+    await page.reload();
+    await waitForApp(page);
+    await box.waitFor({ timeout: 30000 });
+    const rata2 = (await box.locator('[data-portfel-rata]').innerText()).trim();
+    const kwota2 = (await box.locator('[data-portfel-umowa-kwota]').innerText()).trim();
+    const przycisk2 = (await box.locator('[data-portfel-umowa-z-portfela]').innerText()).replace(/\s+/g, ' ');
+    record('klubowicz', 'czynność', 'Portfel: po proracie – rata 1 / 12 nowej umowy z ceną z przedłużenia (275 zł)',
+      rata2 === 'Rata: 1 / 12' && kwota2 === '275.00 PLN' && /275\.00 PLN/.test(przycisk2),
+      { note: `${rata2} / ${kwota2} / ${przycisk2}` });
+
+    // 3. Umowa w całości opłacona (12 / 12) – bez przycisków płatności; z dniami zawieszenia – wskazówka o bonusie w zakładce Karnet
+    const sprawdzOplacona = async (karnet, plik) => {
+      await rest(`klienci?id=eq.${kid}`, 'patch', { karnetyKlubowicza: [karnet] }, tokA);
+      await page.reload();
+      await waitForApp(page);
+      await box.waitFor({ timeout: 30000 });
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: path.join(shotsDir, plik) }).catch(() => {});
+      return {
+        przyciski: await box.locator('[data-portfel-umowa-z-portfela], [data-portfel-umowa-online]').count(),
+        info: await box.locator('[data-portfel-umowa-oplacona]').count(),
+        status: (await box.locator('[data-portfel-umowa-status]').innerText()).replace(/\s+/g, ' '),
+      };
+    };
+    const s3 = await sprawdzOplacona(oplacona, 'klubowicz_portfel_umowa_oplacona.png');
+    const s4 = await sprawdzOplacona(zBonusem, 'klubowicz_portfel_umowa_bonus.png');
+    record('klubowicz', 'czynność', 'Portfel: umowa 12 / 12 – „w całości opłacona”, bez przycisków płatności (z zawieszeniami: bonus w zakładce Karnet)',
+      s3.przyciski === 0 && s3.info === 1 && /w całości opłacona/.test(s3.status) && s4.przyciski === 0 && s4.info === 1 && /Aktywuj bonus/.test(s4.status),
+      { note: `bez zawieszeń: ${s3.przyciski}/${s3.info}/${s3.status.slice(0, 60)}; z zawieszeniami: ${s4.przyciski}/${s4.info}/${s4.status.slice(0, 60)}` });
+
+    // 4. Historia: bonus od admina na plus, zakup w sklepie online na minus i tylko raz (wpis w historii + płatność z bramki)
+    await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: 25, p_rodzaj: 'bonus', p_opis: `Bonus do portfela (${znak})` }, tokA);
+    await rest('transakcje', 'post', { klient_id: kid, typ_operacji: 'sklep_autopay', kwota: 60, opis: `Zakup w sklepie klubowym (${znak}, Autopay online: 60.00 PLN, Zamówienie: ${nrZam})` }, tokA);
+    await rest('autopay_transakcje', 'post', { user_id: kid, order_id: nrZam, type: 'shop_order', amount: 60, status: 'success', gateway_response: { opis: `Sklep ${znak}` } }, tokA);
+    await page.reload();
+    await waitForApp(page);
+    const wiersze = page.locator('tbody tr');
+    await wiersze.filter({ hasText: znak }).first().waitFor({ timeout: 30000 });
+    const wierszBonus = wiersze.filter({ hasText: `Bonus do portfela (${znak})` });
+    const wierszSklep = wiersze.filter({ hasText: nrZam });
+    const znakBonus = await wierszBonus.locator('[data-portfel-historia-kwota]').first().getAttribute('data-portfel-historia-kwota');
+    const kwotaBonus = (await wierszBonus.locator('[data-portfel-historia-kwota]').first().innerText()).trim();
+    const ileSklep = await wiersze.filter({ hasText: znak }).count();
+    const znakSklep = await wierszSklep.locator('[data-portfel-historia-kwota]').first().getAttribute('data-portfel-historia-kwota');
+    const wierszProrata = wiersze.filter({ hasText: /prorat/i }).first();
+    const znakProrata = await wierszProrata.locator('[data-portfel-historia-kwota]').getAttribute('data-portfel-historia-kwota').catch(() => '');
+    await wierszBonus.first().scrollIntoViewIfNeeded().catch(() => {});
+    await page.screenshot({ path: path.join(shotsDir, 'klubowicz_portfel_historia.png') }).catch(() => {});
+    record('klubowicz', 'czynność', 'Portfel: historia – bonus na plus, zakup online i prorata na minus, płatność sklepu tylko raz',
+      znakBonus === 'plus' && kwotaBonus === '+25.00 PLN' && znakSklep === 'minus' && ileSklep === 2 && znakProrata === 'minus',
+      { note: `bonus ${znakBonus} ${kwotaBonus}; sklep ${znakSklep}; wierszy z oznaczeniem ${ileSklep} (oczek. 2: bonus + sklep); prorata ${znakProrata}` });
+  } catch (e) {
+    for (const pg of ctx.pages()) await pg.screenshot({ path: path.join(shotsDir, 'klubowicz_portfel_umowa_blad.png'), fullPage: true }).catch(() => {});
+    record('klubowicz', 'czynność', 'Portfel: umowa i historia – przebieg', false, { note: String(e.message || e).split('\n')[0].slice(0, 200) });
+  } finally {
+    await ctx.close().catch(() => {});
+    await rest(`autopay_transakcje?order_id=eq.${nrZam}`, 'delete', undefined, tokA);
+    await rest(`transakcje?klient_id=eq.${kid}&created_at=gte.${encodeURIComponent(start)}`, 'delete', undefined, tokA);
+    if (kopia) {
+      const { portfel, portfel_bonus, ...reszta } = kopia;
+      await rest(`klienci?id=eq.${kid}`, 'patch', reszta, tokA);
+      await ustaw(Number(portfel) || 0).catch(() => {});
+      if (Number(portfel_bonus) > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: Number(portfel_bonus), p_rodzaj: 'bonus', p_opis: 'robot' }, tokA).catch(() => {});
+    }
+    await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+  }
+}
+
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_PORTFEL_UMOWA || process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    if (process.env.ONLY_PORTFEL_UMOWA) await flowPortfelUmowa(b, shotsDir);
     if (process.env.ONLY_KARTA_OBOZU) await flowKartaObozu(b, shotsDir);
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);

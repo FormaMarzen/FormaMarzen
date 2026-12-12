@@ -7,12 +7,47 @@ import { authFetch } from '@/lib/authFetch';
 import { bonusPortfela, OPIS_BONUSU } from '@/lib/portfel';
 import { opisWImieniu } from '@/lib/kontoRodzinne';
 import { przedluzKarnetPrzezBaze } from '@/lib/karnetKup';
+import { krokPrzedluzenia } from '@/lib/przedluzenieUmowy';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
 const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
-let globalCreatingLock = false;
+// Stan umowy jak w zakładce Karnet (i jak w bazie: karnet_przedluz_rdzen):
+// - podpisane przedłużenie → kolejna płatność to prorata albo rata 1 / 12 nowej umowy (cena z przedłużenia),
+// - wszystkie raty opłacone (np. 12 / 12) → nic do zapłaty; bonus za zawieszenie włącza się w zakładce Karnet.
+const stanUmowy = (k: any) => {
+  const rataStr = String(k?.rata || '');
+  const bonusTrwa = rataStr.toLowerCase().includes('bonus')
+    || String(k?.statusTekst || '').includes('Bonus z zawieszenia')
+    || k?.bonusActivated === true || k?.bonusActivated === 'true';
+  const m = rataStr.match(/(\d+)\s*\/\s*(\d+)/);
+  const rataNum = m ? parseInt(m[1], 10) : 0;
+  const maxRata = m ? (parseInt(m[2], 10) || 12) : 12;
+  const krok = krokPrzedluzenia(k);
+  const historia = Array.isArray(k?.historiaZawieszen) ? k.historiaZawieszen : [];
+  const dniZHistorii = historia.reduce((acc: number, h: any) => {
+    const d = parseInt(h?.dni ?? h?.planowane_dni ?? 0, 10);
+    return acc + (isNaN(d) ? 0 : d);
+  }, 0);
+  const dniZawieszen = dniZHistorii > 0 ? dniZHistorii : (parseInt(String(k?.totalSuspendedDaysUsed ?? 0), 10) || 0);
+  const wszystkieRaty = !bonusTrwa && rataNum >= maxRata;
+  const bonusDoAktywacji = !krok && wszystkieRaty && dniZawieszen > 0
+    && !(k?.bonusClaimed === true || k?.bonusClaimed === 'true');
+  const oplacona = !krok && (bonusTrwa || (wszystkieRaty && !bonusDoAktywacji));
+  return { krok, bonusTrwa, bonusDoAktywacji, oplacona, rata: krok ? krok.rata : (rataStr || '1 / 12') };
+};
+
+// Czy dodatnia kwota z tabeli transakcje to wpływ do portfela (doładowanie, spłata długu, bonus, zwrot).
+// Zakupy opłacone online też mają dodatnią kwotę (to kwota zapłacona) – pokazujemy je jako wydatek.
+const TYPY_WPLYWU = ['portfel', 'portfel_bonus', 'doladowanie_portfela_autopay', 'splata_zadluzenia_autopay', 'zwrot portfel'];
+const jestWplywem = (typ: string, opis: string): boolean => {
+  const t = typ.toLowerCase();
+  const o = opis.toLowerCase();
+  return TYPY_WPLYWU.includes(t) || t.includes('zwrot')
+    || o.includes('doładowanie') || o.includes('doladowanie') || o.includes('spłata') || o.includes('splata')
+    || o.includes('uznanie') || o.includes('bonus do portfela') || o.includes('zwrot');
+};
 
 // Pomocnik do precyzyjnej identyfikacji karnetu na umowę
 const isContractPass = (k: any): boolean => {
@@ -50,7 +85,6 @@ const getContractEndOfMonthDate = (baseDateStr?: string | null): string => {
 };
 
 export default function PortfelPage() {
-  const todayStr = new Date().toISOString().split('T')[0];
 
   const [currentUser, setCurrentUser] = useState<any>(null);
   const [historiaWszystkichOperacji, setHistoriaWszystkichOperacji] = useState<any[]>([]);
@@ -59,6 +93,7 @@ export default function PortfelPage() {
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
   const isSubmittingRef = useRef(false);
   
+  const [brakProfilu, setBrakProfilu] = useState(false);
   const [isTopUpOpen, setIsTopUpOpen] = useState(false);
   const [topUpAmount, setTopUpAmount] = useState('');
   const [topUpReason, setTopUpReason] = useState('');
@@ -87,32 +122,13 @@ export default function PortfelPage() {
         let klientData: any = ownRows && ownRows.length > 0 ? ownRows[0] : null;
 
         if (!klientData) {
-          if (globalCreatingLock) return;
-          globalCreatingLock = true;
-
-          const newClientId = Date.now();
-          const defaultClient = {
-            id: newClientId,
-            Imię: userEmail.split('@')[0],
-            Nazwisko: 'Klubowicz',
-            "E-mail": userEmail,
-            "Numer tel.": '-',
-            Portfel: '0.00 PLN',
-            portfel: 0.00,
-            hasLostContinuity: false,
-            continuityBreakNotice: null,
-            Zarejestrowany: new Date().toISOString().split('T')[0],
-            karnetyKlubowicza: []
-          };
-
-          const { error: insertErr } = await supabase.from('klienci').insert([defaultClient]);
-          if (!insertErr) {
-            klientData = defaultClient;
-          }
-          globalCreatingLock = false;
+          // Profil zakłada rejestracja (funkcja w bazie). Strona Portfel niczego nie tworzy – tylko informuje.
+          setBrakProfilu(true);
+          return;
         }
-          
-        if (klientData) {
+        setBrakProfilu(false);
+
+        {
           const rawClient = klientData as any;
 
           const [{ data: autopayData }, { data: localTransData }] = await Promise.all([
@@ -166,11 +182,6 @@ export default function PortfelPage() {
               if (isNonFinancialLog) return;
               if (isNaN(kwotaVal) || kwotaVal === 0) return;
 
-              const orderMatch = t.opis?.match(/(TOP|DEBT|BUY|EXT|CON)-\d+-\d+/);
-              if (orderMatch) {
-                processedOrderIds.add(orderMatch[0]);
-              }
-
               const isAutopayType = typ.includes('autopay');
               const uniqueSig = `${t.created_at || t.data}_${kwotaVal}_${t.opis}`;
               if (processedUniqueSignatures.has(uniqueSig)) return;
@@ -183,6 +194,7 @@ export default function PortfelPage() {
                 zrodlo: isAutopayType ? 'Bramka Autopay' : 'Saldo Portfela',
                 kategoria: isAutopayType ? 'autopay' : 'wallet',
                 kwota: kwotaVal,
+                wplyw: kwotaVal > 0 && jestWplywem(typ, t.opis || ''),
                 status: 'success',
                 statusTekst: 'Zrealizowana',
                 kodRabatowy: t.kod_rabatowy || null,
@@ -191,34 +203,37 @@ export default function PortfelPage() {
             });
           }
 
+          const opisyTransakcji = combinedHistory.map((h) => String(h.opis || ''));
           if (autopayData && autopayData.length > 0) {
             autopayData.forEach((a: any) => {
               const kwotaVal = Number(a.amount) || 0;
               const statusVal = a.status || 'pending';
               const gatewayInfo = a.gateway_response;
 
-              if (a.order_id && processedOrderIds.has(a.order_id)) {
+              // ta sama płatność jest już w historii (opis transakcji zawiera numer zamówienia: BUY-, EXT-, RED-, SHOP-, TSHIRT-, WYD-…)
+              if (a.order_id && (processedOrderIds.has(a.order_id) || opisyTransakcji.some((o) => o.includes(a.order_id)))) {
                 return;
               }
               if (a.order_id) {
                 processedOrderIds.add(a.order_id);
               }
 
-              let defaultOpis = 'Doładowanie portfela Autopay';
-              let isOutflow = false;
-
-              if (a.type === 'wallet_settlement') {
-                defaultOpis = 'Spłata zadłużenia portfela (Autopay)';
-              } else if (a.type === 'pass_purchase') {
-                defaultOpis = 'Zakup karnetu (Płatność Autopay)';
-                isOutflow = true;
-              } else if (a.type === 'pass_extend') {
-                defaultOpis = 'Przedłużenie karnetu (Płatność Autopay)';
-                isOutflow = true;
-              } else if (a.type === 'contract_installment') {
-                defaultOpis = 'Opłata za karnet na umowę (Płatność Autopay)';
-                isOutflow = true;
-              }
+              // wpływ do portfela to tylko doładowanie i spłata długu; każda inna płatność online to wydatek
+              // (karnet, rata umowy, sklep, koszulka, wyzwanie redukcji, wydarzenie)
+              const isOutflow = a.type !== 'wallet_topup' && a.type !== 'wallet_settlement';
+              const domyslneOpisy: Record<string, string> = {
+                wallet_topup: 'Doładowanie portfela Autopay',
+                wallet_settlement: 'Spłata zadłużenia portfela (Autopay)',
+                pass_purchase: 'Zakup karnetu (Płatność Autopay)',
+                pass_extend: 'Przedłużenie karnetu (Płatność Autopay)',
+                contract_installment: 'Opłata za karnet na umowę (Płatność Autopay)',
+                shop_order: 'Zamówienie w sklepie klubowym (Płatność Autopay)',
+                tshirt_purchase: 'Zakup koszulki (Płatność Autopay)',
+                koszulka_fee: 'Koszulka wyjazdowa (Płatność Autopay)',
+                redukcja_fee: 'Wpisowe na wyzwanie redukcji (Płatność Autopay)',
+                wydarzenie_zapis: 'Wpłata za wydarzenie (Płatność Autopay)',
+              };
+              const defaultOpis = domyslneOpisy[a.type] || 'Płatność online (Autopay)';
 
               const itemOpis = gatewayInfo?.opis || defaultOpis;
               const uniqueSig = `${a.created_at}_${kwotaVal}_${itemOpis}`;
@@ -235,6 +250,7 @@ export default function PortfelPage() {
                 zrodlo: 'Bramka Autopay',
                 kategoria: 'autopay',
                 kwota: finalAmount,
+                wplyw: !isOutflow,
                 status: statusVal,
                 statusTekst: statusVal === 'success' ? 'Opłacona' : statusVal === 'failed' ? 'Nieudana' : 'Oczekuje',
                 orderId: a.order_id
@@ -264,15 +280,6 @@ export default function PortfelPage() {
             parsedKarnety = rawClient.karnetyklubowicza;
           }
 
-          let continuityNotice = rawClient.continuityBreakNotice || rawClient.continuity_break_notice || null;
-          if (typeof continuityNotice === 'string') {
-            try { continuityNotice = JSON.parse(continuityNotice); } catch(e) {}
-          }
-          const todayDateOnly = new Date().toISOString().split('T')[0];
-          if (continuityNotice?.expiresAt && continuityNotice.expiresAt < todayDateOnly) {
-            continuityNotice = null;
-          }
-
           setCurrentUser({
             ...rawClient,
             firstName: rawClient.Imię || rawClient.firstName || '',
@@ -280,15 +287,12 @@ export default function PortfelPage() {
             wallet: `${parsedWalletNum.toFixed(2)} PLN`,
             rawWalletNum: parsedWalletNum,
             karnetyKlubowicza: parsedKarnety,
-            hasLostContinuity: rawClient.hasLostContinuity === true || rawClient.hasLostContinuity === 'true',
-            continuityBreakNotice: continuityNotice,
-            umowa_oplacona_do: rawClient.umowa_oplacona_do || rawClient.umowa_oplacona || null
+            umowa_oplacona_do: rawClient.umowa_oplacona_do || null
           });
         }
       }
     } catch (err) {
       console.error("Błąd ładowania danych portfela:", err);
-      globalCreatingLock = false;
     } finally {
       setIsLoading(false);
     }
@@ -305,15 +309,24 @@ export default function PortfelPage() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'autopay_transakcje' }, () => loadData())
       .subscribe();
 
+    // Po powrocie z bramki płatność rozlicza się w bazie po kilku sekundach (powiadomienie od Autopay),
+    // a historia transakcji nie odświeża się sama – wczytujemy dane jeszcze kilka razy.
+    const odswiezenia: ReturnType<typeof setTimeout>[] = [];
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
       if (urlParams.get('status') === 'success') {
         window.history.replaceState({}, '', window.location.pathname);
+        for (const ms of [3000, 8000, 20000]) odswiezenia.push(setTimeout(() => { loadData(); }, ms));
       }
     }
+    // powrót do karty / aplikacji (np. po płatności w innym oknie) – świeże dane
+    const poPowrocie = () => { if (document.visibilityState === 'visible') loadData(); };
+    document.addEventListener('visibilitychange', poPowrocie);
 
     return () => {
       supabase.removeChannel(channel);
+      odswiezenia.forEach(clearTimeout);
+      document.removeEventListener('visibilitychange', poPowrocie);
     };
   }, [loadData]);
 
@@ -407,11 +420,15 @@ export default function PortfelPage() {
     return currentUser.karnetyKlubowicza.find((k: any) => isContractPass(k)) || null;
   }, [currentUser]);
 
+  const umowa = useMemo(() => (activeContractPass ? stanUmowy(activeContractPass) : null), [activeContractPass]);
+
+  // kwota do zapłaty: przy podpisanym przedłużeniu – prorata albo rata nowej umowy, inaczej cena raty z karnetu
   const contractMonthlyFee = useMemo(() => {
     if (!activeContractPass) return 0;
+    if (umowa?.krok) return Number(umowa.krok.cena) || 0;
     const cenaStr = String(activeContractPass.cena || '0');
     return parseFloat(cenaStr.replace(/[^0-9.]/g, '')) || 0;
-  }, [activeContractPass]);
+  }, [activeContractPass, umowa]);
 
   const contractBillingInfo = useMemo(() => {
     if (!activeContractPass) return null;
@@ -423,13 +440,24 @@ export default function PortfelPage() {
     const lastDayOfMonth = new Date(year, month, 0).getDate();
     const endOfMonthStr = `${year}-${String(month).padStart(2, '0')}-${String(lastDayOfMonth).padStart(2, '0')}`;
     
-    const oplaconaDo = currentUser?.umowa_oplacona_do || currentUser?.umowa_oplacona || activeContractPass.umowa_oplacona_do || null;
+    const oplaconaDo = currentUser?.umowa_oplacona_do || activeContractPass.umowa_oplacona_do || null;
     const isPaidThisMonth = oplaconaDo && String(oplaconaDo) >= firstDayOfMonthStr;
 
     let statusType: 'paid' | 'pending' | 'blocked' | 'cancelled' = 'pending';
     let statusMessage = '';
 
-    if (isPaidThisMonth) {
+    if (umowa?.oplacona) {
+      statusType = 'paid';
+      statusMessage = umowa.bonusTrwa
+        ? 'Umowa w całości opłacona – trwa bonus za zawieszenie (bez opłat).'
+        : 'Umowa w całości opłacona – nie ma kolejnych rat do zapłaty.';
+    } else if (umowa?.bonusDoAktywacji) {
+      statusType = 'paid';
+      statusMessage = 'Wszystkie raty opłacone. Masz bonus za dni zawieszenia – włączysz go w zakładce Karnet („Aktywuj bonus”).';
+    } else if (umowa?.krok) {
+      statusType = 'pending';
+      statusMessage = `${umowa.krok.opis} – do zapłaty ${Number(umowa.krok.cena).toFixed(2)} PLN.`;
+    } else if (isPaidThisMonth) {
       statusType = 'paid';
       statusMessage = `Opłacony za bieżący miesiąc (do ${oplaconaDo})`;
     } else if (day <= 3) {
@@ -452,17 +480,23 @@ export default function PortfelPage() {
       year,
       month
     };
-  }, [activeContractPass, currentUser]);
+  }, [activeContractPass, currentUser, umowa]);
+
+  // przycisków płatności nie ma, gdy umowa jest w całości opłacona albo czeka bonus (włącza się w zakładce Karnet)
+  const moznaPlacicUmowe = !!umowa && !umowa.oplacona && !umowa.bonusDoAktywacji && contractMonthlyFee > 0;
 
   const handlePayContractFromWallet = async () => {
-    if (!currentUser || !activeContractPass || !contractBillingInfo || isProcessingPayment || isSubmittingRef.current) return;
+    if (!currentUser || !activeContractPass || !contractBillingInfo || !moznaPlacicUmowe || isProcessingPayment || isSubmittingRef.current) return;
 
     if (walletVal < contractMonthlyFee) {
       alert(`Niewystarczające środki w portfelu! Doładuj portfel kwotą min. ${(contractMonthlyFee - walletVal).toFixed(2)} PLN lub opłać przez Autopay.`);
       return;
     }
 
-    if (!confirm(`Czy na pewno chcesz opłacić ratę za karnet na umowę (${contractMonthlyFee.toFixed(2)} PLN) z salda portfela?`)) {
+    const coPlacisz = umowa?.krok
+      ? (umowa.krok.etap === 'prorata' ? 'prorata przed nową umową' : `rata ${umowa.krok.rata} nowej umowy`)
+      : 'rata za karnet na umowę';
+    if (!confirm(`Czy na pewno chcesz opłacić: ${coPlacisz} (${contractMonthlyFee.toFixed(2)} PLN) z salda portfela?`)) {
       return;
     }
 
@@ -471,96 +505,25 @@ export default function PortfelPage() {
 
     try {
       // Rata umowy z portfela przez bazę (etap 3j ochrony klientów) – ta sama funkcja co w zakładce Karnet:
-      // baza sama ustala kolejną ratę, ważność i „opłacona do”, pobiera portfel (bez długu), zdejmuje blokadę
-      // za brak wpłaty i zapisuje historię. Gdy funkcji jeszcze nie ma w bazie (null) – po staremu poniżej.
+      // baza sama ustala kolejną ratę (albo prorata / rata 1 / 12 przy przedłużeniu), ważność i „opłacona do”,
+      // pobiera portfel (bez długu), zdejmuje blokadę za brak wpłaty i zapisuje historię.
       const wynikBazy = await przedluzKarnetPrzezBaze(supabase, {
         karnetId: activeContractPass.id,
         cena: contractMonthlyFee,
         karnet: {},
         profil: {},
       });
-      if (wynikBazy) {
-        if (!wynikBazy.ok) throw new Error(wynikBazy.powod || 'baza odrzuciła płatność');
-        const doKiedy = String((wynikBazy.zmiany as Record<string, unknown> | undefined)?.umowa_oplacona_do || wynikBazy.waznyDo || '');
-        await supabase.from('booking_logs').insert([{
-          action_type: 'CONTRACT_PAID_WALLET',
-          status: 'SUCCESS',
-          reason: `Klubowicz ID:${currentUser.id} opłacił ratę umowy z portfela do ${doKiedy}.`,
-          rule_applied: 'contract_wallet_settlement',
-          payload: { klient_id: currentUser.id, amount: wynikBazy.cena ?? contractMonthlyFee, paid_until: doKiedy, rata: wynikBazy.rata, transakcja_id: wynikBazy.transakcja_id }
-        }]);
-        alert(`Pomyślnie opłacono ratę umowy (${Number(wynikBazy.cena ?? contractMonthlyFee).toFixed(2)} PLN)!${wynikBazy.rata ? ` Rata ${wynikBazy.rata}.` : ''} Ważność opłacenia przedłużona do ${doKiedy}.`);
-        await loadData();
-        return;
-      }
-
-      const targetPaidUntil = getContractEndOfMonthDate(contractBillingInfo.oplaconaDo);
-      const newWalletNum = Math.max(0, walletVal - contractMonthlyFee);
-      const newWalletStr = `${newWalletNum.toFixed(2)} PLN`;
-
-      let updatedKarnety = (currentUser.karnetyKlubowicza || []).map((k: any) => {
-        if (isContractPass(k)) {
-          let updatedRata = k.rata || '1 / 12';
-          if (typeof updatedRata === 'string' && updatedRata.includes('/')) {
-            const parts = updatedRata.split('/');
-            const currentRataNum = parseInt(parts[0].trim(), 10) || 1;
-            const maxRata = parts[1].trim();
-            updatedRata = `${Math.min(parseInt(maxRata, 10) || 12, currentRataNum + 1)} / ${maxRata}`;
-          }
-          return {
-            ...k,
-            waznyDo: targetPaidUntil,
-            rata: updatedRata,
-            blokadaDo: null,
-            powodBlokady: null,
-            statusTekst: `Umowa 12M (Rata ${updatedRata} • Ważny do: ${targetPaidUntil})`
-          };
-        }
-        return k;
-      });
-
-      const updatePayload: Record<string, any> = {
-        Portfel: newWalletStr,
-        portfel: newWalletNum,
-        umowa_oplacona_do: targetPaidUntil,
-        umowa_oplacona: targetPaidUntil,
-        karnetyKlubowicza: updatedKarnety
-      };
-
-      const isBlockedForContract = 
-        currentUser.powodBlokady?.toLowerCase().includes('umow') || 
-        currentUser.powodBlokady?.toLowerCase().includes('wpłat') ||
-        currentUser.powodBlokady?.toLowerCase().includes('wplat');
-
-      if (isBlockedForContract || (currentUser.blokadaDo && newWalletNum >= 0)) {
-        updatePayload.blokadaDo = null;
-        updatePayload.powodBlokady = null;
-      }
-
-      const { error: clientErr } = await supabase
-        .from('klienci')
-        .update(updatePayload)
-        .eq('id', currentUser.id);
-
-      if (clientErr) throw clientErr;
-
-      const orderUid = `WALLET-CON-${currentUser.id}-${Date.now()}`;
-      await supabase.from('transakcje').insert([{
-        klient_id: currentUser.id,
-        typ_operacji: 'oplata_raty_12m',
-        kwota: -contractMonthlyFee,
-        opis: `Opłata raty umowy 12M: ${activeContractPass.nazwa} (opłacono do ${targetPaidUntil}) [${orderUid}] - Portfel`
-      }]);
-
+      if (!wynikBazy) throw new Error('płatność z portfela jest chwilowo niedostępna – spróbuj w zakładce Karnet');
+      if (!wynikBazy.ok) throw new Error(wynikBazy.powod || 'baza odrzuciła płatność');
+      const doKiedy = String((wynikBazy.zmiany as Record<string, unknown> | undefined)?.umowa_oplacona_do || wynikBazy.waznyDo || '');
       await supabase.from('booking_logs').insert([{
         action_type: 'CONTRACT_PAID_WALLET',
         status: 'SUCCESS',
-        reason: `Klubowicz ID:${currentUser.id} opłacił ratę umowy z portfela do ${targetPaidUntil}.`,
+        reason: `Klubowicz ID:${currentUser.id} opłacił ratę umowy z portfela do ${doKiedy}.`,
         rule_applied: 'contract_wallet_settlement',
-        payload: { klient_id: currentUser.id, amount: contractMonthlyFee, paid_until: targetPaidUntil, order_id: orderUid }
+        payload: { klient_id: currentUser.id, amount: wynikBazy.cena ?? contractMonthlyFee, paid_until: doKiedy, rata: wynikBazy.rata, transakcja_id: wynikBazy.transakcja_id }
       }]);
-
-      alert(`Pomyślnie opłacono ratę umowy (${contractMonthlyFee.toFixed(2)} PLN)! Ważność opłacenia przedłużona do ${targetPaidUntil}.`);
+      alert(`Pomyślnie opłacono ${umowa?.krok ? coPlacisz : 'ratę umowy'} (${Number(wynikBazy.cena ?? contractMonthlyFee).toFixed(2)} PLN)!${wynikBazy.rata ? ` Rata ${wynikBazy.rata}.` : ''} Ważność opłacenia przedłużona do ${doKiedy}.`);
       await loadData();
     } catch (err: any) {
       console.error("Błąd opłaty umowy z portfela:", err);
@@ -572,14 +535,14 @@ export default function PortfelPage() {
   };
 
   const handlePayContractViaAutopay = async () => {
-    if (!currentUser || !activeContractPass || !contractBillingInfo || isProcessingPayment || isSubmittingRef.current) return;
+    if (!currentUser || !activeContractPass || !contractBillingInfo || !moznaPlacicUmowe || isProcessingPayment || isSubmittingRef.current) return;
 
     const orderId = `CON-${currentUser.id}-${Date.now()}`.substring(0, 32);
     const opis = `Rata karnetu na umowe: ${activeContractPass.nazwa}`.substring(0, 100);
-    const targetPaidUntil = getContractEndOfMonthDate(contractBillingInfo.oplaconaDo);
+    const targetPaidUntil = umowa?.krok ? umowa.krok.waznyDo : getContractEndOfMonthDate(contractBillingInfo.oplaconaDo);
 
     const metadata = {
-      // dane do rozliczenia w bazie (etap 3e3): rata z ceną z umowy, całość przez AutoPay
+      // dane do rozliczenia w bazie (etap 3e3): rata z ceną z umowy (przy przedłużeniu: prorata / rata nowej umowy), całość przez AutoPay
       rozliczenie: { rodzaj: 'przedluz', karnetId: String(activeContractPass.id), cena: contractMonthlyFee },
       contractPassId: activeContractPass.id,
       contractPassName: activeContractPass.nazwa,
@@ -605,26 +568,9 @@ export default function PortfelPage() {
   return (
     <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in pb-20 font-sans antialiased text-slate-800">
       
-      {/* BANER PRZERWANIA CIĄGŁOŚCI PRZY REZERWACJACH W PRZYSZŁOŚCI (21 DNI) */}
-      {currentUser?.continuityBreakNotice && currentUser.continuityBreakNotice.expiresAt >= todayStr && (
-        <div className="bg-amber-50 border-2 border-amber-400 text-amber-950 rounded-2xl p-4 sm:p-5 shadow-md flex items-start gap-3.5 animate-in fade-in">
-          <span className="text-2xl sm:text-3xl shrink-0">⚠️</span>
-          <div className="space-y-1">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-black text-xs sm:text-sm uppercase tracking-wider text-amber-900">
-                Przerwanie ciągłości karnetu (Automatyczne przedłużenie)
-              </span>
-              <span className="bg-amber-200 text-amber-900 text-[10px] font-black px-2 py-0.5 rounded-full">
-                Komunikat ważny do: {currentUser.continuityBreakNotice.expiresAt}
-              </span>
-            </div>
-            <p className="text-xs text-amber-900 font-medium leading-relaxed">
-              {currentUser.continuityBreakNotice.reason}
-            </p>
-            <div className="text-[11px] text-amber-800 font-semibold pt-0.5">
-              Kwota za automatyczne przedłużenie karnetu została naliczona w saldzie Twojego portfela (jeśli saldo było niewystarczające, powstało ujemne zadłużenie). Twój dotychczasowy procent rabatu został zachowany, ale ciągłość i staż w programie bonusowym zostały wyzerowane.
-            </div>
-          </div>
+      {brakProfilu && (
+        <div data-portfel-brak-profilu className="bg-amber-50 border-2 border-amber-300 text-amber-950 rounded-2xl p-4 text-xs font-bold">
+          ⚠️ Nie znaleziono Twojego profilu klubowicza. Skontaktuj się z klubem – portfel pojawi się po założeniu profilu.
         </div>
       )}
 
@@ -678,7 +624,7 @@ export default function PortfelPage() {
             ROZLICZENIE UMOWY (12 MIESIĘCY)
           </h2>
 
-          <div className={`rounded-2xl p-5 sm:p-6 shadow-sm border space-y-4 ${
+          <div data-portfel-umowa className={`rounded-2xl p-5 sm:p-6 shadow-sm border space-y-4 ${
             contractBillingInfo.statusType === 'paid' 
               ? 'bg-emerald-50/50 border-emerald-200' 
               : contractBillingInfo.statusType === 'blocked' || contractBillingInfo.statusType === 'cancelled'
@@ -692,29 +638,35 @@ export default function PortfelPage() {
                   <span className="font-black text-sm text-slate-900 uppercase">
                     {activeContractPass.nazwa}
                   </span>
-                  <span className="bg-slate-900 text-white text-[10px] font-mono px-2 py-0.5 rounded-md font-bold">
-                    Rata: {activeContractPass.rata || '1 / 12'}
+                  <span data-portfel-rata className="bg-slate-900 text-white text-[10px] font-mono px-2 py-0.5 rounded-md font-bold">
+                    Rata: {umowa?.rata || '1 / 12'}
                   </span>
                 </div>
-                <p className="text-xs font-medium text-slate-600">
+                <p data-portfel-umowa-status className="text-xs font-medium text-slate-600">
                   {contractBillingInfo.statusMessage}
                 </p>
               </div>
 
-              <div className="text-left sm:text-right">
-                <div className="text-[10px] uppercase font-bold text-slate-500">Miesięczna rata:</div>
-                <div className="text-lg font-black text-slate-900">
-                  {contractMonthlyFee.toFixed(2)} PLN
+              {moznaPlacicUmowe && (
+                <div className="text-left sm:text-right">
+                  <div className="text-[10px] uppercase font-bold text-slate-500">
+                    {umowa?.krok ? (umowa.krok.etap === 'prorata' ? 'Prorata:' : 'Rata nowej umowy:') : 'Miesięczna rata:'}
+                  </div>
+                  <div data-portfel-umowa-kwota className="text-lg font-black text-slate-900">
+                    {contractMonthlyFee.toFixed(2)} PLN
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             <div className="bg-white/80 rounded-xl p-3 text-[11px] text-slate-600 leading-relaxed border border-slate-200/60">
               💡 <strong>Zasady rozliczenia:</strong> Płatność za dany miesiąc kalendarzowy należy uregulować do <strong>3. dnia miesiąca</strong>. W przypadku braku opłaty, 4. dnia system automatycznie nakłada blokadę zapisów na treningi, a jeśli do 5. dnia nadal nie ma wpłaty – 6. dnia następuje automatyczne wypisanie ze wszystkich zajęć.
             </div>
 
+            {moznaPlacicUmowe ? (
             <div className="flex flex-wrap gap-2.5 pt-1">
               <button
+                data-portfel-umowa-z-portfela
                 onClick={handlePayContractFromWallet}
                 disabled={isProcessingPayment}
                 className={`flex-1 sm:flex-none font-black text-[11px] sm:text-xs px-5 py-2.5 rounded-xl uppercase tracking-wider shadow-sm transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -728,6 +680,7 @@ export default function PortfelPage() {
               </button>
 
               <button
+                data-portfel-umowa-online
                 onClick={handlePayContractViaAutopay}
                 disabled={isProcessingPayment}
                 className="flex-1 sm:flex-none bg-blue-600 hover:bg-blue-700 text-white font-black text-[11px] sm:text-xs px-5 py-2.5 rounded-xl uppercase tracking-wider shadow-sm transition-all cursor-pointer flex items-center justify-center gap-1.5"
@@ -735,6 +688,11 @@ export default function PortfelPage() {
                 <span>💳</span> Opłać online (Autopay)
               </button>
             </div>
+            ) : (
+              <div data-portfel-umowa-oplacona className="bg-white/80 rounded-xl p-3 text-[11px] font-bold text-emerald-800 border border-emerald-200">
+                ✅ Nic do zapłaty. Przedłużenie umowy i bonus za zawieszenie znajdziesz w zakładce Karnet.
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -808,12 +766,8 @@ export default function PortfelPage() {
                     const kwotaNum = Number(item.kwota) || 0;
                     const formattedDate = item.data ? item.data.replace('T', ' ').substring(0, 16) : '-';
                     
-                    const isPositive = kwotaNum > 0 && (
-                      item.opis.toLowerCase().includes('doładowanie') || 
-                      item.opis.toLowerCase().includes('spłata') || 
-                      item.opis.toLowerCase().includes('uznanie')
-                    );
-                    const isNegativeAmount = kwotaNum < 0 || (!isPositive && item.kategoria === 'wallet') || (!isPositive && item.kategoria === 'autopay');
+                    // wpływ (doładowanie, spłata długu, bonus, zwrot) na zielono z „+”, każda płatność na czerwono z „−”
+                    const isPositive = kwotaNum > 0 && item.wplyw === true;
 
                     return (
                       <tr key={item.id} className="hover:bg-slate-50/50 transition-colors">
@@ -842,7 +796,7 @@ export default function PortfelPage() {
                           </span>
                         </td>
                         <td className="py-2.5 sm:py-3 px-2 sm:px-3.5 font-black text-right whitespace-nowrap align-top text-[11px] sm:text-xs">
-                          <span className={isPositive ? 'text-emerald-600' : isNegativeAmount ? 'text-rose-600' : 'text-slate-900'}>
+                          <span data-portfel-historia-kwota={isPositive ? 'plus' : 'minus'} className={isPositive ? 'text-emerald-600' : 'text-rose-600'}>
                             {isPositive ? `+${Math.abs(kwotaNum).toFixed(2)}` : `-${Math.abs(kwotaNum).toFixed(2)}`} PLN
                           </span>
                         </td>
