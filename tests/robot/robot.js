@@ -2185,6 +2185,111 @@ async function flowWydarzeniaDruk(browser, shotsDir) {
   }
 }
 
+// Wydarzenia – przeszłe wydarzenia (12.12.2026, ONLY_WYDARZENIA_PRZESZLE): administrator otwiera podgląd przeszłego
+// wydarzenia i „📋 Kopiuj” tworzy NOWE wydarzenie z jego treściami (bez dat, pul, uczestników, WhatsAppa; bonus i koszulki
+// wyłączone). Stare wydarzenie się nie zmienia. Klubowicz nie otwiera przeszłego wydarzenia i nie ma przycisku kopiowania.
+async function flowWydarzeniaPrzeszle(browser, shotsDir) {
+  const tokA = await tokenFor('admin');
+  const tytul = `${stamp()} przeszly wyjazd`;
+  const kopia = `${tytul} kopia`;
+  const stare = {
+    tytul, cena: '1500', zadatek: '400 zł', status: 'aktywne', opis: 'Opis przeszłego wyjazdu – pomysły do skopiowania',
+    data_od: dzisWarszawa(-60), data_do: dzisWarszawa(-58), zadatek_do: dzisWarszawa(-90), reszta_do: dzisWarszawa(-70),
+    pokaz_ekwipunek: true, ekwipunek: 'Robot: buty trailowe, czołówka', pokaz_zbiorka: true, zbiorka: 'Robot: parking przy klubie',
+    pokaz_whatsapp: true, whatsapp_url: 'https://chat.whatsapp.com/robotPrzeszly',
+    pokaz_koszulki: true, koszulki_cena: '89 zł', koszulki_opis: 'Robot: koszulka wyjazdowa', koszulki_termin: dzisWarszawa(-75), koszulki_zamowienia: [],
+    pokaz_bonus_calosc: true, bonus_calosc_opis: 'Robot: bonus za całość',
+  };
+  const [w] = (await rest('wydarzenia', 'post', stare, tokA)) || [];
+  const wid = w?.id;
+  if (!wid) { record('admin', 'czynność', 'wydarzenia: przeszłe – dodanie wydarzenia testowego', false); return; }
+  const ctxA = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxK = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  try {
+    const pA = await ctxA.newPage();
+    const komunikaty = [];
+    pA.on('dialog', dl => { komunikaty.push(dl.message()); dl.accept().catch(() => {}); });
+    await login(pA, 'admin');
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    // 1) podgląd przeszłego wydarzenia
+    const karta = pA.locator(`[data-wydarzenie-karta="${wid}"]`);
+    await karta.waitFor({ timeout: 20000 });
+    const przeszlaKarta = await karta.getAttribute('data-przeszle');
+    await karta.click({ position: { x: 40, y: 300 } });
+    await pA.locator('[data-podglad-przeszle]').waitFor({ timeout: 15000 });
+    const tytulPodgladu = await pA.locator('h2').filter({ hasText: tytul }).count();
+    const opisWidac = await pA.getByText('Opis przeszłego wyjazdu').count();
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_przeszle_podglad.png') }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: administrator otwiera podgląd przeszłego wydarzenia (napis „Wydarzenie zakończone”, przycisk „Kopiuj”)',
+      przeszlaKarta === 'tak' && tytulPodgladu > 0 && opisWidac > 0, { note: `karta ${przeszlaKarta} | tytuł ${tytulPodgladu} | opis ${opisWidac}` });
+
+    // 2) „Kopiuj do nowego wydarzenia” z podglądu → kreator nowego wydarzenia z treściami, bez dat i WhatsAppa
+    await pA.locator('[data-podglad-kopiuj]').click();
+    await pA.locator('[data-kopia-info]').waitFor({ timeout: 15000 });
+    const naglowekFormularza = await pA.getByText('Kreator nowego wydarzenia').count();
+    const poleTytul = pA.getByPlaceholder('np. Obóz sportowy Świeradów-Zdrój');
+    const tytulWFormularzu = await poleTytul.inputValue();
+    const dataOd = await pA.locator('[data-pole-daty="data_od"]').inputValue();
+    const info = await pA.locator('[data-kopia-info]').innerText();
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_wydarzenie_kopia_formularz.png') }).catch(() => {});
+    await poleTytul.fill(kopia);
+    await pA.getByRole('button', { name: /Zapisz do bazy/ }).click({ timeout: 10000 });
+    let nowe = null;
+    for (let i = 0; i < 20 && !nowe; i++) {
+      await pA.waitForTimeout(1000);
+      [nowe] = (await rest(`wydarzenia?select=*&tytul=eq.${encodeURIComponent(kopia)}`, 'get', undefined, tokA)) || [];
+    }
+    const pule = nowe ? (await rest(`wydarzenia_progi_cenowe?select=id&wydarzenie_id=eq.${nowe.id}`, 'get', undefined, tokA)) || [] : [];
+    const ucz = nowe ? (await rest(`wydarzenia_uczestnicy?select=id&wydarzenie_id=eq.${nowe.id}`, 'get', undefined, tokA)) || [] : [];
+    record('admin', 'czynność', 'wydarzenia: „Kopiuj” – nowe wydarzenie z opisem, ceną, zbiórką i ekwipunkiem; daty od dziś, bez pul, uczestników i WhatsAppa; bonus i koszulki wyłączone',
+      naglowekFormularza > 0 && tytulWFormularzu === tytul && dataOd === dzisWarszawa() && /Kopia wydarzenia/.test(info)
+        && !!nowe && nowe.id !== wid && nowe.opis === stare.opis && nowe.cena === stare.cena && nowe.zadatek === stare.zadatek
+        && nowe.ekwipunek === stare.ekwipunek && nowe.zbiorka === stare.zbiorka && !nowe.whatsapp_url && !nowe.pokaz_whatsapp
+        && nowe.data_od === dzisWarszawa() && !nowe.zadatek_do && !nowe.pokaz_bonus_calosc && !nowe.pokaz_koszulki
+        && pule.length === 0 && ucz.length === 0,
+      { note: `formularz: nagłówek ${naglowekFormularza}, tytuł ${tytulWFormularzu === tytul}, od ${dataOd} | nowe ${nowe ? JSON.stringify({ id: nowe.id, opis: nowe.opis === stare.opis, cena: nowe.cena, zad: nowe.zadatek, ekw: nowe.ekwipunek, zb: nowe.zbiorka, wa: nowe.whatsapp_url, od: nowe.data_od, zd: nowe.zadatek_do, bonus: nowe.pokaz_bonus_calosc, kosz: nowe.pokaz_koszulki }) : 'brak'} | pule ${pule.length}, uczestnicy ${ucz.length} | komunikaty ${JSON.stringify(komunikaty).slice(0, 150)}` });
+
+    // 3) stare wydarzenie bez zmian
+    const [po] = (await rest(`wydarzenia?select=tytul,data_od,data_do,whatsapp_url,pokaz_koszulki,koszulki_opis,pokaz_bonus_calosc&id=eq.${wid}`, 'get', undefined, tokA)) || [];
+    record('admin', 'zabezpieczenie', 'wydarzenia: kopiowanie nie zmienia przeszłego wydarzenia',
+      !!po && po.tytul === tytul && po.data_od === stare.data_od && po.data_do === stare.data_do && po.whatsapp_url === stare.whatsapp_url
+        && po.pokaz_koszulki === true && po.koszulki_opis === stare.koszulki_opis && po.pokaz_bonus_calosc === true,
+      { note: JSON.stringify(po || {}).slice(0, 200) });
+
+    // 4) przycisk 📋 na kafelku też otwiera kreator kopii
+    await pA.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pA);
+    await pA.locator(`[data-wydarzenie-kopiuj="${wid}"]`).click({ timeout: 20000 });
+    await pA.locator('[data-kopia-info]').waitFor({ timeout: 15000 });
+    const tytulZKafelka = await pA.getByPlaceholder('np. Obóz sportowy Świeradów-Zdrój').inputValue();
+    record('admin', 'czynność', 'wydarzenia: przycisk 📋 na kafelku otwiera kreator nowego wydarzenia z treściami', tytulZKafelka === tytul,
+      { note: `tytuł ${tytulZKafelka}` });
+
+    // 5) klubowicz: przeszłe wydarzenie się nie otwiera, brak „Kopiuj”
+    const pK = await ctxK.newPage();
+    await login(pK, 'klubowicz');
+    await pK.goto(BASE_URL + '/wydarzenia');
+    await waitForApp(pK);
+    const kartaK = pK.locator(`[data-wydarzenie-karta="${wid}"]`);
+    await kartaK.waitFor({ timeout: 20000 });
+    await kartaK.click({ position: { x: 40, y: 300 } });
+    await pK.waitForTimeout(1500);
+    const podgladK = await pK.locator('[data-zamknij-wydarzenie]').count();
+    const kopiujK = await pK.locator('[data-wydarzenie-kopiuj], [data-podglad-kopiuj]').count();
+    record('klubowicz', 'zabezpieczenie', 'wydarzenia: klubowicz nie otwiera przeszłego wydarzenia i nie ma przycisku „Kopiuj”',
+      podgladK === 0 && kopiujK === 0, { note: `podgląd ${podgladK}, kopiuj ${kopiujK}` });
+  } catch (e) {
+    for (const [i, pg] of [...ctxA.pages(), ...ctxK.pages()].entries()) await pg.screenshot({ path: path.join(shotsDir, `wydarzenia_przeszle_blad_${i}.png`) }).catch(() => {});
+    record('admin', 'czynność', 'wydarzenia: przeszłe wydarzenia – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxA.close().catch(() => {});
+    await ctxK.close().catch(() => {});
+    await rest(`wydarzenia?tytul=eq.${encodeURIComponent(kopia)}`, 'delete', undefined, tokA);
+    await rest(`wydarzenia?id=eq.${wid}`, 'delete', undefined, tokA);
+  }
+}
+
 // Wydarzenia – luka 1 (11.12.2026, ONLY_WYDARZENIA_DATY): sprawdzenie dat w formularzu wydarzenia.
 // Daty niemożliwe (koniec przed początkiem, reszta przed zadatkiem) – czerwona ramka i zapis zablokowany;
 // daty nietypowe (zadatek po rozpoczęciu) – żółta ramka i pytanie „Zapisać mimo to?” (Anuluj – bez zapisu, OK – zapis).
@@ -10339,7 +10444,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -10382,6 +10487,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_DATY) await flowWydarzeniaDaty(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_DRUK) await flowWydarzeniaDruk(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_NIEPELNOLETNI) await flowWydarzeniaNiepelnoletni(b, shotsDir);
+    if (process.env.ONLY_WYDARZENIA_PRZESZLE) await flowWydarzeniaPrzeszle(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE) await flowKontoRodzinne(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE_PRZELACZ) await flowKontoRodzinnePrzelacz(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE_W_IMIENIU) await flowKontoRodzinneWImieniu(b, shotsDir);
