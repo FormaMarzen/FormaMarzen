@@ -18,6 +18,8 @@ import WypowiedzenieUmowy from '@/components/WypowiedzenieUmowy';
 import type { KarnetUmowy, KlientRaty } from '@/lib/rataUmowy';
 import { napisStanuKarnetu } from '@/lib/karnetStan';
 import { dataZajecZKlucza } from '@/lib/dataZajec';
+import { czyMedicover } from '@/lib/medicover';
+import MedicoverAutomat from '@/components/MedicoverAutomat';
 
 // Bezpośrednia, bezpieczna inicjalizacja klienta Supabase
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -4052,6 +4054,14 @@ export default function KlienciPage() {
                               </button>
                             </div>
                           </div>
+                          {czyMedicover(karnet.nazwa) && (
+                            <MedicoverAutomat
+                              supabase={supabase}
+                              klientId={profileClient.id}
+                              karnetId={karnet.id}
+                              wersja={`${karnet.waznyDo}:${karnet.zawieszonyOd || ''}`}
+                            />
+                          )}
                         </div>
                       );
                     })

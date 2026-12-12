@@ -1218,3 +1218,20 @@ na serwerze, po zgodzie właściciela. `medicover_do_usuniecia` pomija osobę z 
 harmonogram i strażnik profilu bez zmian. Robot (`ONLY_MEDICOVER=1`) sprawdza, że gość, klubowicz i administrator
 z aplikacji nie czytają ani nie dopisują wyjątku.
 Cofnięcie: `supabase/rollback/20261231281000_medicover_wyjatki.sql` (tabela zostaje).
+
+## 12.12.2026 – Medicover: ramka przy karnecie w profilu klubowicza + ochrona konkretnego karnetu
+
+Migracja `20261231282000_medicover_ochrona_karnetu.sql`.
+- `medicover_wyjatki` dostaje `karnet_id` (klucz: klient + karnet) i `zmieniono`; istniejący wpis został przypięty do
+  aktualnego karnetu Medicover tej osoby. `medicover_do_usuniecia` pomija tylko karnet z ważną ochroną – nowy karnet
+  Medicover jej nie dziedziczy.
+- `medicover_stan(p_klient_id)` (tylko admin, `is_admin()`, inaczej błąd 42501): dla każdego karnetu Medicover –
+  zakup, ostatni trening, najbliższy zapis, ochrona, dzień usunięcia przez automat, jeśli nie będzie treningu (te same
+  zasady co automat), powód.
+- `medicover_ochrona_ustaw(p_klient_id, p_karnet_id, p_chroniony_do)` (tylko admin): ustawia albo (null) zdejmuje
+  ochronę karnetu; data od dziś do roku naprzód; wpis w `transakcje` („medicover_ochrona”).
+- Profil klubowicza (panel admina): ramka „Medicover – automat usuwania” w karcie karnetu Medicover
+  (`src/components/MedicoverAutomat.tsx`).
+Robot (`ONLY_MEDICOVER=1`): klubowicz nie odczyta dat i nie ustawi ochrony; admin widzi ramkę z datą z bazy, ustawia
+i zdejmuje ochronę, oba kroki w historii.
+Cofnięcie: `supabase/rollback/20261231282000_medicover_ochrona_karnetu.sql` + wycofanie PR (tabela zostaje).
