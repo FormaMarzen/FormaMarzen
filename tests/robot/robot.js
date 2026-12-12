@@ -10659,6 +10659,52 @@ async function flowKartaObozu(browser, shotsDir) {
   }
 }
 
+// STRAŻNIK PORTFELA (12.12.2026): stan portfela zmienia z aplikacji tylko administrator; klubowicz i trener – odmowa
+// (portfel zmieniają u nich tylko funkcje w bazie i serwer). Inne dane profilu klubowicz zmienia jak dotąd.
+async function flowPortfelStraznik() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const pola = 'portfel,portfel_bonus,"Portfel","Numer tel."';
+  const [kopia] = await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA) || [];
+  const stan = async () => (await rest(`klienci?select=${pola}&id=eq.${kid}`, 'get', undefined, tokA))?.[0] || {};
+  const odmowa = (status) => status === 403; // 42501 z bazy → 403; PATCH zwraca tylko kod odpowiedzi
+  try {
+    if (!kopia) throw new Error('brak profilu klubowicza');
+    const k1 = await rest(`klienci?id=eq.${kid}`, 'patch', { Portfel: '9999.00 PLN' }, tokK);
+    const k2 = await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 9999 }, tokK);
+    const k3 = await rest(`klienci?id=eq.${kid}`, 'patch', { portfel_bonus: 500 }, tokK);
+    const t1 = await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: Number(kopia.portfel || 0) + 100 }, tokT);
+    const po = await stan();
+    record('klubowicz', 'zabezpieczenie', 'strażnik portfela: klubowicz i trener nie zmienią stanu portfela z aplikacji (tekst, liczba, bonus)',
+      odmowa(k1) && odmowa(k2) && odmowa(k3) && odmowa(t1) && Number(po.portfel) === Number(kopia.portfel) && Number(po.portfel_bonus) === Number(kopia.portfel_bonus),
+      { note: `klub: ${k1}/${k2}/${k3}, trener: ${t1}, portfel ${po.portfel} (było ${kopia.portfel}), bonus ${po.portfel_bonus}` });
+
+    const tel = '500600700';
+    const k4 = await rest(`klienci?id=eq.${kid}`, 'patch', { 'Numer tel.': tel, Portfel: kopia.Portfel }, tokK);
+    const po4 = await stan();
+    record('klubowicz', 'czynność', 'strażnik portfela: zmiana innych danych profilu (z niezmienionym portfelem) działa',
+      k4 >= 200 && k4 < 300 && po4['Numer tel.'] === tel && Number(po4.portfel) === Number(kopia.portfel),
+      { note: `${k4}, telefon ${po4['Numer tel.']}, portfel ${po4.portfel}` });
+
+    const a1 = await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: Number(kopia.portfel || 0) + 7, Portfel: `${(Number(kopia.portfel || 0) + 7).toFixed(2)} PLN` }, tokA);
+    const po5 = await stan();
+    record('admin', 'czynność', 'strażnik portfela: administrator zmienia portfel jak dotąd',
+      a1 >= 200 && a1 < 300 && Math.abs(Number(po5.portfel) - (Number(kopia.portfel || 0) + 7)) < 0.01,
+      { note: `${a1}, portfel ${po5.portfel}` });
+  } catch (e) {
+    record('klubowicz', 'zabezpieczenie', 'strażnik portfela – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    if (kopia) {
+      await rest(`klienci?id=eq.${kid}`, 'patch', { 'Numer tel.': kopia['Numer tel.'] }, tokA);
+      await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: 0, Portfel: '0.00 PLN' }, tokA);
+      const bez = (Number(kopia.portfel) || 0) - (Number(kopia.portfel_bonus) || 0);
+      await rest(`klienci?id=eq.${kid}`, 'patch', { portfel: bez, Portfel: `${bez.toFixed(2)} PLN` }, tokA);
+      if (Number(kopia.portfel_bonus) > 0) await rest('rpc/portfel_zmien_admin', 'post', { p_klient_id: kid, p_kwota: Number(kopia.portfel_bonus), p_rodzaj: 'bonus', p_opis: 'robot' }, tokA).catch(() => {});
+      await rest(`transakcje?klient_id=eq.${kid}&opis=eq.robot`, 'delete', undefined, tokA);
+    }
+  }
+}
+
 // PORTFEL (12.12.2026): umowa w przedłużeniu (prorata / rata nowej umowy), umowa w całości opłacona (12 / 12),
 // znaki kwot w historii (bonus / zwrot na plus, zakup online na minus) i brak podwójnych wpisów tej samej płatności.
 async function flowPortfelUmowa(browser, shotsDir) {
@@ -10788,8 +10834,9 @@ async function flowPortfelUmowa(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_PORTFEL_UMOWA || process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_PORTFEL_STRAZNIK || process.env.ONLY_PORTFEL_UMOWA ||process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
+    if (process.env.ONLY_PORTFEL_STRAZNIK) await flowPortfelStraznik();
     if (process.env.ONLY_PORTFEL_UMOWA) await flowPortfelUmowa(b, shotsDir);
     if (process.env.ONLY_KARTA_OBOZU) await flowKartaObozu(b, shotsDir);
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
