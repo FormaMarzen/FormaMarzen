@@ -3,6 +3,7 @@
 // Tu tylko odczyt, opisy po polsku i drobne pomocnicze obliczenia dla ekranów.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import type { WImieniu } from './kontoRodzinne';
 
 export type RodzajUmowy = 'open' | 'ogolnorozwojowe';
 export type TypUmowy = 'nowa' | 'przedluzenie' | 'zmiana';
@@ -34,6 +35,8 @@ export type Umowa = {
   anulowano_at: string | null;
   anulowal: string | null;
   szczegoly?: Record<string, unknown> | null;
+  /** konto rodzinne: kto podpisał, będąc przełączonym na konto właściciela (ustawia baza) */
+  w_imieniu?: WImieniu | null;
 };
 
 export type KorektaUmowy = {

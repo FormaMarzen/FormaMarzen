@@ -5,6 +5,7 @@ import { createClient } from '@supabase/supabase-js';
 import { exactEmailPattern } from '@/lib/admin';
 import { authFetch } from '@/lib/authFetch';
 import { bonusPortfela, OPIS_BONUSU } from '@/lib/portfel';
+import { opisWImieniu } from '@/lib/kontoRodzinne';
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
@@ -183,7 +184,8 @@ export default function PortfelPage() {
                 kwota: kwotaVal,
                 status: 'success',
                 statusTekst: 'Zrealizowana',
-                kodRabatowy: t.kod_rabatowy || null
+                kodRabatowy: t.kod_rabatowy || null,
+                wImieniu: opisWImieniu(t.w_imieniu)
               });
             });
           }
@@ -228,6 +230,7 @@ export default function PortfelPage() {
                 id: `ap-${a.id}`,
                 data: a.created_at || new Date().toISOString(),
                 opis: itemOpis,
+                wImieniu: opisWImieniu(a.w_imieniu),
                 zrodlo: 'Bramka Autopay',
                 kategoria: 'autopay',
                 kwota: finalAmount,
@@ -794,6 +797,9 @@ export default function PortfelPage() {
                         </td>
                         <td className="py-2.5 sm:py-3 px-2 sm:px-3.5 font-medium text-slate-900 align-top">
                           <div className="font-bold leading-tight break-words text-[11px] sm:text-xs">{item.opis}</div>
+                          {item.wImieniu && (
+                            <div data-testid="w-imieniu" className="text-[10px] font-bold text-amber-700 mt-0.5">👥 Wykonał(a): {item.wImieniu}</div>
+                          )}
                           {item.orderId && (
                             <div className="text-[9px] font-mono text-slate-400 mt-0.5 break-all">ID: {item.orderId}</div>
                           )}

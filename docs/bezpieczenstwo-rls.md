@@ -1189,3 +1189,22 @@ właściciel – z jego uprawnieniami, nie większymi.
   (zalogowani) zwraca tylko stan bieżącej sesji.
 Cofnięcie: `supabase/rollback/20261231279000_konto_rodzinne_przelaczanie.sql` – **najpierw** wyłącza strażnika
 (`alter role authenticator reset pgrst.db_pre_request`), potem usuwa funkcje; tabela sesji zostaje.
+
+## 11.12.2026 – Konto rodzinne, część 3: ślad „X w imieniu Y”
+
+Migracja `20261231280000_konto_rodzinne_w_imieniu.sql`. Gdy osoba przełączona na cudze konto (część 2) wykonuje
+operację na koncie, płaci, podpisuje umowę / umowę na wydarzenie / aneks albo składa lub cofa wypowiedzenie, baza
+zapisuje przy tym rekordzie, kto naprawdę działał, i dodaje wpis do rejestru konta rodzinnego („X w imieniu Y: …”).
+- Kolumna `w_imieniu` (jsonb: kto, kto_id, wlasciciel, wlasciciel_id, powiazanie_id) w tabelach `transakcje`,
+  `autopay_transakcje`, `umowy`, `wydarzenia_umowy`, `wydarzenia_aneksy`, `umowy_wypowiedzenia`.
+- Ślad ustawiają **wyłącznie wyzwalacze w bazie** na podstawie sesji przełączenia (`konto_rodzinne_w_imieniu`).
+  Wartość podana z przeglądarki (anon/authenticated) jest zastępowana; po podpisie ślad umowy nie zmienia się.
+  Gotowy ślad może przekazać tylko serwer (rola `service_role` albo zadania bez tokenu): start płatności online
+  (`/api/autopay/init` pobiera ślad z sesji osoby płacącej) i potwierdzenie z banku (operacje z numerem zamówienia
+  w opisie albo zapisane w tej samej transakcji co zmiana statusu płatności dostają ślad płatności).
+- Operacja dotycząca innej osoby wykonana w trakcie przełączenia (np. awans kogoś z listy rezerwowej) nie dostaje
+  śladu – tylko rekordy właściciela konta.
+- Ślad nigdy nie blokuje płatności ani podpisu (błędy przy jego zapisie są pomijane).
+- Widać go: raport Transakcje, historia operacji w profilu klienta, portfel, PDF umowy / umowy na wydarzenie /
+  aneksu („Podpisał(a) przez konto rodzinne”), rejestr konta rodzinnego (wpisy wyróżnione).
+Cofnięcie: `supabase/rollback/20261231280000_konto_rodzinne_w_imieniu.sql` (kolumny zostają).

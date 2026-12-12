@@ -2034,6 +2034,86 @@ async function flowKontoRodzinnePrzelacz(browser, shotsDir) {
   }
 }
 
+// Konto rodzinne – część 3 (11.12.2026, ONLY_KONTO_RODZINNE_W_IMIENIU): trener przełączony na konto klubowicza
+// zapisuje operację i rozpoczyna płatność online → baza zapisuje „Trener w imieniu klubowicza”, wpisy w rejestrze,
+// administrator widzi „👥 Wykonał(a): …” w raporcie Transakcje; zwykła sesja nie podrobi śladu.
+async function flowKontoRodzinneWImieniu(browser, shotsDir) {
+  const tokT = await tokenFor('trener'), tokK = await tokenFor('klubowicz'), tokA = await tokenFor('admin');
+  const kid = await ownClientId();
+  const moje = async tok => (await rest('rpc/konto_rodzinne_moje', 'post', {}, tok)) || {};
+  const otwarteTrenera = async () => ((await moje(tokT)).zarzadzam || []).filter(p => p.osoba?.id === kid && ['zaproszenie', 'aktywne'].includes(p.status));
+  const sprzataj = async () => { for (const p of await otwarteTrenera()) await rest('rpc/konto_rodzinne_zakoncz', 'post', { p_id: p.id }, tokT); };
+  const znacznik = stamp();
+  const opisW = `${znacznik} robot: operacja w imieniu`, opisPodrobka = `${znacznik} robot: podrobiony ślad`;
+  const orderId = `RKR${Date.now()}`.slice(0, 32);
+  const ctxT = await browser.newContext({ viewport: { width: 1280, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const ctxA = await browser.newContext({ viewport: { width: 1400, height: 900 }, timezoneId: 'Europe/Warsaw', locale: 'pl-PL' });
+  const tokenStrony = page => page.evaluate(() => {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i) || '';
+      if (k.startsWith('sb-') && k.endsWith('-auth-token')) { try { return JSON.parse(localStorage.getItem(k) || '{}').access_token || ''; } catch { return ''; } }
+    }
+    return '';
+  });
+  try {
+    await sprzataj();
+    const pr = await rest('rpc/konto_rodzinne_popros', 'post', { p_wlasciciel_id: kid }, tokT);
+    const P = pr?.id;
+    const akc = await rest('rpc/konto_rodzinne_odpowiedz', 'post', { p_id: P, p_akceptuj: true, p_oswiadczenie: true }, tokK);
+    if (!P || akc?.status !== 'aktywne') throw new Error(`przygotowanie: ${JSON.stringify(pr).slice(0, 80)} ${JSON.stringify(akc).slice(0, 80)}`);
+
+    // 1. trener przełącza się na konto klubowicza
+    const pT = await ctxT.newPage();
+    pT.on('dialog', d => d.accept().catch(() => {}));
+    await login(pT, 'trener');
+    await pT.locator(`[data-testid="kr-przelacz-glowna-${P}"]`).click({ timeout: 20000 });
+    await pT.locator('[data-testid="kr-pasek"]').waitFor({ timeout: 30000 });
+    const tokS = await tokenStrony(pT);
+
+    // 2. operacja na koncie (transakcja) i start płatności online – z sesji przełączonej
+    await rest('transakcje', 'post', { klient_id: kid, typ_operacji: 'robot_konto_rodzinne', kwota: -1, opis: opisW }, tokS);
+    const init = await pT.evaluate(async ([t, cialo]) => {
+      const r = await fetch('/api/autopay/init', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` }, body: JSON.stringify(cialo) });
+      return { status: r.status, body: await r.json().catch(() => null) };
+    }, [tokS, { amount: 1, orderId, userId: kid, description: 'Robot konto rodzinne', email: ACCOUNTS.klubowicz.email, type: 'wallet_topup' }]);
+    const [tr] = (await rest(`transakcje?select=id,w_imieniu&opis=eq.${encodeURIComponent(opisW)}`, 'get', undefined, tokA)) || [];
+    const [ap] = (await rest(`autopay_transakcje?select=id,w_imieniu&order_id=eq.${orderId}`, 'get', undefined, tokA)) || [];
+    const rej = ((await rest('rpc/konto_rodzinne_rejestr', 'post', { p_id: P }, tokK)) || []).filter?.(w => w.akcja === 'w_imieniu') || [];
+    record('trener', 'czynność', 'konto rodzinne: działania po przełączeniu mają ślad „Trener w imieniu klubowicza” (operacja, płatność online, rejestr)',
+      /Trener/.test(tr?.w_imieniu?.kto || '') && tr?.w_imieniu?.wlasciciel_id === kid && init.status === 200 && /Trener/.test(ap?.w_imieniu?.kto || '')
+        && rej.some(w => (w.opis || '').includes(opisW)) && rej.some(w => /płatność online/.test(w.opis || '')),
+      { note: `operacja ${JSON.stringify(tr?.w_imieniu || null).slice(0, 90)} | init ${init.status} | płatność ${JSON.stringify(ap?.w_imieniu || null).slice(0, 60)} | rejestr ${rej.length}` });
+
+    // 3. zwykła sesja klubowicza nie podrobi śladu
+    await rest('transakcje', 'post', { klient_id: kid, typ_operacji: 'robot_konto_rodzinne', kwota: -1, opis: opisPodrobka, w_imieniu: { kto: 'Ktoś obcy', wlasciciel_id: kid } }, tokK);
+    const [pod] = (await rest(`transakcje?select=id,w_imieniu&opis=eq.${encodeURIComponent(opisPodrobka)}`, 'get', undefined, tokA)) || [];
+    record('klubowicz', 'prywatność', 'konto rodzinne: ślad „w imieniu” ustawia tylko baza – z przeglądarki nie da się go podać',
+      !!pod && pod.w_imieniu === null, { note: `zapis ${pod ? 'jest' : 'brak'} | ślad ${JSON.stringify(pod?.w_imieniu ?? null)}` });
+
+    // 4. powrót trenera; administrator widzi ślad w raporcie Transakcje
+    await pT.locator('[data-testid="kr-wroc"]').click({ timeout: 15000 }).catch(() => {});
+    const pA = await ctxA.newPage();
+    await login(pA, 'admin');
+    await pA.goto(`${BASE_URL}/raporty/transakcje`);
+    const wiersz = pA.locator('tr', { hasText: opisW }).first();
+    await wiersz.waitFor({ timeout: 30000 }).catch(() => {});
+    const slad = await wiersz.locator('[data-testid="w-imieniu"]').innerText({ timeout: 5000 }).catch(() => '');
+    await wiersz.scrollIntoViewIfNeeded().catch(() => {});
+    await pA.screenshot({ path: path.join(shotsDir, 'admin_transakcje_w_imieniu.png') }).catch(() => {});
+    record('admin', 'czynność', 'konto rodzinne: raport Transakcje pokazuje „👥 Wykonał(a): Trener … w imieniu …”',
+      /Trener Testowy w imieniu Klient Testowy/.test(slad), { note: `„${slad}”` });
+  } catch (e) {
+    for (const [i, pg] of [...ctxT.pages(), ...ctxA.pages()].entries()) await pg.screenshot({ path: path.join(shotsDir, `konto_rodzinne_w_imieniu_blad_${i}.png`) }).catch(() => {});
+    record('trener', 'czynność', 'konto rodzinne: ślad „w imieniu” – przebieg', false, { note: String(e.message || e).slice(0, 200) });
+  } finally {
+    await ctxT.close().catch(() => {});
+    await ctxA.close().catch(() => {});
+    await sprzataj().catch(() => {});
+    for (const o of [opisW, opisPodrobka]) await rest(`transakcje?opis=eq.${encodeURIComponent(o)}`, 'delete', undefined, tokA).catch(() => {});
+    await rest(`autopay_transakcje?order_id=eq.${orderId}`, 'delete', undefined, tokA).catch(() => {});
+  }
+}
+
 // Wydarzenia – luka 3 (11.12.2026, ONLY_WYDARZENIA_DRUK): administrator drukuje listę uczestników (nowe okno z tabelą:
 // imię i nazwisko, telefon, wpłata, do zapłaty, kto zapisał, obecność; osobno koszulki). Klubowicz nie ma przycisku.
 async function flowWydarzeniaDruk(browser, shotsDir) {
@@ -10259,7 +10339,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
     if (process.env.ONLY_SKLEP_UI) await flowSklepOdziezUI(b, shotsDir);
@@ -10304,6 +10384,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
     if (process.env.ONLY_WYDARZENIA_NIEPELNOLETNI) await flowWydarzeniaNiepelnoletni(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE) await flowKontoRodzinne(b, shotsDir);
     if (process.env.ONLY_KONTO_RODZINNE_PRZELACZ) await flowKontoRodzinnePrzelacz(b, shotsDir);
+    if (process.env.ONLY_KONTO_RODZINNE_W_IMIENIU) await flowKontoRodzinneWImieniu(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_USUWANIE) await flowWydarzeniaUsuwanie(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_PULE) await flowWydarzeniaPuleMiejsca(b, shotsDir);
     if (process.env.ONLY_WYDARZENIA_GOTOWKA) await flowWydarzeniaGotowka(b, shotsDir);
@@ -10567,6 +10648,7 @@ async function flowPortfelBonusUI(browser, shotsDir) {
   await flowWydarzeniaNiepelnoletni(browser, shotsDir);
   await flowKontoRodzinne(browser, shotsDir);
   await flowKontoRodzinnePrzelacz(browser, shotsDir);
+  await flowKontoRodzinneWImieniu(browser, shotsDir);
   await flowWydarzeniaUsuwanie(browser, shotsDir);
   await flowWydarzeniaGotowka(browser, shotsDir);
   await flowWydarzeniaGotowkaLimit(browser, shotsDir);

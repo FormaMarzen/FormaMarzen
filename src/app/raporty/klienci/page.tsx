@@ -10,6 +10,7 @@ import { dostepObejmujeZajecia, type DostepDodatkowy, type KlientZDostepami } fr
 import DostepyDodatkowe from '@/components/DostepyDodatkowe';
 import OplacRateUmowy from '@/components/OplacRateUmowy';
 import DaneDoUmowy from '@/components/DaneDoUmowy';
+import { opisWImieniu } from '@/lib/kontoRodzinne';
 import KontoRodzinne from '@/components/KontoRodzinne';
 import UmowyKlienta from '@/components/UmowyKlienta';
 import PrzedluzenieUmowy from '@/components/PrzedluzenieUmowy';
@@ -4134,6 +4135,9 @@ export default function KlienciPage() {
                                   {t.created_at ? new Date(t.created_at).toLocaleString('pl-PL') : '-'}
                                   {t.typ_operacji ? ` • ${String(t.typ_operacji).toUpperCase()}` : ''}
                                 </div>
+                                {opisWImieniu(t.w_imieniu) && (
+                                  <div className="text-[10px] font-bold text-amber-700">👥 Wykonał(a): {opisWImieniu(t.w_imieniu)}</div>
+                                )}
                               </div>
                               <div className="font-black text-slate-800 text-right whitespace-nowrap ml-2">
                                 {!isNaN(kwotaNum) && kwotaNum !== 0 ? `${Math.abs(kwotaNum).toFixed(2)} PLN` : (t.kwota === 0 ? '0.00 PLN (Bezpłatny)' : '')}
@@ -5202,7 +5206,12 @@ export default function KlienciPage() {
                       <td className={`py-3 px-3 font-black text-sm whitespace-nowrap ${item.kwota !== null && item.kwota < 0 ? 'text-rose-600' : item.kwota !== null && item.kwota > 0 ? 'text-emerald-600' : 'text-slate-400'}`}>
                         {item.kwota !== null ? `${item.kwota > 0 ? '+' : ''}${item.kwota.toFixed(2)} PLN` : '-'}
                       </td>
-                      <td className="py-3 px-3 text-slate-600 whitespace-nowrap" title={item.opis}>{item.opis}</td>
+                      <td className="py-3 px-3 text-slate-600 whitespace-nowrap" title={item.opis}>
+                        {item.opis}
+                        {opisWImieniu(item.w_imieniu) && (
+                          <div data-testid="w-imieniu" className="text-[10px] font-bold text-amber-700 mt-0.5">👥 Wykonał(a): {opisWImieniu(item.w_imieniu)}</div>
+                        )}
+                      </td>
                     </tr>
                   ))}
                   {(!profileClient.transakcje || profileClient.transakcje.filter((item: any) => item.typ_operacji !== 'zajecia_zapis' && item.typ_operacji !== 'zajecia_wypis').length === 0) && (

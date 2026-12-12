@@ -66,6 +66,16 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: 'Płatność dotyczy innego profilu.' }, { status: 403 });
     }
 
+    // Konto rodzinne: gdy płaci osoba przełączona na cudze konto, zapisujemy kto naprawdę płacił (ustala baza z sesji).
+    // Brak funkcji w bazie (chwila przed migracją) albo błąd – płatność bez śladu, jak dotąd.
+    let wImieniu: Record<string, unknown> | null = null;
+    try {
+      const { data: slad, error: bladSladu } = await uzytkownik.rpc('konto_rodzinne_w_imieniu');
+      if (!bladSladu && slad && typeof slad === 'object') wImieniu = slad as Record<string, unknown>;
+    } catch {
+      wImieniu = null;
+    }
+
     // BEZPIECZEŃSTWO: karnet – cena, rabaty, kwota AutoPay i część z portfela sprawdzone w bazie przed bankiem
     if (TYPY_KARNETOW.includes(String(type || ''))) {
       const { data: sprawdzenie, error: bladSprawdzenia } = await uzytkownik.rpc('karnet_autopay_przygotuj', {
@@ -232,6 +242,7 @@ export async function POST(req: Request) {
         status: 'pending',
         order_id: safeOrderId,
         type: type || 'wallet_topup',
+        ...(wImieniu ? { w_imieniu: wImieniu } : {}),
         gateway_response: {
           opis: cleanDescription,
           email: customerEmail,
