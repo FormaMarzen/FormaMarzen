@@ -1387,7 +1387,9 @@ export default function WydarzeniaPage() {
 
     const { data: usuniete, error } = await supabase.from("wydarzenia").delete().eq("id", id).select("id");
     if (error || !usuniete?.length) {
-      alert(error ? `Nie udało się usunąć wydarzenia: ${error.message}` : "Nie udało się usunąć wydarzenia – odśwież stronę i spróbuj ponownie.");
+      alert(error?.code === "23503"
+        ? "Nie można usunąć wydarzenia: ma wpisane koszty albo raporty z kasy w karcie rozliczenia (Transakcje → Obozy / wydarzenia). Najpierw usuń je tam."
+        : error ? `Nie udało się usunąć wydarzenia: ${error.message}` : "Nie udało się usunąć wydarzenia – odśwież stronę i spróbuj ponownie.");
       await fetchData();
       return;
     }
