@@ -1300,3 +1300,12 @@ na `klienci`, funkcja bez `security definer`):
 - Nowy profil (rejestracja) musi zaczynać z pustym portfelem.
 Robot: `flowPortfelStraznik` (`ONLY_PORTFEL_STRAZNIK=1`). Cofnięcie:
 `supabase/rollback/20261231284000_klienci_portfel_straznik.sql` + wycofanie PR.
+
+## 12.12.2026 – Płatności (transakcje): zmienia i usuwa z aplikacji tylko administrator
+
+Migracja `20261231285000_transakcje_zmiana_tylko_admin.sql` – zasady `transakcje_zmiana` (UPDATE) i `transakcje_usuwanie`
+(DELETE) tylko dla `is_admin()`. Dotąd mógł to zrobić także trener (każdy wpis) i klubowicz (swoje wpisy).
+Bez zmian: odczyt (swoje / trener / admin), dodawanie, funkcje w bazie (security definer) i serwer (klucz serwera).
+W aplikacji jedyne bezpośrednie usuwanie płatności jest przy usuwaniu klienta w panelu administratora.
+Robot: `flowTransakcjeTylkoAdmin` (`ONLY_TRANSAKCJE_ADMIN=1`). Cofnięcie:
+`supabase/rollback/20261231285000_transakcje_zmiana_tylko_admin.sql` + wycofanie PR.
