@@ -5289,6 +5289,17 @@ async function flowRejestracjaBezDlugu(browser, shotsDir) {
       record('gość', 'czynność', `rejestracja z karnetem (${tag}): portfel 0, ${platny ? 'bez karnetu przed płatnością' : 'karnet przypisany'}`, okBaza,
         { note: k ? `portfel ${k.Portfel}, karnetów ${karnety.length}, transakcje ${JSON.stringify(tr).slice(0, 80)}` : 'brak profilu w bazie' });
 
+      // etap 3 ochrony klientów: karnet 0 PLN przypisuje baza (karnet_kup_portfelem), telefon nie zapisuje karnetu sam
+      if (!platny && k) {
+        const hist = await rest(`transakcje?select=typ_operacji,opis&klient_id=eq.${k.id}`, 'get', undefined, tokA) || [];
+        const obs = await rest(`klienci_zmiany_obserwacja?select=operacja,kolumny&klient_id=eq.${k.id}`, 'get', undefined, tokA) || [];
+        const zBazy = Array.isArray(hist) && hist.length === 1 && hist[0].typ_operacji === 'zakup_karnetu'
+          && String(hist[0].opis || '').startsWith(`Aktywacja bezpłatnego karnetu: ${karnet} (rejestracja`);
+        const bezTelefonu = Array.isArray(obs) && !obs.some(o => (o.kolumny || []).includes('karnetyKlubowicza'));
+        record('gość', 'zabezpieczenie', 'rejestracja z karnetem 0 PLN: karnet przypisała baza, nie telefon', zBazy && bezTelefonu && !!karnety[0]?.waznyDo,
+          { note: `historia: ${JSON.stringify(hist).slice(0, 110)}; obserwacja: ${JSON.stringify(obs).slice(0, 90)}; ważny do ${karnety[0]?.waznyDo}` });
+      }
+
       if (platny && okno) {
         // „Przejdź do logowania” → logowanie → zakładka Karnet z otwartym oknem zakupu tego karnetu
         await page.getByText('Przejdź do logowania').first().click();

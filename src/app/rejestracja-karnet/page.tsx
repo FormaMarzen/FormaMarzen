@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { supabase } from '../raporty/klienci/supabase';
 import { powiadomAdministratorow } from '@/lib/powiadomAdministratorow';
+import { kupKarnetPrzezBaze } from '@/lib/karnetKup';
 
 interface RegulationItem {
   id: string;
@@ -61,6 +62,8 @@ function RegistrationPassContent() {
   const [errorMsg, setErrorMsg] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccessModalOpen, setIsSuccessModalOpen] = useState(false);
+  // karnet 0 PLN nie przypisany przez bazę (powód) – konto i tak powstało
+  const [karnetNiePrzypisany, setKarnetNiePrzypisany] = useState('');
 
   // --- PRECYZYJNA LOGIKA WYKRYWANIA UMÓW ---
   const isContractPass = useCallback((pass: any) => {
@@ -413,6 +416,9 @@ function RegistrationPassContent() {
       // – tam też liczą się rabat powitalny i polecenie ambasadora (po zaksięgowaniu płatności).
       const doZaplaty = passCalc.finalPrice > 0;
 
+      // Profil powstaje BEZ karnetu (etap 3 ochrony klientów: telefon nie zapisuje karnetu sam).
+      // Karnet 0 PLN (np. Medicover) przypisuje baza – ta sama funkcja co zakup w zakładce Karnet
+      // (karnet_kup_portfelem: sprawdza cenę z oferty, ustala ważność, zapisuje historię).
       const payload: any = {
         id: newClientId,
         'Imię': cleanFirstName,
@@ -420,36 +426,52 @@ function RegistrationPassContent() {
         'E-mail': cleanEmail,
         'Numer tel.': cleanPhone,
         'Zarejestrowany': new Date().toISOString().split('T')[0],
-        'karnetyKlubowicza': doZaplaty ? [] : [nowyKarnetObj],
+        'karnetyKlubowicza': [],
         'Portfel': '0.00 PLN',
-        ...(doZaplaty ? {} : { 'Cena': passCalc.finalPriceStr, 'Wygasa': passCalc.expiryDateStr }),
         'discount': '',
         'rabat': 0,
         'referred_by': referrer ? referrer.id : null
       };
 
-      let opisTransakcji = `Rejestracja z karnetem 0.00 PLN (np. Medicover): ${selectedPass.nazwa}`;
-
-      if (referrer) {
-        opisTransakcji += ` (Polecenie od: ${referrer.name}, Rabat powitalny: ${refereeDiscountPercent}%)`;
+      const { error: profilErr } = await supabase.from('klienci').insert([payload]);
+      if (profilErr) {
+        throw new Error(`Konto zostało utworzone, ale nie udało się zapisać profilu: ${profilErr.message}. Napisz do klubu.`);
       }
 
-      // 3. Równoległe zapisy do bazy danych
+      // 3. Karnet 0 PLN – przez bazę
+      let bladKarnetu = '';
+      if (!doZaplaty) {
+        const etykieta = `(rejestracja${referrer ? `; polecenie od: ${referrer.name}, rabat powitalny: ${refereeDiscountPercent}%` : ''})`;
+        const wynikBazy = await kupKarnetPrzezBaze(supabase, {
+          nazwa: selectedPass.nazwa,
+          cena: 0,
+          karnet: nowyKarnetObj,
+          profil: { etykieta },
+        });
+        if (wynikBazy === null) {
+          // funkcji jeszcze nie ma w bazie (chwila między wdrożeniem strony a migracją) – po staremu
+          await supabase.from('klienci').update({
+            karnetyKlubowicza: [nowyKarnetObj], Cena: passCalc.finalPriceStr, Wygasa: passCalc.expiryDateStr,
+          }).eq('id', newClientId);
+          await supabase.from('transakcje').insert([{
+            klient_id: newClientId, typ_operacji: 'zakup_karnetu', kwota: 0.00,
+            opis: `Rejestracja z karnetem 0.00 PLN (np. Medicover): ${selectedPass.nazwa} ${etykieta}`,
+          }]);
+        } else if (!wynikBazy.ok) {
+          bladKarnetu = wynikBazy.powod || 'błąd';
+        }
+      }
+      setKarnetNiePrzypisany(bladKarnetu);
+
+      // 4. Równoległe zapisy do bazy danych
       const databaseOperations: Promise<any>[] = [
-        Promise.resolve(supabase.from('klienci').insert([payload])),
-        ...(doZaplaty ? [] : [Promise.resolve(supabase.from('transakcje').insert([{
-          klient_id: newClientId,
-          typ_operacji: 'zakup_karnetu',
-          kwota: 0.00,
-          opis: opisTransakcji
-        }]))]),
         Promise.resolve(supabase.from('czat_wiadomosci').insert([{
           nadawca_id: 5000,
           nadawca_nazwa: 'System / Administrator',
           odbiorca_id: 5000,
           tresc: doZaplaty
             ? `Nowy użytkownik zarejestrowany – wybrał karnet ${selectedPass.nazwa} (${passCalc.finalPriceStr}), karnet aktywuje się po płatności online: ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}`
-            : `Nowy użytkownik zarejestrowany z karnetem 0.00 PLN (${selectedPass.nazwa}): ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}`,
+            : `Nowy użytkownik zarejestrowany z karnetem 0.00 PLN (${selectedPass.nazwa}): ${cleanFirstName} ${cleanLastName} (${cleanEmail}, tel: ${cleanPhone})${referrer ? ` [Z polecenia: ${referrer.name}]` : ''}${bladKarnetu ? ` ⚠️ KARNET NIE ZOSTAŁ PRZYPISANY (${bladKarnetu}) – przypisz go ręcznie.` : ''}`,
           przeczytana: false
         }]))
       ];
@@ -500,7 +522,7 @@ function RegistrationPassContent() {
         doZaplaty ? 'Nowy klubowicz – karnet czeka na płatność 💳' : 'Nowy klubowicz z karnetem 0 PLN',
         doZaplaty
           ? `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się i wybrał(a) karnet: ${selectedPass.nazwa} (${passCalc.finalPriceStr}). Karnet aktywuje się po płatności online.${referrer ? ` [Ambasador: ${referrer.name}]` : ''}`
-          : `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się z karnetem: ${selectedPass.nazwa} (0.00 PLN)${referrer ? ` [Ambasador: ${referrer.name}]` : ''}.`,
+          : `${cleanFirstName} ${cleanLastName} (${cleanEmail}) zarejestrował(a) się z karnetem: ${selectedPass.nazwa} (0.00 PLN)${referrer ? ` [Ambasador: ${referrer.name}]` : ''}.${bladKarnetu ? ` ⚠️ Karnet NIE został przypisany (${bladKarnetu}) – przypisz go ręcznie.` : ''}`,
         '/raporty/klienci'
       );
 
@@ -830,6 +852,8 @@ function RegistrationPassContent() {
               <p className="text-xs text-slate-600 leading-relaxed">
                 {selectedPass && getPassCalculation(selectedPass).finalPrice > 0 ? (
                   <>Twoje konto zostało utworzone. Zaloguj się – od razu przejdziesz do płatności online za karnet <strong className="text-slate-900">{selectedPass?.nazwa}</strong>. Karnet zacznie działać po opłaceniu.</>
+                ) : karnetNiePrzypisany ? (
+                  <span data-rejestracja-karnet-blad>Twoje konto zostało utworzone, ale karnetu <strong className="text-slate-900">{selectedPass?.nazwa}</strong> nie udało się przypisać ({karnetNiePrzypisany}). Klub dostał wiadomość i przypisze go ręcznie – możesz się już zalogować.</span>
                 ) : (
                   <>Twoje konto zostało utworzone, a karnet (<strong className="text-slate-900">{selectedPass?.nazwa}</strong>) został pomyślnie przypisany. Możesz się teraz zalogować i korzystać z aplikacji.</>
                 )}
