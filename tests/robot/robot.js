@@ -10659,6 +10659,43 @@ async function flowKartaObozu(browser, shotsDir) {
   }
 }
 
+// PŁATNOŚCI (12.12.2026, migracja 20261231285000): wpisy w transakcje zmienia i usuwa z aplikacji tylko administrator;
+// klubowicz (nawet swoje) i trener – bez skutku (RLS: 0 zmienionych wierszy)
+async function flowTransakcjeTylkoAdmin() {
+  const tokA = await tokenFor('admin'), tokK = await tokenFor('klubowicz'), tokT = await tokenFor('trener');
+  const kid = await ownClientId();
+  const opis = `robot tx-admin ${Date.now()}`;
+  let id = null;
+  const wpis = async () => (await rest(`transakcje?select=id,kwota,opis&id=eq.${id}`, 'get', undefined, tokA))?.[0] || null;
+  try {
+    const [tr] = (await rest('transakcje', 'post', { klient_id: kid, typ_operacji: 'robot_test', kwota: 1, opis }, tokA)) || [];
+    id = tr?.id;
+    if (!id) throw new Error('nie dodano wpisu próbnego');
+    await rest(`transakcje?id=eq.${id}`, 'patch', { kwota: 9999 }, tokK);
+    await rest(`transakcje?id=eq.${id}`, 'delete', undefined, tokK);
+    const poK = await wpis();
+    record('klubowicz', 'zabezpieczenie', 'transakcje: klubowicz nie zmienia ani nie usuwa nawet swojej płatności', !!poK && Number(poK.kwota) === 1,
+      { note: poK ? `kwota ${poK.kwota}` : 'wpis usunięty' });
+    await rest(`transakcje?id=eq.${id}`, 'patch', { kwota: 8888 }, tokT);
+    await rest(`transakcje?id=eq.${id}`, 'delete', undefined, tokT);
+    const poT = await wpis();
+    record('trener', 'zabezpieczenie', 'transakcje: trener nie zmienia ani nie usuwa płatności', !!poT && Number(poT.kwota) === 1,
+      { note: poT ? `kwota ${poT.kwota}` : 'wpis usunięty' });
+    const stZm = await rest(`transakcje?id=eq.${id}`, 'patch', { kwota: 2 }, tokA);
+    const poA = await wpis();
+    const stUs = await rest(`transakcje?id=eq.${id}`, 'delete', undefined, tokA);
+    const poUs = await wpis();
+    const okA = stZm >= 200 && stZm < 300 && Number(poA?.kwota) === 2 && stUs >= 200 && stUs < 300 && !poUs;
+    record('admin', 'zabezpieczenie', 'transakcje: administrator zmienia i usuwa płatność jak dotąd', okA,
+      { note: okA ? '' : `zmiana ${stZm} (kwota ${poA?.kwota}), usunięcie ${stUs} (${poUs ? 'jest' : 'brak'})` });
+    if (!poUs) id = null;
+  } catch (e) {
+    record('admin', 'zabezpieczenie', 'transakcje: tylko administrator zmienia płatności', false, { note: String(e?.message || e).slice(0, 160) });
+  } finally {
+    if (id) await rest(`transakcje?id=eq.${id}`, 'delete', undefined, tokA);
+  }
+}
+
 // STRAŻNIK PORTFELA (12.12.2026): stan portfela zmienia z aplikacji tylko administrator; klubowicz i trener – odmowa
 // (portfel zmieniają u nich tylko funkcje w bazie i serwer). Inne dane profilu klubowicz zmienia jak dotąd.
 async function flowPortfelStraznik() {
@@ -10834,9 +10871,10 @@ async function flowPortfelUmowa(browser, shotsDir) {
 (async () => {
   const shotsDir = path.join(OUT_DIR, 'zrzuty');
   fs.mkdirSync(shotsDir, { recursive: true });
-  if (process.env.ONLY_PORTFEL_STRAZNIK || process.env.ONLY_PORTFEL_UMOWA ||process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
+  if (process.env.ONLY_PORTFEL_STRAZNIK || process.env.ONLY_TRANSAKCJE_ADMIN || process.env.ONLY_PORTFEL_UMOWA ||process.env.ONLY_KARTA_OBOZU || process.env.ONLY_REDUKCJA_UI || process.env.ONLY_SKLEP_UI || process.env.ONLY_KOD_UI || process.env.ONLY_GRAFIK_UI || process.env.ONLY_POLECENIE || process.env.ONLY_AUTOMATY_UI || process.env.ONLY_PORTFEL_UI || process.env.ONLY_BONUS_UI || process.env.ONLY_HYROX_RODZAJ || process.env.ONLY_BUFOR || process.env.ONLY_DOSTEPY || process.env.ONLY_ZAWODY || process.env.ONLY_STRAVA || process.env.ONLY_SKROT || process.env.ONLY_ODWOLANIE_UI || process.env.ONLY_WYDARZENIE || process.env.ONLY_WYDARZENIA_UCZESTNICY || process.env.ONLY_WYDARZENIA_CENA_DNIA || process.env.ONLY_WYDARZENIA_PRZENIESIENIE || process.env.ONLY_WYDARZENIA_ZAPIS_ONLINE || process.env.ONLY_WYDARZENIA_PO_TERMINIE || process.env.ONLY_WYDARZENIA_NADPLATA || process.env.ONLY_WYDARZENIA_PLAKIETKA || process.env.ONLY_WYDARZENIA_RECZNY_CENA || process.env.ONLY_WYDARZENIA_DROBNE || process.env.ONLY_WYDARZENIA_KOSZULKA_NR || process.env.ONLY_WYDARZENIA_DATY || process.env.ONLY_WYDARZENIA_DRUK || process.env.ONLY_WYDARZENIA_NIEPELNOLETNI || process.env.ONLY_WYDARZENIA_PRZESZLE || process.env.ONLY_KONTO_RODZINNE || process.env.ONLY_KONTO_RODZINNE_PRZELACZ || process.env.ONLY_KONTO_RODZINNE_W_IMIENIU || process.env.ONLY_WYDARZENIA_USUWANIE|| process.env.ONLY_WYDARZENIA_PULE || process.env.ONLY_WYDARZENIA_GOTOWKA || process.env.ONLY_WYDARZENIA_REZYGNACJA || process.env.ONLY_WYDARZENIA_STREFA || process.env.ONLY_WYDARZENIA_UMOWA || process.env.ONLY_WYDARZENIA_LINKI || process.env.ONLY_WYDARZENIA_LINKI_WYGAS || process.env.ONLY_WZORY_UMOW || process.env.ONLY_WYDARZENIA_ANEKS || process.env.ONLY_WYDARZENIA_KILKA_OSOB || process.env.ONLY_WYDARZENIA_KOSZULKA_BONUS || process.env.ONLY_SPRZEDAZ_BANER || process.env.ONLY_SWIETA || process.env.ONLY_PO_BLEDZIE || process.env.ONLY_DANE_UMOWY || process.env.ONLY_UMOWY || process.env.ONLY_PRZEDLUZENIE || process.env.ONLY_WYPOWIEDZENIE || process.env.ONLY_BONUS_PRORATA || process.env.ONLY_BONUS_KROPKA || process.env.ONLY_WYP_PRZEDLUZENIE || process.env.ONLY_ZAKUP_UMOWY || process.env.ONLY_KONIEC_KARNETU || process.env.ONLY_REJESTRACJA_KARNET || process.env.ONLY_ZAPIS_WEJSCIE || process.env.ONLY_PORTFEL_ZAKUP || process.env.ONLY_KARNET_KUP || process.env.ONLY_KARNET_PRZEDLUZ || process.env.ONLY_OPLATA_RATY || process.env.ONLY_KARNET_AUTOPAY || process.env.ONLY_KARNET_ZAWIESZENIE || process.env.ONLY_BEZ_AUTO_PRZEDLUZENIA || process.env.ONLY_BEZ_ZAPISU_KARNETU || process.env.ONLY_OBECNOSCI || process.env.ONLY_BIEG || process.env.ONLY_HYROX) {
     const b = await chromium.launch(process.env.https_proxy ? { proxy: { server: process.env.https_proxy, bypass: 'localhost,127.0.0.1' } } : {});
     if (process.env.ONLY_PORTFEL_STRAZNIK) await flowPortfelStraznik();
+    if (process.env.ONLY_TRANSAKCJE_ADMIN) await flowTransakcjeTylkoAdmin();
     if (process.env.ONLY_PORTFEL_UMOWA) await flowPortfelUmowa(b, shotsDir);
     if (process.env.ONLY_KARTA_OBOZU) await flowKartaObozu(b, shotsDir);
     if (process.env.ONLY_REDUKCJA_UI) await flowRedukcjaUI(b, shotsDir);
