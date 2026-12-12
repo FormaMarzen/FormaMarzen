@@ -1272,3 +1272,18 @@ Migracja `20261231283000_wydarzenia_rozliczenie_obozu.sql`:
 RLS: wszystkie cztery tabele – tylko administrator (`is_admin()`); klubowicz i trener nic nie widzą.
 Robot: `flowKartaObozu` (`ONLY_KARTA_OBOZU=1`). Cofnięcie: `supabase/rollback/20261231283000_wydarzenia_rozliczenie_obozu.sql`
 + wycofanie PR.
+
+## 12.12.2026 – Portfel: poprawki strony (umowa w przedłużeniu, 12 / 12, historia, odświeżanie)
+
+Bez migracji – tylko strona `src/app/portfel/page.tsx`:
+- Umowa z podpisanym przedłużeniem: kwota i rata jak w zakładce Karnet i w bazie (`krokPrzedluzenia` →
+  prorata albo rata 1 / 12 nowej umowy), także w płatności online (rozliczenie z tą ceną).
+- Umowa w całości opłacona (np. 12 / 12, trwa bonus) – bez przycisków płatności; przy dniach zawieszenia wskazówka
+  „Aktywuj bonus” w zakładce Karnet.
+- Usunięta stara ścieżka „Opłać z portfela” zapisująca portfel i karnety wprost z telefonu (gdy brak funkcji w bazie) –
+  teraz zawsze `karnet_przedluz_portfelem`, inaczej komunikat. Usunięte zakładanie profilu z telefonu (insert do
+  `klienci`, zawsze odrzucany) i martwy baner „Przerwanie ciągłości (automatyczne przedłużenie)”.
+- Historia: „+” i zielony kolor dla wpływów (doładowanie, spłata, bonus, zwrot), „−” dla płatności; płatność online
+  pokazywana raz, gdy numer zamówienia (BUY-, EXT-, SHOP-, RED-, TSHIRT-, WYD-…) jest już w opisie transakcji.
+- Po powrocie z bramki (`status=success`) dane wczytują się ponownie po 3, 8 i 20 s oraz po powrocie do karty.
+Robot: `flowPortfelUmowa` (`ONLY_PORTFEL_UMOWA=1`). Cofnięcie: wycofanie PR.
